@@ -131,6 +131,8 @@ class MissionNode(Node):
         self.tracking_losses = 0
         self.explore_start_s: float | None = None
         self.active: ActiveGoal | None = None
+        self.pending_replacement: tuple[GoalDecision, bool] | None = None
+        self.replacement_requested_s: float | None = None
         self.goal_seq = 0
         self.last_plan_s: float | None = None
         self._last_published_state: str | None = None
@@ -366,6 +368,16 @@ class MissionNode(Node):
         if self.fsm.state not in (MissionState.EXECUTE_GOAL, MissionState.EXECUTE_CLEANUP_GOAL):
             return
         now = self._now_s()
+        if self.pending_replacement is not None:
+            # The old goal was cancelled because hysteresis chose a clearly
+            # better frontier; dispatch the replacement only now, after the old
+            # goal's result arrived, to avoid Nav2's cancel/send race.
+            try:
+                future.result()
+            except Exception:  # noqa: BLE001
+                pass
+            self._dispatch_pending_replacement(now)
+            return
         try:
             wrapped = future.result()
             status = int(wrapped.status)
@@ -388,6 +400,8 @@ class MissionNode(Node):
     def _abort_active_goal(self, cancel: bool) -> None:
         active = self.active
         self.active = None
+        self.pending_replacement = None
+        self.replacement_requested_s = None
         if active is not None and cancel and active.handle is not None:
             try:
                 active.handle.cancel_goal_async()
@@ -463,9 +477,14 @@ class MissionNode(Node):
 
     def _maybe_reconsider_active(self, now: float) -> None:
         active = self.active
-        if active is None or active.settling or self.fsm.state not in (
-            MissionState.EXECUTE_GOAL,
-            MissionState.EXECUTE_CLEANUP_GOAL,
+        if (
+            active is None
+            or active.settling
+            or self.pending_replacement is not None
+            or self.fsm.state not in (
+                MissionState.EXECUTE_GOAL,
+                MissionState.EXECUTE_CLEANUP_GOAL,
+            )
         ):
             return
         if self.last_plan_s is not None and now - self.last_plan_s < self.planner_params.replan_period_s - 1e-9:
@@ -492,28 +511,46 @@ class MissionNode(Node):
             self.get_logger().info(
                 f'Switching goal: new score {decision.viewpoint.score:.2f} beats current clearly'
             )
-            self._abort_active_goal(cancel=True)
-            self.hysteresis.set_current(decision.viewpoint.score)
-            if cleanup:
-                self.cleanup_attempted.append((float(decision.viewpoint.x), float(decision.viewpoint.y)))
-            # Stay in the same execute state; the FSM treats the new goal as replacing the old one.
-            self.goal_seq += 1
-            seq = self.goal_seq
-            self.active = ActiveGoal(decision=decision, cleanup=cleanup, sequence=seq, sent_s=now)
-            self._send_replacement_goal(decision, seq)
+            # Stay in the same execute state. Cancel the old goal first and
+            # send the replacement when its result arrives (or after a short
+            # fallback timeout in _tick); cancelling and sending in the same
+            # tick races Nav2's bt_navigator and aborts the new goal.
+            self.pending_replacement = (decision, cleanup)
+            self.replacement_requested_s = now
+            if active.handle is not None:
+                try:
+                    active.handle.cancel_goal_async()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            self._dispatch_pending_replacement(now)
 
-    def _send_replacement_goal(self, decision: GoalDecision, seq: int) -> None:
+    def _dispatch_pending_replacement(self, now: float) -> None:
+        pending = self.pending_replacement
+        if pending is None:
+            return
+        self.pending_replacement = None
+        self.replacement_requested_s = None
+        decision, cleanup = pending
+        self.active = None
+        self.hysteresis.set_current(decision.viewpoint.score)
+        if cleanup:
+            self.cleanup_attempted.append((float(decision.viewpoint.x), float(decision.viewpoint.y)))
+        self.goal_seq += 1
+        seq = self.goal_seq
         vp = decision.viewpoint
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = 'map'
         goal.pose.header.stamp = self.get_clock().now().to_msg()
         goal.pose.pose.position.x = float(vp.x)
         goal.pose.pose.position.y = float(vp.y)
+        goal.pose.pose.position.z = 0.0
         goal.pose.pose.orientation.z = math.sin(vp.yaw / 2.0)
         goal.pose.pose.orientation.w = math.cos(vp.yaw / 2.0)
+        self.active = ActiveGoal(decision=decision, cleanup=cleanup, sequence=seq, sent_s=now)
         self.get_logger().info(f'Replacement goal seq={seq} at ({vp.x:.2f}, {vp.y:.2f})')
         if not self.nav_client.server_is_ready():
-            self._fail_active_goal(self._now_s(), add_to_blacklist=False, reason='action server unavailable')
+            self._fail_active_goal(now, add_to_blacklist=False, reason='action server unavailable')
             return
         send_future = self.nav_client.send_goal_async(goal)
         send_future.add_done_callback(lambda fut, s=seq: self._on_goal_response(fut, s))
@@ -716,6 +753,13 @@ class MissionNode(Node):
             if self.recovery_started_s is not None and now - self.recovery_started_s >= self.recovery_window_s:
                 self._recovery_tick()
             return
+
+        if (
+            self.pending_replacement is not None
+            and self.replacement_requested_s is not None
+            and now - self.replacement_requested_s >= 2.0
+        ):
+            self._dispatch_pending_replacement(now)
 
         active = self.active
         if active is not None and active.settling:
