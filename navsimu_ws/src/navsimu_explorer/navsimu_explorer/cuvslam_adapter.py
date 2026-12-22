@@ -454,13 +454,14 @@ class CuVSLAMAdapter(Node):
             if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
                 self._diag['rgb_drop'] += 1
                 continue
-            if self._last_depth_stamp_s is not None and stamp_s < self._last_depth_stamp_s - tol:
-                # Its depth frame is already past; it will never be matched.
-                self._diag['rgb_drop'] += 1
-                continue
             depth_mm = self._depth_frames.take_match(stamp_s)
             if depth_mm is None:
-                remaining.append(entry)
+                if self._last_depth_stamp_s is not None and stamp_s < self._last_depth_stamp_s - tol:
+                    # The depth stream has moved past this stamp and no matching
+                    # frame remained in the buffer, so it can never arrive.
+                    self._diag['rgb_drop'] += 1
+                else:
+                    remaining.append(entry)
                 continue
             if depth_mm.shape[:2] != rgb.shape[:2]:
                 self.get_logger().warn(
