@@ -28,7 +28,7 @@ _Last updated: 2026-12-22_
 
 | Result | Count |
 |---|---|
-| PASS | 9 |
+| PASS | 10 |
 | FAIL | 13 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
@@ -63,6 +63,7 @@ _Last updated: 2026-12-22_
 | TEST-0024 | 2026-12-22 | 1a970af (diag probe harness untracked) | `jiit-gpu01` PBS job 22095, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2/6 diagnostic smoke with RGB/pose probe (22 s cap) | Localization with probe instrumentation + IMU/frame delivery diagnosis | FAIL (short diagnostic; localization 0.074 m PASS) |
 | TEST-0025 | 2026-12-22 | 0f81854 | `jiit-gpu01` PBS job 22099, 3 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after IMU-ordered timer tracking + Nav2 clearance + mission fallback (120 s cap) | Startup yaw bias and goal replacement sequencing | FAIL |
 | TEST-0026 | 2026-12-22 | 0c1f2ce | `jiit-gpu01` PBS job 22104, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live sim+adapter+teleop diagnostic with probe (no Nav2) | Live cuVSLAM accuracy with clean 30 Hz sensor stream; IMU/gravity timing | PASS (diagnostic; ATE 0.0074 m) |
+| TEST-0027 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22107, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-first diagnostic with startup gravity gating (clockwise -0.8 rad/s) | Gravity init at rest + CW rotation ATE/yaw | PASS (diagnostic; ATE 0.0195 m, yaw RMSE 0.0058 rad) |
 
 ## Entry template
 
@@ -634,3 +635,22 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/rotate-rot1/{adapter.log,sim.log,eval.log,stats.json}`, `runs/gpu-run/rotate-rot1/probe/{frames.csv,rgb_small.npz}`, `runs/gpu-run/rotate-rot1.gpu.log`.
 - **Cause / fix (1a2f2f9):** Adapter now sets per-frame `Tracker.Internals.kf_override_frame_selection=True` until `get_last_gravity()` succeeds, and keeps `/navsimu/localization/status` at `INITIALIZING` until then, so cuVSLAM gathers >=20 keyframes over >=2 s while the robot is stationary and completes gravity/bias initialization before TRACKING lets the mission/Nav2 move.
 - **Next step / retest ID:** TEST-0027 (minimal rotate test with 1a2f2f9, clockwise rotation -0.8 rad/s), then full-stack smoke.
+
+
+### TEST-0027 — Minimal live rotate-first test with forced startup keyframes / gravity gating (PASS diagnostic: ATE 0.0195 m, yaw error 0.006 rad)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS (diagnostic scope only: 7.5 s drive profile without Nav2/mapper; not an acceptance pass)
+- **Commit:** 1a2f2f9
+- **Host:** `jiit-gpu01` PBS job 22107, 2 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 localization diagnostic; retest of TEST-0026/TEST-0025 root-cause hypothesis
+- **Retest of:** TEST-0026
+- **Command / check:** `qsub -v RUN_TAG=rot2 runs/gpu-run/rotate_test.pbs` -> same `rotate_live.py` profile as TEST-0026 with `ROT_W=-0.8` (clockwise, like mission startup turns): wait TRACKING, wait 1.0 sim s, rotate -0.8 rad/s x 2.5 sim s, forward +0.45 m/s x 3 sim s, stop 1 sim s, call save_map.
+- **Expected:** cuVSLAM IMU gravity initializes while the robot is stationary (before TRACKING/start), CW rotation has no ~0.1 rad heading bias, ATE remains well below 0.25 m.
+- **Actual:**
+  - Adapter log: `cuVSLAM IMU gravity initialized after 63 pairs: g=(-0.000, +9.810, +0.000)` then `SLAM pose initialized; aligned its origin ... offset (0,0,0)` then `Localization status: INITIALIZING -> TRACKING` (2.1 sim s of forced keyframes while stationary; test waited until TRACKING at sim 4.75).
+  - `ROTATE_STATS`: `ate_rmse_m=0.0195`, `yaw_rmse_rad=0.0058`, `yaw_mean_rad=0.0041`, `yaw_end_rad=0.0067`; `SAVE_MAP success=true`; 321 poses. (TEST-0026 without gravity init at rest had ATE 0.0074 m with accurate CCW rotation; the failing full-stack/test mission runs rotated clockwise and exhibited +0.10 rad bias.)
+  - Adapter input: `pairs=300 rgb_rx=301 depth_rx=300 rgb_drop=1 depth_drop=0 imu_rx=1002 imu_sent=997 imu_late=0 max_imu_gap=0.012s`.
+- **Evidence:** `runs/gpu-run/rotate-rot2/{adapter.log,sim.log,eval.log,stats.json}`, `runs/gpu-run/rotate-rot2/probe/{frames.csv,rgb_small.npz}`, `runs/gpu-run/rotate-rot2.gpu.log`.
+- **Cause / fix:** Confirms the prior ~0.10 rad bias came from cuVSLAM IMU gravity/bias initialization running while the robot was already rotating/moving and snapping keyframe poses; forcing startup keyframes until gravity succeeds while stationary removes it (yaw error 0.006 rad over 2 rad CW rotation + 3 s drive, 0.02 m ATE).
+- **Next step / retest ID:** TEST-0028 (full-stack 120 s smoke with 1a2f2f9 + 2489000, 2 cpus).
