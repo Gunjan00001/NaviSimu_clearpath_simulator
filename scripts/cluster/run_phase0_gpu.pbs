@@ -1,0 +1,28 @@
+#!/bin/bash
+#PBS -N navsimu-phase0
+#PBS -q gpu
+#PBS -l select=1:ncpus=4:ngpus=1:mem=16gb
+#PBS -l walltime=00:45:00
+#PBS -j oe
+# Submit from the repository root: qsub -v RUN_TAG=live-gpu-1 scripts/cluster/run_phase0_gpu.pbs
+set -u
+PROJECT="${NAVSIMU_PROJECT:-${PBS_O_WORKDIR:-$(pwd)}}"
+TAG="${RUN_TAG:-live-gpu-1}"
+OUT="$PROJECT/runs/phase0/$TAG"
+mkdir -p "$OUT"
+exec > "$OUT/gpu.log" 2>&1
+unset CUDA_VISIBLE_DEVICES
+echo "HOST=$(hostname) DATE=$(date -u) JOB=$PBS_JOBID PROJECT=$PROJECT"
+GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+  | awk -F', ' '$2 < 30000 {print $1, $2, $3}' | sort -k3,3n -k2,2n | head -1 | awk '{print $1}')
+echo "GPU_SELECTED=$GPU"
+export CUDA_VISIBLE_DEVICES="$GPU"
+export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID"
+export NAVSIMU_ROS_DOMAIN_ID="${NAVSIMU_ROS_DOMAIN_ID:-83}"
+export NAVSIMU_GZ_PARTITION="${NAVSIMU_GZ_PARTITION:-navsimu_gpu}"
+timeout 2400 "$PROJECT/scripts/cluster/bwrap_exec.sh" \
+  python scripts/cluster/phase0_live.py --out-dir "$OUT" --seed "${SEED:-11}"
+RC=$?
+echo "PHASE0_EXIT=$RC"
+rm -rf "$NAVSIMU_NVLIB"
+echo "JOB_DONE"

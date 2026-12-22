@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Replay a recorded sensor bag through the real cuVSLAM adapter node (GPU)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.serialization import deserialize_message
+from rclpy.time import Time
+from rosgraph_msgs.msg import Clock
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+from tf2_msgs.msg import TFMessage
+from tf2_ros import Buffer, TransformException, TransformListener
+
+
+def yaw_from_q(x, y, z, w):
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+class Monitor(Node):
+    def __init__(self):
+        super().__init__('phase0_replay_monitor')
+        self.clock_s = None
+        self.statuses = []
+        self.poses = []
+        self.gt = []
+        self.create_subscription(Clock, '/clock', self.on_clock, 100)
+        self.create_subscription(String, '/navsimu/localization/status', self.on_status, 100)
+        self.create_subscription(PoseStamped, '/navsimu/localization/slam_pose', self.on_pose, 100)
+        self.create_subscription(PoseStamped, '/navsimu/ground_truth/pose', self.on_gt, 100)
+        self.tf_buffer = Buffer(node=self)
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        static_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.tf_static_pub = self.create_publisher(TFMessage, '/tf_static', static_qos)
+        self.tf_static_msgs = []
+
+    def on_clock(self, msg):
+        self.clock_s = float(msg.clock.sec) + float(msg.clock.nanosec) * 1e-9
+
+    def on_status(self, msg):
+        self.statuses.append((self.clock_s, str(msg.data)))
+
+    def on_pose(self, msg):
+        t = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+        p = msg.pose.position
+        q = msg.pose.orientation
+        self.poses.append((t, p.x, p.y, p.z, yaw_from_q(q.x, q.y, q.z, q.w)))
+
+    def on_gt(self, msg):
+        t = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+        p = msg.pose.position
+        q = msg.pose.orientation
+        self.gt.append((t, p.x, p.y, p.z, yaw_from_q(q.x, q.y, q.z, q.w)))
+
+
+def spin_for(node, seconds, keep=None):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        rclpy.spin_once(node, timeout_sec=0.05)
+        if keep is not None and keep():
+            break
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--bag', required=True)
+    ap.add_argument('--out-dir', required=True)
+    ap.add_argument('--rate', type=float, default=1.0)
+    ap.add_argument('--timeout', type=float, default=240.0)
+    args = ap.parse_args()
+
+    out_dir = os.path.abspath(args.out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    bag_log = open(os.path.join(out_dir, 'bag_play.log'), 'w', encoding='utf-8')
+    adapter_log_path = os.path.join(out_dir, 'adapter.log')
+    adapter_log = open(adapter_log_path, 'w', encoding='utf-8')
+
+    env = os.environ.copy()
+    env.setdefault('HOME', '/tmp')
+    env['PYTHONUNBUFFERED'] = '1'
+
+    rclpy.init()
+    node = Monitor()
+
+    adapter = subprocess.Popen(
+        [
+            'ros2', 'run', 'navsimu_explorer', 'cuvslam_adapter',
+            '--ros-args', '-r', '__node:=cuvslam_adapter',
+            '-p', 'use_sim_time:=true',
+            '-p', f'map_save_dir:={out_dir}',
+        ],
+        stdout=adapter_log, stderr=subprocess.STDOUT, env=env,
+    )
+    # The rosbag2 player can publish the one-shot /tf_static samples before
+    # DDS discovery completes with the adapter. Republish the recorded static
+    # transforms from a transient-local publisher so late readers get them
+    # (equivalent to robot_state_publisher's latched /tf_static in a live run).
+    import rosbag2_py
+    reader = rosbag2_py.SequentialReader()
+    reader.open(
+        rosbag2_py.StorageOptions(uri=args.bag, storage_id='mcap'),
+        rosbag2_py.ConverterOptions('cdr', 'cdr'),
+    )
+    while reader.has_next():
+        topic, data, _ = reader.read_next()
+        if topic == '/tf_static':
+            node.tf_static_msgs.append(deserialize_message(data, TFMessage))
+    print(f'loaded {len(node.tf_static_msgs)} static TF messages from bag', flush=True)
+    spin_for(node, 2.5)
+    for msg in node.tf_static_msgs:
+        node.tf_static_pub.publish(msg)
+    spin_for(node, 0.3)
+    bag = subprocess.Popen(
+        ['ros2', 'bag', 'play', args.bag, '--rate', str(args.rate), '--exclude-topics', '/cmd_vel'],
+        stdout=bag_log, stderr=subprocess.STDOUT, env=env,
+    )
+
+    t0 = time.monotonic()
+    bag_done_at = None
+    while time.monotonic() - t0 < args.timeout:
+        rclpy.spin_once(node, timeout_sec=0.05)
+        if bag.poll() is not None:
+            if bag_done_at is None:
+                bag_done_at = time.monotonic()
+            elif time.monotonic() - bag_done_at > 4.0:
+                break
+    bag_rc = bag.poll()
+    if bag_rc is None:
+        bag.terminate()
+        try:
+            bag.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            bag.kill()
+        bag_rc = -999
+    spin_for(node, 1.0)
+
+    # Save map service call
+    save_result = {'called': False, 'success': None, 'message': ''}
+    client = node.create_client(Trigger, '/navsimu/localization/save_map')
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline and not client.service_is_ready():
+        rclpy.spin_once(node, timeout_sec=0.05)
+    if client.service_is_ready():
+        save_result['called'] = True
+        fut = client.call_async(Trigger.Request())
+        deadline = time.monotonic() + 25.0
+        while time.monotonic() < deadline and not fut.done():
+            rclpy.spin_once(node, timeout_sec=0.05)
+        if fut.done() and fut.result() is not None:
+            res = fut.result()
+            save_result['success'] = bool(res.success)
+            save_result['message'] = str(res.message)
+        else:
+            save_result['message'] = 'save_map call timed out waiting for response'
+    else:
+        save_result['message'] = 'save_map service not available'
+    print('SAVE_MAP', json.dumps(save_result), flush=True)
+
+    # TF checks (latest available)
+    tf_info = {}
+    for parent, child in (('map', 'base_link'), ('odom', 'base_link'), ('map', 'odom'),
+                          ('base_link', 'camera_0_color_optical_frame'), ('base_link', 'imu_0_link')):
+        try:
+            tr = node.tf_buffer.lookup_transform(parent, child, Time())
+            tf_info[f'{parent}->{child}'] = {
+                'x': round(tr.transform.translation.x, 4),
+                'y': round(tr.transform.translation.y, 4),
+                'z': round(tr.transform.translation.z, 4),
+            }
+        except TransformException as exc:
+            tf_info[f'{parent}->{child}'] = f'FAILED: {exc}'
+    print('TF', json.dumps(tf_info), flush=True)
+
+    # Terminate adapter
+    spin_for(node, 0.5)
+    if adapter.poll() is None:
+        adapter.send_signal(signal.SIGINT)
+        try:
+            adapter.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            adapter.kill()
+    adapter_log.close()
+    bag_log.close()
+    adapter_rc = adapter.returncode
+
+    # Stats
+    statuses = node.statuses
+    first_track = next((i for i, (_, s) in enumerate(statuses) if s == 'TRACKING'), None)
+    status_counts = {}
+    for _, s in statuses:
+        status_counts[s] = status_counts.get(s, 0) + 1
+    after = statuses[first_track:] if first_track is not None else []
+    after_counts = {}
+    for _, s in after:
+        after_counts[s] = after_counts.get(s, 0) + 1
+    frac_tracking_after = (after_counts.get('TRACKING', 0) / len(after)) if after else 0.0
+
+    poses = np.asarray(node.poses, dtype=np.float64) if node.poses else np.zeros((0, 5))
+    gts = np.asarray(node.gt, dtype=np.float64) if node.gt else np.zeros((0, 5))
+    ate = None
+    final_err = None
+    max_err = None
+    yaw_final_err = None
+    first_pose = None
+    last_pose = None
+    if len(poses) > 1 and len(gts) > 5:
+        order = np.argsort(gts[:, 0], kind='stable')
+        gts = gts[order]
+        keep = np.concatenate(([True], np.diff(gts[:, 0]) > 1e-9))
+        gts = gts[keep]
+        sel = (poses[:, 0] >= gts[0, 0]) & (poses[:, 0] <= gts[-1, 0])
+        p = poses[sel]
+        if len(p) > 1:
+            gx = np.interp(p[:, 0], gts[:, 0], gts[:, 1])
+            gy = np.interp(p[:, 0], gts[:, 0], gts[:, 2])
+            gyaw = np.interp(p[:, 0], gts[:, 0], gts[:, 4])
+            err = np.hypot(p[:, 1] - gx, p[:, 2] - gy)
+            ate = float(np.sqrt(np.mean(err ** 2)))
+            final_err = float(err[-1])
+            max_err = float(np.max(err))
+            yaw_final_err = float(p[-1, 4] - gyaw[-1])
+    if len(poses):
+        first_pose = [round(float(v), 4) for v in poses[0]]
+        last_pose = [round(float(v), 4) for v in poses[-1]]
+
+    map_dir = os.path.join(out_dir, 'cuvslam_map')
+    map_files = []
+    for root, _, files in os.walk(map_dir):
+        for name in files:
+            fp = os.path.join(root, name)
+            map_files.append((os.path.relpath(fp, out_dir), os.path.getsize(fp)))
+
+    stats = {
+        'bag_rc': bag_rc,
+        'adapter_rc': adapter_rc,
+        'n_status': len(statuses),
+        'status_counts': status_counts,
+        'first_tracking_index': first_track,
+        'n_status_after_first_tracking': len(after),
+        'status_counts_after_first_tracking': after_counts,
+        'fraction_tracking_after_first_tracking': round(frac_tracking_after, 4),
+        'n_poses': int(len(poses)),
+        'n_gt': int(len(gts)),
+        'first_pose': first_pose,
+        'last_pose': last_pose,
+        'ate_rmse_m_raw': None if ate is None else round(ate, 4),
+        'final_xy_error_m': None if final_err is None else round(final_err, 4),
+        'max_xy_error_m': None if max_err is None else round(max_err, 4),
+        'yaw_final_error_rad': None if yaw_final_err is None else round(yaw_final_err, 4),
+        'save_map': save_result,
+        'tf': tf_info,
+        'map_files': map_files,
+        'clock_first_sim': node.clock_s,
+    }
+    print('REPLAY_STATS ' + json.dumps(stats, sort_keys=True), flush=True)
+    with open(os.path.join(out_dir, 'stats.json'), 'w', encoding='utf-8') as fh:
+        json.dump(stats, fh, indent=2, sort_keys=True)
+    print('--- adapter.log tail ---')
+    with open(adapter_log_path, 'r', encoding='utf-8', errors='replace') as fh:
+        lines = fh.readlines()
+    print(''.join(lines[-25:]))
+    node.destroy_node()
+    rclpy.shutdown()
+    ok = (
+        bag_rc == 0
+        and first_track is not None
+        and frac_tracking_after >= 0.90
+        and len(poses) > 10
+        and save_result.get('success') is True
+        and len(map_files) > 0
+        and isinstance(tf_info.get('map->base_link'), dict)
+    )
+    print('REPLAY_OK' if ok else 'REPLAY_NOT_OK', flush=True)
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

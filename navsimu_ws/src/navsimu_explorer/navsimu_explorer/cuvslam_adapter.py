@@ -165,7 +165,7 @@ class CuVSLAMAdapter(Node):
             # Wall-clock wait for cuVSLAM's async save_map callback; saving the
             # SLAM DB can take >10 s on a loaded node. Tracking continues on
             # another executor thread while this service callback waits.
-            'save_map_timeout_s': 30.0,
+            'save_map_timeout_s': 120.0,
             'min_imu_samples_before_first_frame': 0,
             # Refresh map->odom->base_link at the current sim time between camera
             # frames so scan-time TF lookups (mapper, costmaps, collision monitor)

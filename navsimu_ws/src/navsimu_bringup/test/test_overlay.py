@@ -40,8 +40,11 @@ def test_overlay_adds_contract_sensors_and_is_idempotent():
     assert once == twice
     assert once.count(attach_overlay.BEGIN) == 1
     assert "imu_0" in once  # upstream sensor block preserved
-    # Camera xacro update_rate is lowered from the pinned 30 Hz to the configured 15 Hz.
-    assert 'name="camera_0"' in once and 'update_rate="15"' in once
+    # Camera xacro update_rate follows overlay.camera.update_rate_hz (30 Hz here).
+    assert 'name="camera_0"' in once and 'update_rate="30"' in once
+    cfg15 = _cfg()
+    cfg15['overlay']['camera']['update_rate_hz'] = 15.0
+    assert 'update_rate="15"' in attach_overlay.apply_overlay(BASE_XACRO, cfg15)
 
     root = ET.fromstring(once)
     by_ref = {}

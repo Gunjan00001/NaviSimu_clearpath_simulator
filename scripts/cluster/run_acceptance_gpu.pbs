@@ -1,0 +1,33 @@
+#!/bin/bash
+#PBS -N navsimu-accept
+#PBS -q gpu
+#PBS -l select=1:ncpus=4:ngpus=1:mem=16gb
+#PBS -l walltime=12:00:00
+#PBS -j oe
+# Submit from the repository root: qsub -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
+set -u
+PROJECT="${NAVSIMU_PROJECT:-${PBS_O_WORKDIR:-$(pwd)}}"
+TAG="${RUN_TAG:-accept}"
+OUT="$PROJECT/runs/acceptance-$TAG"
+mkdir -p "$OUT"
+exec > "$OUT/gpu.log" 2>&1
+unset CUDA_VISIBLE_DEVICES
+echo "HOST=$(hostname) DATE=$(date -u) JOB=$PBS_JOBID PROJECT=$PROJECT"
+GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+  | awk -F', ' '$2 < 30000 {print $1, $2, $3}' | sort -k3,3n -k2,2n | head -1 | awk '{print $1}')
+echo "GPU_SELECTED=$GPU"
+export CUDA_VISIBLE_DEVICES="$GPU"
+export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID"
+export NAVSIMU_ROS_DOMAIN_ID="${NAVSIMU_ROS_DOMAIN_ID:-85}"
+export NAVSIMU_GZ_PARTITION="${NAVSIMU_GZ_PARTITION:-navsimu_gpu_acc}"
+timeout 34200 "$PROJECT/scripts/cluster/bwrap_exec.sh" \
+  python scripts/run_acceptance.py --seeds "${SEEDS:-11 22 33}" \
+  --time-limit-s "${TIME_LIMIT:-1800}" --timeout-s "${TIMEOUT_S:-10800}" \
+  --launch-timeout-s 300 --out-root "runs/acceptance-$TAG/runs"
+RC=$?
+echo "ACCEPTANCE_WRAPPER_EXIT=$RC"
+for f in "$PROJECT/runs/acceptance-$TAG/runs"/*/report.json; do
+  [ -f "$f" ] && echo "--- $f" && cat "$f"
+done
+rm -rf "$NAVSIMU_NVLIB"
+echo "JOB_DONE"
