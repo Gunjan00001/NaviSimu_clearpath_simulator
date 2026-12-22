@@ -57,8 +57,8 @@ overlay:
   # Sensors appended to <setup_path>/robot.urdf.xacro after Clearpath generation.
   camera:
     # Intel RealSense rgbd_camera update rate (contract: 640x480 RGB-D, 15-30 Hz).
-    # Keep 30 Hz: 15 Hz reduced render load but degraded cuVSLAM accuracy in the
-    # live full-mission smoke (ATE 0.325 m vs 0.047 m at 30 Hz on the short run).
+    # Keep the pinned 30 Hz RGB-D rate (contract allows 15-30 Hz); the
+    # attach_overlay test also exercises a 15 Hz rewrite.
     update_rate_hz: 30.0
   lidar:
     link: lidar2d_0_laser

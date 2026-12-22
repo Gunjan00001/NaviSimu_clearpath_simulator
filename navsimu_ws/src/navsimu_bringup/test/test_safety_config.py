@@ -14,6 +14,9 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     assert g["robot_base_frame"] == "base_link"
     assert g["track_unknown_space"] is True
     assert "static_layer" in g["plugins"] and "obstacle_layer" not in g["plugins"]
+    # SmacPlanner2D treats the inscribed radius as lethal: 0.50 m keeps global
+    # paths clear of the 0.45 m collision-monitor stop zone and shelf corners.
+    assert g["robot_radius"] == 0.50
     assert g["static_layer"]["map_subscribe_transient_local"] is True
     assert g["static_layer"]["map_topic"] == "/map"
     planner = p["planner_server"]["ros__parameters"]["GridBased"]
@@ -40,6 +43,7 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     # Nav2 Jazzy costmap_2d declares width/height as parameter type integer;
     # a YAML float (6.0) aborts controller_server/planner_server at startup.
     assert isinstance(local["width"], int) and isinstance(local["height"], int)
+    assert local["robot_radius"] == 0.40
     assert "obstacle_layer" in local["plugins"]
     assert local["obstacle_layer"]["scan"]["topic"] == "/navsimu/scan"
     assert local["obstacle_layer"]["scan"]["data_type"] == "LaserScan"
