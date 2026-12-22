@@ -15,4 +15,5 @@ occupancy_mapper:
     occupied_threshold: 0.70
     free_threshold: -0.40
     log_odds_clip: 4.0
+    free_space_margin_m: 0.10
     tf_max_age_s: 0.10

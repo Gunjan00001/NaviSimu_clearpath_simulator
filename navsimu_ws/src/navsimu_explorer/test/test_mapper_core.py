@@ -23,6 +23,26 @@ def test_integrate_scan_marks_free_and_occupied():
     assert occ[25, 45] == OCCUPIED and occ[25, 46] == UNKNOWN
 
 
+def test_integrate_scan_rotates_beam_by_robot_yaw():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
+    # Beam at 0 rad in the sensor frame, robot facing +y: endpoint is +y.
+    g.integrate_scan((1.275, 1.275), math.pi / 2.0, [1.0], 0.0, 0.0, 0.05, 5.0)
+    occ = g.occupancy()
+    assert occ[45, 25] == OCCUPIED
+    assert occ[25, 45] == UNKNOWN
+
+
+def test_free_space_margin_stops_short_of_endpoint():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
+    # 1.0 m beam along +x: endpoint at col 45; margin 0.10 m keeps the two
+    # cells before the endpoint (cols 43, 44) from being cleared as free.
+    g.integrate_scan((1.275, 1.275), 0.0, [1.0], 0.0, 0.0, 0.05, 5.0)
+    occ = g.occupancy()
+    assert occ[25, 25] == FREE and occ[25, 42] == FREE
+    assert occ[25, 43] == UNKNOWN and occ[25, 44] == UNKNOWN
+    assert occ[25, 45] == OCCUPIED
+
+
 def test_two_hits_needed_for_occupied_and_one_for_free():
     g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
     # endpoint at 2.275 is col 45; first hit gets +0.85 which clears 0.70 already

@@ -29,6 +29,11 @@ class MapperParams:
     free_threshold: float = -0.40
     log_odds_clip: float = 4.0
     initial_half_extent_m: float = 30.0
+    # Free rays stop this far short of a measured endpoint. Localization jitter
+    # of ~1-3 cm can move endpoints between adjacent 5 cm cells; without this
+    # margin, rays from another scan traverse the previous endpoint cell as
+    # free and erase thin walls/shelf faces (TEST-0054).
+    free_space_margin_m: float = 0.10
 
 
 def correction_exceeds(
@@ -261,13 +266,14 @@ class LogOddsGrid:
         p = self.params
         max_range = float(range_max) if np.isfinite(range_max) and range_max > 0.0 else float("inf")
         rows, cols = self.log_odds.shape
+        margin_cells = max(0, int(math.ceil(p.free_space_margin_m / self.resolution_m - 1e-9)))
 
         free_hits: dict[tuple[int, int], int] = {}
         occupied_hits: dict[tuple[int, int], int] = {}
 
         for idx in np.nonzero(valid)[0]:
             r = float(r_arr[idx])
-            angle = float(angle_min + idx * angle_increment)
+            angle = float(angle_min + idx * angle_increment) + float(yaw)
             has_endpoint = r <= max_range
             length = r if has_endpoint else max_range
             if not math.isfinite(length) or length <= 0.0:
@@ -275,7 +281,13 @@ class LogOddsGrid:
             cells = _ray_cells(origin_xy, angle, length, self.origin_xy, self.resolution_m)
             if not cells:
                 continue
-            for cell in cells[:-1] if has_endpoint else cells:
+            if has_endpoint:
+                # Drop the endpoint cell and a short strip before it so pose
+                # jitter cannot turn an occupied surface into free space.
+                free_cells = cells[: max(0, len(cells) - 1 - margin_cells)]
+            else:
+                free_cells = cells
+            for cell in free_cells:
                 rr, cc = cell
                 if 0 <= rr < rows and 0 <= cc < cols:
                     free_hits[cell] = free_hits.get(cell, 0) + 1

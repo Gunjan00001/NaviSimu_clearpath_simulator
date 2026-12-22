@@ -59,6 +59,7 @@ class OccupancyMapper(Node):
         self.declare_parameter('occupied_threshold', 0.70)
         self.declare_parameter('free_threshold', -0.40)
         self.declare_parameter('log_odds_clip', 4.0)
+        self.declare_parameter('free_space_margin_m', 0.10)
         self.declare_parameter('tf_max_age_s', 0.10)
         self.declare_parameter('base_frame_required', 'base_link')
 
@@ -80,6 +81,7 @@ class OccupancyMapper(Node):
             free_threshold=float(gp('free_threshold').value),
             log_odds_clip=float(gp('log_odds_clip').value),
             initial_half_extent_m=self.initial_half_extent_m,
+            free_space_margin_m=float(gp('free_space_margin_m').value),
         )
 
         self.tf_buffer = Buffer(node=self)
