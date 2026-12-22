@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 10 |
-| FAIL | 14 |
+| FAIL | 15 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -65,6 +65,7 @@ _Last updated: 2026-12-22_
 | TEST-0026 | 2026-12-22 | 0c1f2ce | `jiit-gpu01` PBS job 22104, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live sim+adapter+teleop diagnostic with probe (no Nav2) | Live cuVSLAM accuracy with clean 30 Hz sensor stream; IMU/gravity timing | PASS (diagnostic; ATE 0.0074 m) |
 | TEST-0027 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22107, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-first diagnostic with startup gravity gating (clockwise -0.8 rad/s) | Gravity init at rest + CW rotation ATE/yaw | PASS (diagnostic; ATE 0.0195 m, yaw RMSE 0.0058 rad) |
 | TEST-0028 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22109, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with gravity gating + replacement race fix (120 s cap) | Startup gravity init ordering vs SLAM pose graph; localization/exploration | FAIL |
+| TEST-0029 | 2026-12-22 | 9af7638 | `jiit-gpu01` PBS job 22117, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 adapter initialization after Odometry/Slam split | Adapter startup with split cuvSLAM objects | FAIL (code: `cuvslam.Odometry` attribute missing) |
 
 ## Entry template
 
@@ -676,3 +677,19 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke15/run/acceptance-20261222T060651Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke15/gpu.log`.
 - **Cause / fix (9af7638):** Adapter now drives `vslam.Odometry` and `vslam.Slam` separately (the same composition as PyCuVSLAM's Python `Tracker` wrapper): forced startup keyframes are passed only to `Odometry`; `Slam.track()` is not called until gravity is ready, so startup keyframes never enter the SLAM pose graph/tail. `SlamOriginAligner` is only updated after gravity init (odometry fallback before that), so any gravity-init snap cannot be baked into a premature SLAM origin offset.
 - **Next step / retest ID:** TEST-0029 (minimal long straight-drive diagnostic with 9af7638 comparing `slam_pose` vs `vo_pose` and ATE), then full-stack smoke.
+
+
+### TEST-0029 — Smoke attempt with split Odometry/Slam adapter (FAIL: cuvslam package namespace)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 9af7638
+- **Host:** `jiit-gpu01` PBS job 22117, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Tasks 2, 3, 4, 6 smoke attempt (90 s cap; aborted after init error)
+- **Retest of:** TEST-0028 fix
+- **Command / check:** `qsub -v RUN_TAG=smoke16,TIME_LIMIT=90 runs/gpu-run/smoke.pbs` (script temporarily `ncpus=1`)
+- **Expected:** Split cuVSLAM Odometry/Slam adapter starts, initializes gravity at rest, and runs the mission.
+- **Actual:** Adapter ready but `cuVSLAM tracker initialization failed: module 'cuvslam' has no attribute 'Odometry'`; robot never tracked/moved; job killed after confirming. (A prior minimal 1-cpu rotate attempt `runs/gpu-run/rotate-rot4`, job 22115, was aborted while the adapter waited >2 min for static TF under 1-cpu CPU starvation and is not counted separately.)
+- **Evidence:** `runs/gpu-run/smoke-smoke16/run/acceptance-20261222T063417Z-seed11/launch.log`, `runs/gpu-run/smoke-smoke16/gpu.log`.
+- **Cause / fix (c5005f2):** The wheel's top-level `cuvslam` exposes `Tracker` plus calibration/pose types only; `Odometry` and `Slam` are in `cuvslam.core` (`pycuvslam`). Adapter now constructs `vslam.core.Odometry` and `vslam.core.Slam` (same objects `Tracker.__init__` uses).
+- **Next step / retest ID:** TEST-0030 (smoke17, 90 s cap, 1 cpu).
