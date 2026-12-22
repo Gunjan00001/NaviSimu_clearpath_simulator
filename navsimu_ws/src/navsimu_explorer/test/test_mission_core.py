@@ -1,0 +1,82 @@
+from navsimu_explorer.mission_core import (
+    GoalHysteresis,
+    MissionEvent,
+    MissionFSM,
+    MissionState,
+)
+
+
+def test_happy_path_reaches_finished():
+    f = MissionFSM()
+    assert f.handle(MissionEvent.SENSORS_READY, 10.0) == MissionState.EXPLORE
+    assert f.handle(MissionEvent.GOAL_SENT, 11.0) == MissionState.EXECUTE_GOAL
+    assert f.handle(MissionEvent.GOAL_SUCCEEDED, 13.0) == MissionState.EXPLORE
+    assert f.handle(MissionEvent.NO_GOAL, 14.0) == MissionState.CLEANUP
+    assert f.handle(MissionEvent.CLEANUP_GOAL_SENT, 15.0) == MissionState.EXECUTE_CLEANUP_GOAL
+    assert f.handle(MissionEvent.GOAL_FAILED, 17.0) == MissionState.CLEANUP
+    assert f.handle(MissionEvent.NO_CLEANUP_GOAL, 18.0) == MissionState.SAVE
+    assert f.exit_reason == "FINISHED"
+    assert f.handle(MissionEvent.SAVE_DONE, 19.0) == MissionState.FINISHED
+
+
+def test_deadline_sets_incomplete_and_terminal_outcome():
+    f = MissionFSM(time_limit_s=1800.0)
+    f.handle(MissionEvent.SENSORS_READY, 100.0)
+    assert f.deadline_sim_s == 1900.0
+    assert f.handle(MissionEvent.GOAL_FAILED, 150.0) == MissionState.EXPLORE  # ignored event
+    assert f.handle(MissionEvent.GOAL_SENT, 1899.5) == MissionState.EXECUTE_GOAL
+    assert f.handle(MissionEvent.GOAL_SUCCEEDED, 1900.0) == MissionState.SAVE  # deadline wins
+    assert f.exit_reason == "INCOMPLETE"
+    assert f.handle(MissionEvent.SAVE_DONE, 1901.0) == MissionState.INCOMPLETE
+
+
+def test_deadline_event_enters_save_with_incomplete():
+    f = MissionFSM(time_limit_s=60.0)
+    f.handle(MissionEvent.SENSORS_READY, 0.0)
+    f.handle(MissionEvent.GOAL_SENT, 5.0)
+    assert f.handle(MissionEvent.DEADLINE_REACHED, 10.0) == MissionState.SAVE
+    assert f.exit_reason == "INCOMPLETE"
+    assert f.handle(MissionEvent.SAVE_DONE, 11.0) == MissionState.INCOMPLETE
+
+
+def test_lost_pause_exhaustion_and_recovery():
+    f = MissionFSM()
+    f.handle(MissionEvent.SENSORS_READY, 0.0)
+    f.handle(MissionEvent.GOAL_SENT, 1.0)
+    assert f.handle(MissionEvent.LOCALIZATION_LOST, 2.0) == MissionState.PAUSE_RECOVERY
+    assert f.handle(MissionEvent.LOCALIZATION_RECOVERED, 3.0) == MissionState.EXPLORE
+    f.handle(MissionEvent.GOAL_SENT, 4.0)
+    assert f.handle(MissionEvent.LOCALIZATION_LOST, 5.0) == MissionState.PAUSE_RECOVERY
+    assert f.handle(MissionEvent.RECOVERY_EXHAUSTED, 15.0) == MissionState.SAVE
+    assert f.exit_reason == "FAILED_SAFE"
+    assert f.handle(MissionEvent.SAVE_DONE, 16.0) == MissionState.FAILED_SAFE
+
+
+def test_wait_ignores_lost_and_never_sets_deadline():
+    f = MissionFSM(time_limit_s=10.0)
+    assert f.handle(MissionEvent.LOCALIZATION_LOST, 0.0) == MissionState.WAIT_FOR_SENSORS
+    assert f.deadline_sim_s is None
+    assert f.handle(MissionEvent.NO_GOAL, 100.0) == MissionState.WAIT_FOR_SENSORS
+    assert f.handle(MissionEvent.SENSORS_READY, 100.0) == MissionState.EXPLORE
+    assert f.deadline_sim_s == 110.0
+
+
+def test_cleanup_success_returns_to_cleanup_then_finishes():
+    f = MissionFSM()
+    f.handle(MissionEvent.SENSORS_READY, 0.0)
+    f.handle(MissionEvent.NO_GOAL, 1.0)
+    f.handle(MissionEvent.CLEANUP_GOAL_SENT, 2.0)
+    assert f.handle(MissionEvent.GOAL_SUCCEEDED, 3.0) == MissionState.CLEANUP
+    assert f.handle(MissionEvent.NO_CLEANUP_GOAL, 4.0) == MissionState.SAVE
+    assert f.exit_reason == "FINISHED"
+
+
+def test_goal_hysteresis_requires_two_confirmations_and_margin():
+    h = GoalHysteresis(switch_margin=0.25, confirmations=2)
+    assert h.consider(10.0, has_current=False) is True
+    h.set_current(10.0)
+    assert h.consider(12.4, has_current=True) is False  # < 25% higher; resets streak
+    assert h.consider(12.5, has_current=True) is False  # first qualifying challenger
+    assert h.consider(12.6, has_current=True) is True  # second consecutive
+    h.reset()
+    assert h.consider(1.0, has_current=False) is True

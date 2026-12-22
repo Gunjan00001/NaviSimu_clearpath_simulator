@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""cuVSLAM Multisensor (RGB-D + IMU) adapter and the only localization authority.
+
+Publishes map -> odom -> base_link TF, /navsimu/localization/{status,slam_pose,vo_pose,odometry},
+and the save-map service. ROS messages are converted to cuVSLAM's rig convention
+(rig = camera 0 optical frame); all published poses are for ``base_link``.
+
+This file is code-complete against the cuVSLAM Python API examples but was NOT
+runtime-tested on the authoring host; see failure.md TEST-0001.
+"""
+
+from __future__ import annotations
+
+import collections
+import math
+import os
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PoseStamped, TransformStamped
+from nav_msgs.msg import Odometry
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from scipy.spatial.transform import Rotation
+from sensor_msgs.msg import CameraInfo, Image, Imu
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
+
+from .localization_core import (
+    INITIALIZING,
+    LocalizationHealth,
+    depth_m_to_mm,
+)
+
+_ZERO_TIME = Time()
+
+
+def _pose_matrix(pose) -> np.ndarray:
+    """4x4 from a cuVSLAM Pose or a ROS pose (translation + xyzw rotation)."""
+    t = np.eye(4, dtype=np.float64)
+    t[:3, :3] = Rotation.from_quat(np.asarray(pose.rotation, dtype=np.float64)).as_matrix()
+    t[:3, 3] = np.asarray(pose.translation, dtype=np.float64)
+    return t
+
+
+def _tf_matrix(tf) -> np.ndarray:
+    t = np.eye(4, dtype=np.float64)
+    tr = tf.transform.translation
+    q = tf.transform.rotation
+    t[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+    t[:3, 3] = [tr.x, tr.y, tr.z]
+    return t
+
+
+def _invert(t: np.ndarray) -> np.ndarray:
+    inv = np.eye(4, dtype=np.float64)
+    inv[:3, :3] = t[:3, :3].T
+    inv[:3, 3] = -t[:3, :3].T @ t[:3, 3]
+    return inv
+
+
+def _xyzw(t: np.ndarray) -> np.ndarray:
+    return Rotation.from_matrix(t[:3, :3]).as_quat()
+
+
+def _stamp_seconds(stamp) -> float:
+    return float(stamp.sec) + float(stamp.nanosec) * 1e-9
+
+
+def _stamp_ns(stamp) -> int:
+    return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
+
+def _fill_pose_stamped(msg: PoseStamped, t: np.ndarray, frame_id: str, stamp) -> None:
+    q = _xyzw(t)
+    msg.header.stamp = stamp
+    msg.header.frame_id = frame_id
+    msg.pose.position.x = float(t[0, 3])
+    msg.pose.position.y = float(t[1, 3])
+    msg.pose.position.z = float(t[2, 3])
+    msg.pose.orientation.x = float(q[0])
+    msg.pose.orientation.y = float(q[1])
+    msg.pose.orientation.z = float(q[2])
+    msg.pose.orientation.w = float(q[3])
+
+
+def _fill_transform(ts: TransformStamped, parent: str, child: str, t: np.ndarray, stamp) -> None:
+    q = _xyzw(t)
+    ts.header.stamp = stamp
+    ts.header.frame_id = parent
+    ts.child_frame_id = child
+    ts.transform.translation.x = float(t[0, 3])
+    ts.transform.translation.y = float(t[1, 3])
+    ts.transform.translation.z = float(t[2, 3])
+    ts.transform.rotation.x = float(q[0])
+    ts.transform.rotation.y = float(q[1])
+    ts.transform.rotation.z = float(q[2])
+    ts.transform.rotation.w = float(q[3])
+
+
+def _image_array(msg: Image, channels: int) -> np.ndarray | None:
+    """Convert a ROS Image (rgb8/bgr8 or 32FC1) into a contiguous numpy array."""
+    if msg.height == 0 or msg.width == 0:
+        return None
+    if channels == 3:
+        if msg.encoding not in ('rgb8', 'bgr8'):
+            return None
+        row_bytes = int(msg.width) * 3
+        if int(msg.step) < row_bytes:
+            return None
+        raw = np.frombuffer(bytes(msg.data), dtype=np.uint8)
+        raw = raw[: int(msg.step) * int(msg.height)].reshape(int(msg.height), int(msg.step))
+        arr = raw[:, :row_bytes].reshape(int(msg.height), int(msg.width), 3)
+        return arr[:, :, ::-1].copy() if msg.encoding == 'bgr8' else arr.copy()
+    if channels == 1:
+        if msg.encoding != '32FC1':
+            return None
+        row_values = int(msg.step) // 4
+        if row_values < int(msg.width):
+            return None
+        raw = np.frombuffer(bytes(msg.data), dtype=np.float32)
+        raw = raw[: row_values * int(msg.height)].reshape(int(msg.height), row_values)
+        return raw[:, : int(msg.width)].copy()
+    return None
+
+
+class CuVSLAMAdapter(Node):
+    def __init__(self) -> None:
+        super().__init__('cuvslam_adapter')
+        defaults = {
+            'rgb_topic': '/navsimu/camera/rgb',
+            'depth_topic': '/navsimu/camera/depth',
+            'info_topic': '/navsimu/camera/info',
+            'imu_topic': '/navsimu/imu',
+            'base_frame': 'base_link',
+            'camera_frame': 'camera_optical_frame',
+            'imu_frame': 'imu_link',
+            'odom_frame': 'odom',
+            'map_frame': 'map',
+            'depth_scale_factor': 1000.0,
+            'map_save_dir': '',
+            'depth_sync_tolerance_s': 0.05,
+            'gyro_noise_density': 0.000244,
+            'gyro_random_walk': 0.000019393,
+            'accel_noise_density': 0.001862,
+            'accel_random_walk': 0.003,
+            'imu_frequency_hz': 200.0,
+            'min_imu_samples_before_first_frame': 0,
+        }
+        for name, value in defaults.items():
+            self.declare_parameter(name, value)
+        p = lambda name: self.get_parameter(name).value  # noqa: E731
+        self.rgb_topic = str(p('rgb_topic'))
+        self.depth_topic = str(p('depth_topic'))
+        self.info_topic = str(p('info_topic'))
+        self.imu_topic = str(p('imu_topic'))
+        self.base_frame = str(p('base_frame'))
+        self.camera_frame = str(p('camera_frame'))
+        self.imu_frame = str(p('imu_frame'))
+        self.odom_frame = str(p('odom_frame'))
+        self.map_frame = str(p('map_frame'))
+        self.depth_scale_factor = float(p('depth_scale_factor'))
+        self.map_save_dir = str(p('map_save_dir'))
+        if not self.map_save_dir:
+            raise RuntimeError('cuvslam_adapter requires the map_save_dir parameter')
+        self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
+        self._noise = (
+            float(p('gyro_noise_density')),
+            float(p('gyro_random_walk')),
+            float(p('accel_noise_density')),
+            float(p('accel_random_walk')),
+            float(p('imu_frequency_hz')),
+        )
+
+        self.tf_buffer = Buffer(self.get_clock())
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.tf_broadcaster = TransformBroadcaster(self)
+
+        self.health = LocalizationHealth(lost_after_s=0.5, recover_after_s=0.5)
+        self._loc_status = INITIALIZING
+        self.status_pub = self.create_publisher(String, '/navsimu/localization/status', 10)
+        self.slam_pose_pub = self.create_publisher(PoseStamped, '/navsimu/localization/slam_pose', 20)
+        self.vo_pose_pub = self.create_publisher(PoseStamped, '/navsimu/localization/vo_pose', 20)
+        self.odom_pub = self.create_publisher(Odometry, '/navsimu/localization/odometry', 20)
+
+        self._tracker = None
+        self._vslam = None
+        self._T_cam0_from_base: np.ndarray | None = None
+        self._camera_info: CameraInfo | None = None
+        self._latest_depth: tuple[int, np.ndarray] | None = None
+        self._imu_queue: collections.deque = collections.deque(maxlen=4096)
+        self._last_image_stamp_ns: int | None = None
+        self._last_imu_stamp_ns: int | None = None
+        self._warned_depth = False
+        self._warned_imu = False
+
+        self.create_subscription(CameraInfo, self.info_topic, self._on_info, qos_profile_sensor_data)
+        self.create_subscription(Image, self.depth_topic, self._on_depth, qos_profile_sensor_data)
+        self.create_subscription(Image, self.rgb_topic, self._on_rgb, qos_profile_sensor_data)
+        self.create_subscription(Imu, self.imu_topic, self._on_imu, qos_profile_sensor_data)
+        self.create_service(Trigger, '/navsimu/localization/save_map', self._on_save_map)
+        self.create_timer(0.05, self._on_health_timer)
+        self.get_logger().info(
+            f'cuVSLAM adapter ready: camera_frame={self.camera_frame}, imu_frame={self.imu_frame}, '
+            f'map_save_dir={self.map_save_dir}'
+        )
+
+    # ------------------------------------------------------------------ sensors
+    def _on_info(self, msg: CameraInfo) -> None:
+        self._camera_info = msg
+
+    def _on_depth(self, msg: Image) -> None:
+        arr = _image_array(msg, channels=1)
+        if arr is None:
+            if not self._warned_depth:
+                self.get_logger().error(f'Depth image must be 32FC1, got {msg.encoding!r}; dropping frames')
+                self._warned_depth = True
+            return
+        self._latest_depth = (_stamp_ns(msg.header.stamp), depth_m_to_mm(arr))
+
+    def _on_imu(self, msg: Imu) -> None:
+        stamp = _stamp_ns(msg.header.stamp)
+        if self._last_image_stamp_ns is not None and stamp < self._last_image_stamp_ns:
+            return
+        if self._last_imu_stamp_ns is not None and stamp < self._last_imu_stamp_ns:
+            return
+        self._last_imu_stamp_ns = stamp
+        a = msg.linear_acceleration
+        g = msg.angular_velocity
+        values = (a.x, a.y, a.z, g.x, g.y, g.z)
+        if not all(math.isfinite(v) for v in values):
+            if not self._warned_imu:
+                self.get_logger().warn('Dropping IMU sample with non-finite values')
+                self._warned_imu = True
+            return
+        self._imu_queue.append((stamp, a.x, a.y, a.z, g.x, g.y, g.z))
+
+    # -------------------------------------------------------------- tracker init
+    def _latest_tf(self, target: str, source: str) -> np.ndarray | None:
+        try:
+            tf = self.tf_buffer.lookup_transform(target, source, _ZERO_TIME)
+        except TransformException:
+            return None
+        return _tf_matrix(tf)
+
+    def _try_init_tracker(self) -> bool:
+        if self._tracker is not None:
+            return True
+        if self._camera_info is None:
+            return False
+        t_base_cam = self._latest_tf(self.base_frame, self.camera_frame)
+        t_base_imu = self._latest_tf(self.base_frame, self.imu_frame)
+        if t_base_cam is None or t_base_imu is None:
+            return False
+        try:
+            import cuvslam as vslam
+        except Exception as exc:  # pragma: no cover - exercised only on runtime host
+            self.get_logger().error(f'Cannot import cuvslam: {exc}')
+            return False
+
+        k = self._camera_info.k
+        cam = vslam.Camera()
+        cam.size = [int(self._camera_info.width), int(self._camera_info.height)]
+        cam.principal = [float(k[2]), float(k[5])]
+        cam.focal = [float(k[0]), float(k[4])]
+        cam.rig_from_camera = vslam.Pose(translation=[0.0, 0.0, 0.0], rotation=[0.0, 0.0, 0.0, 1.0])
+
+        t_rig_imu = _invert(t_base_cam) @ t_base_imu
+        q_rig_imu = _xyzw(t_rig_imu)
+        imu = vslam.ImuCalibration()
+        imu.rig_from_imu = vslam.Pose(
+            translation=[float(v) for v in t_rig_imu[:3, 3]],
+            rotation=[float(v) for v in q_rig_imu],
+        )
+        imu.gyroscope_noise_density = self._noise[0]
+        imu.gyroscope_random_walk = self._noise[1]
+        imu.accelerometer_noise_density = self._noise[2]
+        imu.accelerometer_random_walk = self._noise[3]
+        imu.frequency = self._noise[4]
+
+        try:
+            rig = vslam.Rig()
+            rig.cameras = [cam]
+            rig.imus = [imu]
+            settings = vslam.Odometry.MultisensorSettings(
+                depth_camera_ids=[0],
+                depth_scale_factor=self.depth_scale_factor,
+                enable_depth_stereo_tracking=False,
+            )
+            odom_cfg = vslam.Odometry.Config(
+                odometry_mode=vslam.Odometry.OdometryMode.Multisensor,
+                multisensor_settings=settings,
+                enable_final_landmarks_export=True,
+                rectified_stereo_camera=False,
+                async_sba=True,
+            )
+            slam_cfg = vslam.Slam.Config(sync_mode=False)
+            self._tracker = vslam.Tracker(
+                rig, vslam.Tracker.Mode.OdometryWithSlamRealtime, odom_cfg, slam_cfg
+            )
+            self._vslam = vslam
+            self._T_cam0_from_base = _invert(t_base_cam)
+            self.get_logger().info(
+                f'cuVSLAM Multisensor tracker initialized ({int(self._camera_info.width)}x'
+                f'{int(self._camera_info.height)}, RGB-D + IMU)'
+            )
+            return True
+        except Exception as exc:  # pragma: no cover - runtime only
+            self.get_logger().error(f'cuVSLAM tracker initialization failed: {exc}')
+            return False
+
+    # ---------------------------------------------------------------- RGB frames
+    def _flush_imu(self, image_stamp_ns: int) -> None:
+        assert self._tracker is not None and self._vslam is not None
+        while self._imu_queue and self._imu_queue[0][0] < image_stamp_ns:
+            stamp, ax, ay, az, gx, gy, gz = self._imu_queue.popleft()
+            if self._last_image_stamp_ns is not None and stamp < self._last_image_stamp_ns:
+                continue
+            meas = self._vslam.ImuMeasurement()
+            meas.timestamp_ns = int(stamp)
+            meas.linear_accelerations = np.asarray([ax, ay, az], dtype=np.float64)
+            meas.angular_velocities = np.asarray([gx, gy, gz], dtype=np.float64)
+            self._tracker.register_imu_measurement(0, meas)
+        # Drop anything at or before this image stamp so it cannot be reused later.
+        while self._imu_queue and self._imu_queue[0][0] <= image_stamp_ns:
+            self._imu_queue.popleft()
+
+    def _on_rgb(self, msg: Image) -> None:
+        stamp_ns = _stamp_ns(msg.header.stamp)
+        if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
+            return
+        if not self._try_init_tracker():
+            return
+        assert self._tracker is not None and self._T_cam0_from_base is not None
+        rgb = _image_array(msg, channels=3)
+        if rgb is None:
+            self.get_logger().error(f'RGB image must be rgb8/bgr8, got {msg.encoding!r}; dropping frame')
+            return
+        if self._latest_depth is None:
+            return
+        depth_stamp_ns, depth_mm = self._latest_depth
+        if abs(depth_stamp_ns - stamp_ns) * 1e-9 > self.depth_sync_tolerance_s:
+            return
+        if depth_mm.shape[:2] != rgb.shape[:2]:
+            self.get_logger().warn(
+                f'RGB/depth size mismatch {rgb.shape[:2]} vs {depth_mm.shape[:2]}; dropping frame',
+                throttle_duration_sec=5.0,
+            )
+            return
+
+        self._flush_imu(stamp_ns)
+        self._last_image_stamp_ns = stamp_ns
+        try:
+            odom_est, slam_pose = self._tracker.track(stamp_ns, [rgb], depths=[depth_mm])
+        except Exception as exc:  # pragma: no cover - runtime only
+            self.get_logger().warn(f'cuVSLAM track failed: {exc}', throttle_duration_sec=2.0)
+            return
+        if odom_est is None or odom_est.world_from_rig is None or slam_pose is None:
+            # No fresh pose: let LocalizationHealth decay. Never copy a stale pose.
+            return
+
+        t_odom_rig = _pose_matrix(odom_est.world_from_rig.pose)
+        t_map_rig = _pose_matrix(slam_pose)
+        t_odom_base = t_odom_rig @ self._T_cam0_from_base
+        t_map_base = t_map_rig @ self._T_cam0_from_base
+        t_map_odom = t_map_base @ _invert(t_odom_base)
+
+        stamp = msg.header.stamp
+        tf_map_odom = TransformStamped()
+        _fill_transform(tf_map_odom, self.map_frame, self.odom_frame, t_map_odom, stamp)
+        tf_odom_base = TransformStamped()
+        _fill_transform(tf_odom_base, self.odom_frame, self.base_frame, t_odom_base, stamp)
+        self.tf_broadcaster.sendTransform([tf_map_odom, tf_odom_base])
+
+        slam_msg = PoseStamped()
+        _fill_pose_stamped(slam_msg, t_map_base, self.map_frame, stamp)
+        self.slam_pose_pub.publish(slam_msg)
+        vo_msg = PoseStamped()
+        _fill_pose_stamped(vo_msg, t_odom_base, self.odom_frame, stamp)
+        self.vo_pose_pub.publish(vo_msg)
+
+        odom_msg = Odometry()
+        odom_msg.header.stamp = stamp
+        odom_msg.header.frame_id = self.odom_frame
+        odom_msg.child_frame_id = self.base_frame
+        q = _xyzw(t_odom_base)
+        odom_msg.pose.pose.position.x = float(t_odom_base[0, 3])
+        odom_msg.pose.pose.position.y = float(t_odom_base[1, 3])
+        odom_msg.pose.pose.position.z = float(t_odom_base[2, 3])
+        odom_msg.pose.pose.orientation.x = float(q[0])
+        odom_msg.pose.pose.orientation.y = float(q[1])
+        odom_msg.pose.pose.orientation.z = float(q[2])
+        odom_msg.pose.pose.orientation.w = float(q[3])
+        for i in (0, 7, 14, 21, 28, 35):
+            odom_msg.pose.covariance[i] = 0.05
+        for i in (0, 7, 14, 21, 28, 35):
+            odom_msg.twist.covariance[i] = 0.05
+        self.odom_pub.publish(odom_msg)
+
+        self.health.mark_pose(_stamp_seconds(stamp))
+
+    # ------------------------------------------------------------------- status
+    def _on_health_timer(self) -> None:
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        status = self.health.update(now_s)
+        if status != self._loc_status:
+            self.get_logger().info(f'Localization status: {self._loc_status} -> {status}')
+            self._loc_status = status
+        self.status_pub.publish(String(data=status))
+
+    # ---------------------------------------------------------------- save map
+    def _on_save_map(self, request, response):
+        del request
+        path = os.path.join(self.map_save_dir, 'cuvslam_map')
+        try:
+            os.makedirs(path, exist_ok=True)
+            if self._tracker is None:
+                response.success = False
+                response.message = 'cuVSLAM tracker is not initialized; no map to save'
+                return response
+            result = self._tracker.slam.save_map(path)
+            has_files = any(
+                os.path.isfile(os.path.join(root, name)) and os.path.getsize(os.path.join(root, name)) > 0
+                for root, _, files in os.walk(path)
+                for name in files
+            )
+            ok = (result is not False) and has_files
+            response.success = bool(ok)
+            response.message = f'saved cuVSLAM map to {path}' if ok else f'save_map returned {result!r}, files={has_files}'
+        except Exception as exc:  # pragma: no cover - runtime only
+            response.success = False
+            response.message = f'save_map failed: {type(exc).__name__}: {exc}'
+        return response
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = CuVSLAMAdapter()
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:
+        rclpy.logging.get_logger('cuvslam_adapter').fatal(f'Adapter failed to start: {exc}')
+        raise
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

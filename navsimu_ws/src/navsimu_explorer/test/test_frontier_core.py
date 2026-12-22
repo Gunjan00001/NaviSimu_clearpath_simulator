@@ -1,0 +1,126 @@
+import math
+
+import numpy as np
+import pytest
+
+from navsimu_explorer.frontier_core import (
+    PlannerParams,
+    PlanningGrid,
+    choose_goal,
+    compute_clearance,
+    detect_frontiers,
+    gain_threshold,
+    generate_viewpoints,
+    information_gain_m2,
+    min_cluster_cells,
+    passable_mask,
+    score_viewpoint,
+    shortest_paths,
+)
+from navsimu_explorer.mapper_core import FREE, OCCUPIED, UNKNOWN, coarsen_occupancy
+
+
+def _open_room():
+    occ = np.full((31, 31), UNKNOWN, dtype=np.int8)
+    occ[5:26, 5:26] = FREE  # 2.1 m x 2.1 m known free room
+    return PlanningGrid(occ, 0.1, (0.0, 0.0))
+
+
+def test_open_room_finds_goal():
+    goal = choose_goal(_open_room(), (1.55, 1.55), PlannerParams())
+    assert goal is not None and goal.cleanup is False
+    assert goal.viewpoint.gain_m2 >= 0.5
+    assert math.isfinite(goal.viewpoint.path_distance_m)
+    assert goal.viewpoint.clearance_m >= PlannerParams().min_clearance_m
+
+
+def test_closed_known_room_has_no_goal_in_either_phase():
+    grid = PlanningGrid(np.full((11, 11), FREE, dtype=np.int8), 0.1, (0.0, 0.0))
+    assert detect_frontiers(grid) == []
+    assert choose_goal(grid, (0.55, 0.55), PlannerParams(), cleanup=False) is None
+    assert choose_goal(grid, (0.55, 0.55), PlannerParams(), cleanup=True) is None
+
+
+def test_unreachable_frontier_is_ignored():
+    occ = np.full((12, 20), OCCUPIED, dtype=np.int8)
+    occ[2:9, 2:8] = FREE  # robot room, fully enclosed by occupied cells
+    occ[2:9, 10:17] = FREE  # second room, separated by occupied cols 8-9
+    occ[2:9, 17] = UNKNOWN  # frontier adjacent to the second room
+    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
+    p = PlannerParams(
+        robot_radius_m=0.2, safety_margin_m=0.1, preferred_clearance_m=0.5, sensor_range_m=3.0
+    )
+    assert len(detect_frontiers(grid)) >= 1
+    assert choose_goal(grid, (0.45, 0.55), p) is None
+
+
+def test_score_prefers_near_over_far_with_same_gain():
+    p = PlannerParams()
+    assert score_viewpoint(10.0, 5.0, 0.8, p) == pytest.approx(9.0)
+    assert score_viewpoint(10.0, 10.0, 0.8, p) == pytest.approx(8.0)
+    assert score_viewpoint(10.0, 5.0, 0.3, p) < score_viewpoint(10.0, 5.0, 0.8, p)
+
+
+def test_gain_counts_unknown_cells_once():
+    grid = PlanningGrid(np.full((21, 21), UNKNOWN, dtype=np.int8), 0.1, (0.0, 0.0))
+    grid.occupancy[10, 10] = FREE
+    grid.occupancy[6:15, 6] = OCCUPIED
+    grid.occupancy[6:15, 14] = OCCUPIED
+    grid.occupancy[6, 6:15] = OCCUPIED
+    grid.occupancy[14, 6:15] = OCCUPIED
+    assert information_gain_m2(grid, 10, 10, PlannerParams(sensor_range_m=5.0)) == pytest.approx(0.48)
+
+
+def test_diagonal_step_cannot_cut_blocked_corners():
+    occ = np.array([[FREE, OCCUPIED], [OCCUPIED, FREE]], dtype=np.int8)
+    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
+    d = shortest_paths(grid, occ == FREE, (0.05, 0.05))
+    assert math.isinf(d[1, 1])
+
+
+def test_shortest_path_returns_metres_and_uses_diagonals():
+    occ = np.full((5, 5), FREE, dtype=np.int8)
+    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
+    d = shortest_paths(grid, occ == FREE, (0.05, 0.05))
+    assert d[0, 0] == pytest.approx(0.0)
+    assert d[0, 1] == pytest.approx(0.1)
+    assert d[1, 1] == pytest.approx(math.sqrt(2) * 0.1)
+    assert math.isinf(shortest_paths(grid, occ == FREE, (-1.0, -1.0))[1, 1])
+
+
+def test_blacklist_removes_viewpoint():
+    grid, params = _open_room(), PlannerParams()
+    first = choose_goal(grid, (1.55, 1.55), params)
+    assert first is not None
+    clearance = compute_clearance(grid)
+    passable = passable_mask(grid, clearance, params.min_clearance_m)
+    dist = shortest_paths(grid, passable, (1.55, 1.55))
+    remaining = generate_viewpoints(
+        first.cluster, grid, passable, clearance, dist, params, [(first.viewpoint.x, first.viewpoint.y)]
+    )
+    assert all(
+        math.hypot(v.x - first.viewpoint.x, v.y - first.viewpoint.y) >= 1.0 - 1e-9 for v in remaining
+    )
+
+
+def test_cleanup_lowers_thresholds():
+    p = PlannerParams()
+    assert gain_threshold(p, cleanup=False) == 0.5
+    assert gain_threshold(p, cleanup=True) == 0.1
+    assert min_cluster_cells(p, cleanup=False) == 3
+    assert min_cluster_cells(p, cleanup=True) == 1
+
+
+def test_build_planning_grid_conservative_and_origin():
+    from navsimu_explorer.frontier_core import build_planning_grid
+
+    fine = np.full((6, 6), FREE, dtype=np.int8)
+    fine[0, 0] = UNKNOWN
+    fine[3, 3] = OCCUPIED
+    pg = build_planning_grid(fine, (1.0, 2.0), 0.05, factor=2)
+    assert pg.resolution_m == pytest.approx(0.1)
+    assert pg.origin_xy == (1.0, 2.0)
+    expected = coarsen_occupancy(fine, 2)
+    np.testing.assert_array_equal(pg.occupancy, expected)
+    assert pg.world_to_cell(1.0, 2.0) == (0, 0)
+    assert pg.cell_to_world(0, 0) == pytest.approx((1.05, 2.05))

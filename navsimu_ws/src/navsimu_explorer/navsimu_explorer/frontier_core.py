@@ -1,0 +1,430 @@
+"""Pure frontier-based exploration planner (no ROS imports).
+
+The planner works on a 0.1 m planning grid derived from the 0.05 m occupancy
+grid. It finds frontier clusters (known-free cells touching unknown cells),
+generates safe reachable viewpoints, estimates information gain with a virtual
+360 degree scan, and returns the highest-utility goal.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from scipy import ndimage
+
+from .mapper_core import FREE, OCCUPIED, UNKNOWN, coarsen_occupancy
+
+_EPS = 1e-9
+
+
+@dataclass(frozen=True)
+class PlannerParams:
+    coarse_factor: int = 2
+    robot_radius_m: float = 0.35
+    safety_margin_m: float = 0.15
+    preferred_clearance_m: float = 0.80
+    sensor_range_m: float = 12.0
+    candidate_lattice_m: float = 0.5
+    max_candidates: int = 64
+    rays: int = 72
+    main_min_cluster_cells: int = 3
+    cleanup_min_cluster_cells: int = 1
+    main_min_gain_m2: float = 0.5
+    cleanup_min_gain_m2: float = 0.1
+    travel_weight: float = 0.20
+    clearance_weight: float = 0.50
+    blacklist_radius_m: float = 1.0
+    switch_margin: float = 0.25
+    switch_confirmations: int = 2
+    replan_period_s: float = 1.0
+    arrival_settle_s: float = 1.0
+    goal_timeout_s: float = 120.0
+
+    @property
+    def min_clearance_m(self) -> float:
+        return self.robot_radius_m + self.safety_margin_m
+
+
+@dataclass
+class PlanningGrid:
+    occupancy: np.ndarray
+    resolution_m: float
+    origin_xy: tuple[float, float]
+
+    def world_to_cell(self, x: float, y: float) -> tuple[int, int]:
+        col = math.floor((x - self.origin_xy[0]) / self.resolution_m)
+        row = math.floor((y - self.origin_xy[1]) / self.resolution_m)
+        return row, col
+
+    def cell_to_world(self, row: int, col: int) -> tuple[float, float]:
+        return (
+            self.origin_xy[0] + (col + 0.5) * self.resolution_m,
+            self.origin_xy[1] + (row + 0.5) * self.resolution_m,
+        )
+
+
+@dataclass(frozen=True)
+class FrontierCluster:
+    id: int
+    cells: tuple[tuple[int, int], ...]
+    centroid_xy: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class Viewpoint:
+    row: int
+    col: int
+    x: float
+    y: float
+    yaw: float
+    path_distance_m: float
+    clearance_m: float
+    gain_m2: float
+    score: float
+
+
+@dataclass(frozen=True)
+class GoalDecision:
+    viewpoint: Viewpoint
+    cluster: FrontierCluster
+    cleanup: bool
+
+
+def gain_threshold(params: PlannerParams, cleanup: bool) -> float:
+    return params.cleanup_min_gain_m2 if cleanup else params.main_min_gain_m2
+
+
+def min_cluster_cells(params: PlannerParams, cleanup: bool) -> int:
+    return params.cleanup_min_cluster_cells if cleanup else params.main_min_cluster_cells
+
+
+def build_planning_grid(
+    fine_occupancy: np.ndarray,
+    fine_origin_xy: tuple[float, float],
+    fine_resolution_m: float,
+    factor: int = 2,
+) -> PlanningGrid:
+    arr = np.asarray(fine_occupancy, dtype=np.int8)
+    if arr.ndim != 2:
+        raise ValueError("fine_occupancy must be 2D")
+    factor = int(factor)
+    if factor < 1:
+        raise ValueError("factor must be >= 1")
+    pad_h = (-arr.shape[0]) % factor
+    pad_w = (-arr.shape[1]) % factor
+    if pad_h or pad_w:
+        arr = np.pad(arr, ((0, pad_h), (0, pad_w)), mode="constant", constant_values=UNKNOWN)
+    return PlanningGrid(
+        occupancy=coarsen_occupancy(arr, factor),
+        resolution_m=fine_resolution_m * factor,
+        origin_xy=(float(fine_origin_xy[0]), float(fine_origin_xy[1])),
+    )
+
+
+def compute_clearance(grid: PlanningGrid) -> np.ndarray:
+    """Euclidean distance (metres) to the nearest cell that is not known-free."""
+    return ndimage.distance_transform_edt(
+        grid.occupancy == FREE, sampling=grid.resolution_m
+    ).astype(np.float64)
+
+
+def passable_mask(grid: PlanningGrid, clearance: np.ndarray, min_clearance_m: float) -> np.ndarray:
+    return (grid.occupancy == FREE) & (clearance + _EPS >= min_clearance_m)
+
+
+def detect_frontiers(grid: PlanningGrid) -> list[FrontierCluster]:
+    occ = grid.occupancy
+    free = occ == FREE
+    unknown = occ == UNKNOWN
+    touches_unknown = ndimage.binary_dilation(unknown, structure=np.ones((3, 3), dtype=bool))
+    frontier = free & touches_unknown
+    labels, count = ndimage.label(frontier, structure=np.ones((3, 3), dtype=np.int32))
+    clusters: list[FrontierCluster] = []
+    for label in range(1, int(count) + 1):
+        cells_arr = np.argwhere(labels == label)
+        if cells_arr.size == 0:
+            continue
+        order = np.lexsort((cells_arr[:, 1], cells_arr[:, 0]))
+        cells_arr = cells_arr[order]
+        cells = tuple((int(r), int(c)) for r, c in cells_arr)
+        xs = [grid.origin_xy[0] + (c + 0.5) * grid.resolution_m for _, c in cells]
+        ys = [grid.origin_xy[1] + (r + 0.5) * grid.resolution_m for r, _ in cells]
+        clusters.append(
+            FrontierCluster(
+                id=label,
+                cells=cells,
+                centroid_xy=(float(np.mean(xs)), float(np.mean(ys))),
+            )
+        )
+    return clusters
+
+
+def shortest_paths(grid: PlanningGrid, passable: np.ndarray, start_xy: tuple[float, float]) -> np.ndarray:
+    """8-connected Dijkstra over passable cells; returns metres, inf if unreachable.
+
+    Diagonal moves are forbidden when either orthogonal neighbour is blocked,
+    so paths never cut through obstacle corners.
+    """
+    passable = np.asarray(passable, dtype=bool)
+    h, w = passable.shape
+    dist = np.full((h, w), np.inf, dtype=np.float64)
+    sr, sc = grid.world_to_cell(start_xy[0], start_xy[1])
+    if not (0 <= sr < h and 0 <= sc < w) or not passable[sr, sc]:
+        return dist
+    res = grid.resolution_m
+    straight = res
+    diagonal = res * math.sqrt(2.0)
+    dist[sr, sc] = 0.0
+    heap: list[tuple[float, int, int]] = [(0.0, sr, sc)]
+    neighbours = (
+        (-1, 0, straight),
+        (1, 0, straight),
+        (0, -1, straight),
+        (0, 1, straight),
+        (-1, -1, diagonal),
+        (-1, 1, diagonal),
+        (1, -1, diagonal),
+        (1, 1, diagonal),
+    )
+    while heap:
+        d, r, c = heapq.heappop(heap)
+        if d > dist[r, c] + 1e-12:
+            continue
+        for dr, dc, cost in neighbours:
+            nr, nc = r + dr, c + dc
+            if not (0 <= nr < h and 0 <= nc < w) or not passable[nr, nc]:
+                continue
+            if dr != 0 and dc != 0:
+                if not (passable[r + dr, c] and passable[r, c + dc]):
+                    continue
+            nd = d + cost
+            if nd + 1e-12 < dist[nr, nc]:
+                dist[nr, nc] = nd
+                heapq.heappush(heap, (nd, nr, nc))
+    return dist
+
+
+def _gain_cells(
+    grid: PlanningGrid, row: int, col: int, sensor_range_m: float, rays: int
+) -> set[tuple[int, int]]:
+    occ = grid.occupancy
+    h, w = occ.shape
+    max_t = float(sensor_range_m) / grid.resolution_m
+    if not (0 <= row < h and 0 <= col < w) or occ[row, col] != FREE:
+        return set()
+    unknown_cells: set[tuple[int, int]] = set()
+    inf = float("inf")
+    max_steps = int(math.ceil(max_t)) * 2 + 8
+    for k in range(int(rays)):
+        angle = 2.0 * math.pi * k / float(rays)
+        dx = math.cos(angle)
+        dy = math.sin(angle)
+        cr, cc = row, col
+        step_c = 1 if dx > 0 else (-1 if dx < 0 else 0)
+        step_r = 1 if dy > 0 else (-1 if dy < 0 else 0)
+        if dx != 0.0:
+            next_x = cc + 1 if dx > 0 else cc
+            tmax_x = (next_x - (cc + 0.5)) / dx
+            tdelta_x = 1.0 / abs(dx)
+        else:
+            tmax_x = inf
+            tdelta_x = inf
+        if dy != 0.0:
+            next_y = cr + 1 if dy > 0 else cr
+            tmax_y = (next_y - (cr + 0.5)) / dy
+            tdelta_y = 1.0 / abs(dy)
+        else:
+            tmax_y = inf
+            tdelta_y = inf
+        for _ in range(max_steps):
+            if tmax_x < tmax_y - 1e-12:
+                t = tmax_x
+                cc += step_c
+                tmax_x += tdelta_x
+            elif tmax_y < tmax_x - 1e-12:
+                t = tmax_y
+                cr += step_r
+                tmax_y += tdelta_y
+            else:
+                t = tmax_x
+                cc += step_c
+                cr += step_r
+                tmax_x += tdelta_x
+                tmax_y += tdelta_y
+            if t > max_t + 1e-9:
+                break
+            if not (0 <= cr < h and 0 <= cc < w):
+                break
+            value = occ[cr, cc]
+            if value == OCCUPIED:
+                break
+            if value == UNKNOWN:
+                unknown_cells.add((cr, cc))
+    return unknown_cells
+
+
+def information_gain_m2(grid: PlanningGrid, row: int, col: int, params: PlannerParams) -> float:
+    """Area of distinct unknown cells hit by a virtual 360 degree scan."""
+    cells = _gain_cells(grid, row, col, params.sensor_range_m, params.rays)
+    return float(len(cells) * (grid.resolution_m**2))
+
+
+def score_viewpoint(gain_m2: float, path_distance_m: float, clearance_m: float, params: PlannerParams) -> float:
+    shortfall = max(0.0, params.preferred_clearance_m - clearance_m)
+    return float(gain_m2 - params.travel_weight * path_distance_m - params.clearance_weight * shortfall)
+
+
+def _line_of_sight(grid: PlanningGrid, start: tuple[int, int], end: tuple[int, int]) -> bool:
+    """True when the straight cell-centre line stays on FREE cells (no corner cutting)."""
+    occ = grid.occupancy
+    h, w = occ.shape
+    sr, sc = start
+    er, ec = end
+    if not (0 <= er < h and 0 <= ec < w) or occ[er, ec] != FREE:
+        return False
+    if start == end:
+        return True
+    r, c = sr, sc
+    dx = float(ec - sc)
+    dy = float(er - sr)
+    step_c = 1 if dx > 0 else (-1 if dx < 0 else 0)
+    step_r = 1 if dy > 0 else (-1 if dy < 0 else 0)
+    inf = float("inf")
+    if dx != 0.0:
+        next_x = c + 1 if dx > 0 else c
+        tmax_x = (next_x - (c + 0.5)) / dx
+        tdelta_x = 1.0 / abs(dx)
+    else:
+        tmax_x = inf
+        tdelta_x = inf
+    if dy != 0.0:
+        next_y = r + 1 if dy > 0 else r
+        tmax_y = (next_y - (r + 0.5)) / dy
+        tdelta_y = 1.0 / abs(dy)
+    else:
+        tmax_y = inf
+        tdelta_y = inf
+    max_steps = 2 * (abs(er - sr) + abs(ec - sc)) + 4
+    for _ in range(max_steps):
+        if r == er and c == ec:
+            return True
+        if abs(tmax_x - tmax_y) <= 1e-12:
+            if step_r == 0 or step_c == 0:
+                return False
+            nr, nc = r + step_r, c + step_c
+            side_r, side_c = r + step_r, c
+            side2_r, side2_c = r, c + step_c
+            if not (0 <= side_r < h and 0 <= side_c < w and occ[side_r, side_c] == FREE):
+                return False
+            if not (0 <= side2_r < h and 0 <= side2_c < w and occ[side2_r, side2_c] == FREE):
+                return False
+            r, c = nr, nc
+            tmax_x += tdelta_x
+            tmax_y += tdelta_y
+        elif tmax_x < tmax_y:
+            c += step_c
+            tmax_x += tdelta_x
+        else:
+            r += step_r
+            tmax_y += tdelta_y
+        if not (0 <= r < h and 0 <= c < w) or occ[r, c] != FREE:
+            return False
+    return False
+
+
+def generate_viewpoints(
+    cluster: FrontierCluster,
+    grid: PlanningGrid,
+    passable: np.ndarray,
+    clearance: np.ndarray,
+    distances: np.ndarray,
+    params: PlannerParams,
+    blacklist: tuple[tuple[float, float], ...] | list[tuple[float, float]] = (),
+) -> list[Viewpoint]:
+    """Generate safe, reachable, non-blacklisted viewpoints for one cluster."""
+    if not cluster.cells:
+        return []
+    h, w = grid.occupancy.shape
+    rows = [r for r, _ in cluster.cells]
+    cols = [c for _, c in cluster.cells]
+    margin = int(math.ceil(params.sensor_range_m / grid.resolution_m))
+    r_lo = max(0, min(rows) - margin)
+    r_hi = min(h - 1, max(rows) + margin)
+    c_lo = max(0, min(cols) - margin)
+    c_hi = min(w - 1, max(cols) + margin)
+    step = max(1, int(round(params.candidate_lattice_m / grid.resolution_m)))
+    r_start = ((r_lo + step - 1) // step) * step
+    c_start = ((c_lo + step - 1) // step) * step
+
+    raw: list[tuple[float, int, int]] = []
+    for r in range(r_start, r_hi + 1, step):
+        for c in range(c_start, c_hi + 1, step):
+            if not passable[r, c]:
+                continue
+            d = float(distances[r, c])
+            if not math.isfinite(d):
+                continue
+            x, y = grid.cell_to_world(r, c)
+            if any(math.hypot(x - bx, y - by) < params.blacklist_radius_m - _EPS for bx, by in blacklist):
+                continue
+            if not any(_line_of_sight(grid, (r, c), cell) for cell in cluster.cells):
+                continue
+            raw.append((d, r, c))
+    raw.sort(key=lambda item: (item[0], item[1], item[2]))
+    raw = raw[: max(0, int(params.max_candidates))]
+
+    viewpoints: list[Viewpoint] = []
+    for d, r, c in raw:
+        x, y = grid.cell_to_world(r, c)
+        gain = information_gain_m2(grid, r, c, params)
+        clr = float(clearance[r, c])
+        score = score_viewpoint(gain, d, clr, params)
+        yaw = math.atan2(cluster.centroid_xy[1] - y, cluster.centroid_xy[0] - x)
+        viewpoints.append(
+            Viewpoint(
+                row=r,
+                col=c,
+                x=x,
+                y=y,
+                yaw=yaw,
+                path_distance_m=d,
+                clearance_m=clr,
+                gain_m2=gain,
+                score=score,
+            )
+        )
+    viewpoints.sort(key=lambda v: (-v.score, v.row, v.col))
+    return viewpoints
+
+
+def choose_goal(
+    grid: PlanningGrid,
+    robot_xy: tuple[float, float],
+    params: PlannerParams,
+    blacklist: tuple[tuple[float, float], ...] | list[tuple[float, float]] = (),
+    *,
+    cleanup: bool = False,
+) -> GoalDecision | None:
+    """Return the highest-utility valid goal, or None when none exists."""
+    clearance = compute_clearance(grid)
+    passable = passable_mask(grid, clearance, params.min_clearance_m)
+    distances = shortest_paths(grid, passable, robot_xy)
+    min_cells = min_cluster_cells(params, cleanup)
+    min_gain = gain_threshold(params, cleanup)
+    best: GoalDecision | None = None
+    best_key: tuple[float, int, int, int] | None = None
+    for cluster in detect_frontiers(grid):
+        if len(cluster.cells) < min_cells:
+            continue
+        viewpoints = generate_viewpoints(cluster, grid, passable, clearance, distances, params, blacklist)
+        for vp in viewpoints:
+            if vp.gain_m2 + _EPS < min_gain:
+                continue
+            key = (-vp.score, cluster.id, vp.row, vp.col)
+            if best_key is None or key < best_key:
+                best_key = key
+                best = GoalDecision(viewpoint=vp, cluster=cluster, cleanup=cleanup)
+    return best

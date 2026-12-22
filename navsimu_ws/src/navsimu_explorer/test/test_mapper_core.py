@@ -1,0 +1,140 @@
+import math
+
+import numpy as np
+import pytest
+
+from navsimu_explorer.mapper_core import (
+    FREE,
+    OCCUPIED,
+    UNKNOWN,
+    CorrectionTracker,
+    LogOddsGrid,
+    MapperParams,
+    coarsen_occupancy,
+    correction_exceeds,
+)
+
+
+def test_integrate_scan_marks_free_and_occupied():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
+    g.integrate_scan((1.275, 1.275), 0.0, [1.0], 0.0, 0.0, 0.05, 5.0)
+    occ = g.occupancy()
+    assert occ[25, 25] == FREE and occ[25, 30] == FREE
+    assert occ[25, 45] == OCCUPIED and occ[25, 46] == UNKNOWN
+
+
+def test_two_hits_needed_for_occupied_and_one_for_free():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
+    # endpoint at 2.275 is col 45; first hit gets +0.85 which clears 0.70 already
+    g.integrate_scan((1.275, 1.275), 0.0, [1.0], 0.0, 0.0, 0.05, 5.0)
+    assert g.occupancy()[25, 45] == OCCUPIED
+    # A beam just short leaves the previous endpoint uncertain but not erased.
+    g2 = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
+    g2.log_odds[10, 10] += 0.30  # below 0.70
+    g2.log_odds[10, 11] += -0.20  # above free threshold -0.40
+    occ = g2.occupancy()
+    assert occ[10, 10] == UNKNOWN and occ[10, 11] == UNKNOWN
+
+
+def test_out_of_range_beam_clears_only_within_range():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (5, 200))
+    g.integrate_scan((0.025, 0.025), 0.0, [20.0], 0.0, 0.0, 0.05, 5.0)
+    occ = g.occupancy()
+    assert occ[0, 50] == FREE and occ[0, 150] == UNKNOWN
+    assert not np.any(occ == OCCUPIED)
+
+
+def test_beam_below_range_min_is_ignored():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (20, 20))
+    before = g.log_odds.copy()
+    g.integrate_scan((0.525, 0.525), 0.0, [0.01, float("nan")], 0.0, 0.0, 0.05, 5.0)
+    np.testing.assert_array_equal(g.log_odds, before)
+
+
+def test_coarsen_conservative():
+    fine = np.array(
+        [
+            [FREE, FREE, FREE, UNKNOWN],
+            [FREE, FREE, FREE, UNKNOWN],
+            [OCCUPIED, FREE, UNKNOWN, UNKNOWN],
+            [FREE, FREE, UNKNOWN, UNKNOWN],
+        ],
+        dtype=np.int8,
+    )
+    np.testing.assert_array_equal(
+        coarsen_occupancy(fine, 2),
+        np.array([[FREE, UNKNOWN], [OCCUPIED, UNKNOWN]], dtype=np.int8),
+    )
+
+
+def test_coarsen_pads_odd_dimensions_with_unknown():
+    fine = np.full((3, 3), FREE, dtype=np.int8)
+    out = coarsen_occupancy(fine, 2)
+    assert out.shape == (2, 2)
+    assert out[0, 0] == FREE
+    assert out[1, 1] == UNKNOWN  # padded row/column makes that block mixed
+
+
+def test_correction_threshold_is_inclusive():
+    assert correction_exceeds(0.024, 0.0, 0.0) is False
+    assert correction_exceeds(0.025, 0.0, 0.0) is True
+    assert correction_exceeds(0.0, 0.0, math.radians(0.49)) is False
+    assert correction_exceeds(0.0, 0.0, math.radians(0.50)) is True
+
+
+def test_correction_tracker_accumulates_and_shifts_once():
+    t = CorrectionTracker()
+    assert t.update((0.0, 0.0, 0.0)) is None
+    assert t.update((0.02, 0.0, 0.0)) is None  # below half-cell threshold
+    delta = t.update((0.03, 0.0, 0.0))  # accumulated 0.03 m
+    assert delta == pytest.approx((0.03, 0.0, 0.0), abs=1e-9)
+    assert t.update((0.03, 0.0, 0.0)) is None  # same transform does not shift twice
+
+
+def test_correction_tracker_handles_yaw_and_translation():
+    t = CorrectionTracker()
+    assert t.update((0.0, 0.0, 0.0)) is None
+    delta = t.update((0.0, 0.0, math.pi / 2.0))
+    assert delta is not None
+    assert delta == pytest.approx((0.0, 0.0, math.pi / 2.0), abs=1e-9)
+
+
+def test_correction_tracker_composes_nonzero_baseline():
+    # A 90 degree change of map->odom yaw around the map origin while its
+    # translation stays (1, 2) moves points by current * inverse(applied).
+    t = CorrectionTracker()
+    assert t.update((1.0, 2.0, 0.0)) is None
+    delta = t.update((1.0, 2.0, math.pi / 2.0))
+    assert delta == pytest.approx((3.0, 1.0, math.pi / 2.0), abs=1e-9)
+
+
+def test_apply_correction_translates_grid():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
+    g.integrate_scan((1.275, 0.525), 0.0, [1.0], 0.0, 0.0, 0.05, 5.0)
+    assert g.occupancy()[10, 45] == OCCUPIED
+    g.apply_correction(0.20, 0.05, 0.0)
+    assert g.occupancy()[11, 49] == OCCUPIED
+    assert g.occupancy()[10, 45] != OCCUPIED
+
+
+def test_zero_correction_leaves_grid_unchanged():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
+    g.integrate_scan((1.275, 0.575), 0.0, [1.0], 0.0, 0.0, 0.05, 5.0)
+    before = g.occupancy().copy()
+    g.apply_correction(0.0, 0.0, 0.0)
+    np.testing.assert_array_equal(g.occupancy(), before)
+
+
+def test_grow_preserves_cells_and_origin():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (20, 20))
+    g.integrate_scan((0.275, 0.275), 0.0, [0.5], 0.0, 0.0, 0.05, 5.0)
+    old_origin = g.origin_xy
+    before = g.occupancy().copy()
+    assert np.any(before == OCCUPIED)
+    g.ensure_world_bounds((-1.0, -1.0), (2.0, 2.0))
+    assert g.origin_xy[0] <= -1.0 and g.origin_xy[1] <= -1.0
+    for r, c in zip(*np.where(before == OCCUPIED)):
+        x = old_origin[0] + (c + 0.5) * 0.05
+        y = old_origin[1] + (r + 0.5) * 0.05
+        nr, nc = g.world_to_cell(x, y)
+        assert g.occupancy()[nr, nc] == OCCUPIED
