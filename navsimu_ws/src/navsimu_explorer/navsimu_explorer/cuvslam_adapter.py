@@ -169,6 +169,10 @@ class CuVSLAMAdapter(Node):
             # Experimental/diagnostic toggle for odometry bundle adjustment;
             # default matches the pinned Tracker wrapper (async_sba=True).
             'async_sba': True,
+            # Diagnostic toggle: attach the IMU to the cuVSLAM rig (contract
+            # requires true in production).
+            'use_imu': True,
+            'cuvslam_verbosity': 0,
             # Wall-clock wait for cuVSLAM's async save_map callback; saving the
             # SLAM DB can take >10 s on a loaded node. Tracking continues on
             # another executor thread while this service callback waits.
@@ -202,6 +206,8 @@ class CuVSLAMAdapter(Node):
         self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
         self.slam_max_map_size = int(p('slam_max_map_size'))
         self.async_sba = bool(p('async_sba'))
+        self.use_imu = bool(p('use_imu'))
+        self.cuvslam_verbosity = int(p('cuvslam_verbosity'))
         self.save_map_timeout_s = float(p('save_map_timeout_s'))
         self.tf_refresh_period_s = float(p('tf_refresh_period_s'))
         self.tf_refresh_max_age_s = float(p('tf_refresh_max_age_s'))
@@ -242,7 +248,7 @@ class CuVSLAMAdapter(Node):
         self._warned_imu = False
         self._warned_rgb = False
         self._init_fail_logged = False
-        self._gravity_ready = False
+        self._gravity_ready = not self.use_imu
         self._gravity_error_logged = False
         self._kf_internals = None
         self._tf_pair = None
@@ -363,6 +369,8 @@ class CuVSLAMAdapter(Node):
             return False
         try:
             import cuvslam as vslam
+            if self.cuvslam_verbosity > 0:
+                vslam.set_verbosity(int(self.cuvslam_verbosity))
         except Exception as exc:  # pragma: no cover - exercised only on runtime host
             if not self._init_fail_logged:
                 self._init_fail_logged = True
@@ -402,7 +410,7 @@ class CuVSLAMAdapter(Node):
             # keep them separate so startup keyframe forcing for IMU gravity
             # initialization is only applied to Odometry and does not seed the
             # SLAM pose graph with 60 duplicate stationary keyframes.
-            rig = vslam.Rig(cameras=[cam], imus=[imu])
+            rig = vslam.Rig(cameras=[cam], imus=([imu] if self.use_imu else []))
             settings = vslam.Tracker.OdometryMultisensorSettings(
                 depth_camera_ids=[0],
                 depth_scale_factor=self.depth_scale_factor,
@@ -553,7 +561,10 @@ class CuVSLAMAdapter(Node):
 
     def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
         assert self._odom is not None and self._T_base_from_cam is not None
-        self._flush_imu(stamp_ns)
+        if self.use_imu:
+            self._flush_imu(stamp_ns)
+        else:
+            self._imu_queue.clear()
         self._last_image_stamp_ns = stamp_ns
         internals = None
         if not self._gravity_ready:
