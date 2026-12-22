@@ -28,9 +28,9 @@ _Last updated: 2026-12-22_
 
 | Result | Count |
 |---|---|
-| PASS | 10 |
-| FAIL | 17 |
-| BLOCKED | 1 |
+| PASS | 12 |
+| FAIL | 23 |
+| BLOCKED | 2 |
 | NOT RUN | 3 |
 
 ## Index
@@ -68,6 +68,15 @@ _Last updated: 2026-12-22_
 | TEST-0029 | 2026-12-22 | 9af7638 | `jiit-gpu01` PBS job 22117, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 adapter initialization after Odometry/Slam split | Adapter startup with split cuvSLAM objects | FAIL (code: `cuvslam.Odometry` attribute missing) |
 | TEST-0030 | 2026-12-22 | c5005f2 | `jiit-gpu01` PBS job 22118, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with split Odometry/Slam + gravity gating (90 s cap) | Localization drift after split; Nav2/DWB shelf-corner stall | FAIL (localization PASS 0.0285 m; DWB stall) |
 | TEST-0031 | 2026-12-22 | 782fd37 | `jiit-gpu01` PBS job 22120, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with tuned local costs + pose-jump diagnostics (90 s cap) | cuVSLAM odometry stability + DWB clearance | FAIL (ATE 0.244 m with 44 VO jump frames; stuck near wall) |
+| TEST-0032 | 2026-12-22 | 7f66793 | `jiit-gpu01` PBS job 22126, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward diagnostic (sparse startup forced keyframes) | Odometry stability with minimum 20+1 startup keyframes | FAIL (ATE 0.1535 m, 20 VO jump frames) |
+| TEST-0033 | 2026-12-22 | eef3fc2 | `jiit-gpu01` PBS job 22131, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward with synchronous SBA | Odometry stability with async_sba=false | FAIL (ATE 0.6235 m, 25 VO jump frames) |
+| TEST-0034 | 2026-12-22 | 28f5d52 | `jiit-gpu01` PBS job 22135, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward visual-only baseline (use_imu=false) | Visual-only cuVSLAM baseline on same trajectory | PASS (diagnostic; ATE 0.0165 m, 0 jumps) |
+| TEST-0035 | 2026-12-22 | 2ef1c40 | `jiit-gpu01` PBS job 22138, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward with IMU + verbose cuVSLAM | IMU odometry stability with verbose diagnostics | FAIL (ATE 0.1561 m, 9+ jump frames) |
+| TEST-0036 | 2026-12-22 | 7d422d9 | `jiit-gpu01` PBS job 22139, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward with IMU + rig_from_imu log | IMU odometry stability | FAIL (ATE 0.2873 m, jumps from t=12.67) |
+| TEST-0037 | 2026-12-22 | 7d422d9 + working-tree lever-arm toggle (true) | `jiit-gpu01` PBS job 22140, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward with IMU (raw IMU/GT logging) | IMU odometry stability and raw sensor health | FAIL (catastrophic divergence, ATE 133.2 m; save_map timeout) |
+| TEST-0038 | 2026-12-22 | 9b0624f | `jiit-gpu01` PBS job 22142, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward with state diagnostics | Rerun with keyframe/observation diagnostics | BLOCKED (sim boot exceeded 240 s under node CPU saturation) |
+| TEST-0039 | 2026-12-22 | 9b0624f (adapter) | `jiit-gpu01` PBS job 22146, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay of recorded bag-1 | Replay current adapter on clean recorded sensors | FAIL (invalid replay input: 4.125 s startup gap/56 frames dropped; ATE 2.9344 m) |
+| TEST-0040 | 2026-12-22 | 9b0624f / 186d57e | `jiit-cn01` PBS workq jobs 22153/22154, 8 cpus, no GPU; plus failed login-node attempt | Task 2 CPU-only recording harness for offline replay datasets | Record continuous RGB-D/IMU/GT bag of rotate+forward trajectory | PASS (infrastructure; bag-rotcpu2 and bag-rotcpu3 clean, 33 ms frames) |
 
 ## Entry template
 
@@ -736,3 +745,153 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke18/run/acceptance-20261222T070520Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke18/gpu.log`.
 - **Cause / diagnosis:** cuVSLAM Multisensor Odometry itself produces intermittent bursts/jumps during straight driving ~32 s after tracker start, despite clean RGB-D/IMU input and despite SLAM being kept separate. The 63 dense forced startup keyframes sent into Odometry during gravity initialization seeded the odometry map/SBA with 60 duplicate stationary keyframes; `sba_service_` runs inertial/regular SBA over recent keyframes and can perturb landmarks/keyframe states. Fix 7f66793: force only the minimum 20 keyframes at startup plus one sparse keyframe at pair>=63 (then sparse retries every 5 frames only if gravity init has not succeeded), avoiding the dense static cluster/SBA backlog while still completing gravity init at rest.
 - **Next step / retest ID:** TEST-0032 (minimal live rotate-then-drive test with 7f66793; 1 cpu).
+
+
+### TEST-0032 — Minimal live rotate-forward test with sparse startup keyframes (FAIL: ATE 0.1535 m, VO glitches persist)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 7f66793
+- **Host:** `jiit-gpu01` PBS job 22126, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 minimal localizer diagnostic (sim + cuVSLAM adapter + teleop, no Nav2)
+- **Retest of:** TEST-0031 hypothesis (dense 63-keyframe startup cluster caused SBA/VO glitches)
+- **Command / check:** `qsub -v RUN_TAG=rot5,FWD_S=14.0,ROT_W=0.8 -o runs/gpu-run/rotate-rot5.stdout runs/gpu-run/rotate_gpu.pbs` (default `ROT_S=1.0`), running `runs/gpu-run/rotate_live.py`. Sim rotates 1 s at +0.8 rad/s, drives forward 14 s at 0.45 m/s, stops 1 s, then calls `/navsimu/localization/save_map`.
+- **Expected:** Sparse 20+1 startup keyframes complete IMU gravity init at rest; no odometry jump frames; ATE well below 0.25 m; map saved.
+- **Actual:** Gravity init completed at rest after 65 pairs with `g=(-0.000,+9.810,+0.000)`; tracking remained `TRACKING`; input clean (`rgb_drop=0, depth_drop=0, imu_rx=1994, imu_sent=1990, imu_late=0, max_img_gap=0.165 s, max_imu_gap=0.012 s`). Odometry still jumped: `vo_jumps=20, map_jumps=20, max_vo_speed=5.51 m/s` with first jumps at t_sim 8.55/8.58 during straight forward motion, `vo==map` (odometry, not SLAM); `ROTATE_STATS ate_rmse_m=0.1535`, `yaw_rmse_rad=0.0135`, `phase_ok=true`, `save_map.success=true` (`cuvslam_map` saved). Exit code 0 (`ROT_EXIT=0`).
+- **Evidence:** `runs/gpu-run/rotate-rot5/{gpu.log,adapter.log,stats.json,cuvslam_map/data.mdb}`.
+- **Cause / fix:** Sparse startup keyframes did not remove the inertial odometry instability; the same cuVSLAM Multisensor IMU-fusion glitch occurs with clean IMU input and no hardware issue.
+- **Next step / retest ID:** TEST-0033 (synchronous SBA diagnostic).
+
+
+### TEST-0033 — Minimal live rotate-forward with synchronous SBA (FAIL: ATE 0.6235 m)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** eef3fc2
+- **Host:** `jiit-gpu01` PBS job 22131, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 minimal localizer diagnostic
+- **Retest of:** TEST-0032 (test async_sba=false to rule out async SBA thread races)
+- **Command / check:** `qsub -v RUN_TAG=rot6,FWD_S=10.0,ROT_W=0.8 -o runs/gpu-run/rotate-rot6.stdout runs/gpu-run/rotate_gpu.pbs` with `async_sba: false` in `cuvslam.yaml`.
+- **Expected:** Synchronous SBA eliminates odometry glitches.
+- **Actual:** Gravity init after 65 pairs at rest `g=(-0.000,+9.810,+0.000)`; clean input (`rgb_drop=0, depth_drop=0, imu_rx=1015, imu_sent=1010, imu_late=0, max_img_gap=0.264 s, max_imu_gap=0.012 s`). Odometry jumps began at t_sim 10.99 (`vo_speed` 1.20-3.47 m/s, `vo==map`), `vo_jumps=25, map_jumps=25, max_vo_speed=2.52 m/s` over pairs=300; `ROTATE_STATS ate_rmse_m=0.6235`, `yaw_rmse_rad=0.0381`, `phase_ok=true`, `save_map.success=true`; exit 0.
+- **Evidence:** `runs/gpu-run/rotate-rot6/{gpu.log,adapter.log,stats.json,cuvslam_map/data.mdb}`.
+- **Cause / fix:** Sync SBA does not fix the instability (and rotates worse); async thread is not the sole cause.
+- **Next step / retest ID:** TEST-0034 (visual-only negative control) and TEST-0035 (verbose IMU diagnostics).
+
+
+### TEST-0034 — Minimal live rotate-forward visual-only baseline (PASS diagnostic: ATE 0.0165 m, 0 jumps)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS (diagnostic negative control only; does not satisfy the RGB-D + IMU requirement)
+- **Commit:** 28f5d52
+- **Host:** `jiit-gpu01` PBS job 22135, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 minimal localizer diagnostic (isolate whether glitches require IMU fusion)
+- **Retest of:** TEST-0032/0033 (isolate IMU contribution)
+- **Command / check:** `qsub -v RUN_TAG=rot7,FWD_S=10.0,ROT_W=0.8 -o runs/gpu-run/rotate-rot7.stdout runs/gpu-run/rotate_gpu.pbs` with `use_imu: false` (`OdometryMode.Multisensor` with one RGB-D camera and no IMU in the rig; IMU samples not registered).
+- **Expected:** If the visual/depth pipeline is sound, tracking is accurate with zero jumps.
+- **Actual:** Tracking `TRACKING`; `imu_sent=0`; clean RGB-D (`rgb_drop=0, depth_drop=0, pairs=300, max_img_gap=0.264 s`); `vo_jumps=0, map_jumps=0, max_vo_speed=0.71 m/s`; `ROTATE_STATS ate_rmse_m=0.0165`, `yaw_rmse_rad=0.002`, `phase_ok=true`, `save_map.success=true`; exit 0.
+- **Evidence:** `runs/gpu-run/rotate-rot7/{gpu.log,adapter.log,stats.json,cuvslam_map/data.mdb}`.
+- **Cause / fix:** Confirms RGB-D visual odometry itself is accurate over the same trajectory; the instability is introduced specifically by the IMU-enabled Multisensor path (inertial factor / inertial SBA / gravity state).
+- **Next step / retest ID:** TEST-0035 (IMU enabled with verbose diagnostics), then TEST-0037 (raw IMU logging).
+
+
+### TEST-0035 — Minimal live rotate-forward with IMU and verbose cuVSLAM (FAIL: ATE 0.1561 m)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 2ef1c40
+- **Host:** `jiit-gpu01` PBS job 22138, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 minimal localizer diagnostic with verbose cuVSLAM
+- **Retest of:** TEST-0032/0033 with `use_imu=true`, `cuvslam_verbosity=3`
+- **Command / check:** `qsub -v RUN_TAG=rot8,FWD_S=10.0,ROT_W=0.8 -o runs/gpu-run/rotate-rot8.stdout runs/gpu-run/rotate_gpu.pbs`.
+- **Expected:** Verbose logs expose IMU warnings; tracking stays clean.
+- **Actual:** Gravity init after 65 pairs `g=(-0.000,+9.810,+0.000)`; `rgb_drop=1, depth_drop=0, imu_rx=1001, imu_sent=996, imu_late=0, max_img_gap=0.033 s, max_imu_gap=0.012 s`; jumps from t=9.24 (`vo_speed` 1.28 m/s) and burst at t=11.12 (`vo_speed` 3.47 m/s, `vo_jumps=9, map_jumps=9` over pairs=300, `max_vo_speed=3.47 m/s`); `ROTATE_STATS ate_rmse_m=0.1561`, `yaw_rmse_rad=0.0146`, `phase_ok=true`, `save_map.success=true`; exit 0. cuVSLAM did not emit any IMU warnings; TraceMessage lines were not visible (only warnings).
+- **Evidence:** `runs/gpu-run/rotate-rot8/{gpu.log,adapter.log,stats.json,cuvslam_map/data.mdb}`.
+- **Cause / fix:** No input warnings; instability is numerical in the IMU-enabled path.
+- **Next step / retest ID:** TEST-0036/0037 (add rig_from_imu logging and raw IMU/GT timeline).
+
+
+### TEST-0036 — Minimal live rotate-forward with IMU, verbose and rig_from_imu log (FAIL: ATE 0.2873 m)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 7d422d9
+- **Host:** `jiit-gpu01` PBS job 22139, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 minimal localizer diagnostic (rig_from_imu calibration check)
+- **Retest of:** TEST-0035
+- **Command / check:** `qsub -v RUN_TAG=rot9,FWD_S=7.0,ROT_W=0.8 -o runs/gpu-run/rotate-rot9.stdout runs/gpu-run/rotate_gpu.pbs`.
+- **Expected:** Check logged `rig_from_imu` translation against TF `base_link->camera`/`base_link->imu`; stable IMU fusion.
+- **Actual:** Logged `cuVSLAM rig_from_imu translation=(+0.032, +0.396, -0.131)` (matches TF: base->camera `(0.1306,0.0325,0.3965)`, base->imu identity, computed IMU origin in camera optical frame `(+0.0325,+0.3965,-0.1306)`). Gravity init after 65 pairs `g=(-0.000,+9.810,+0.000)`. Clean input (`rgb_drop=0, depth_drop=0, imu_rx=996, imu_sent=991, imu_late=0, max_img_gap=0.099 s, max_imu_gap=0.012 s`). Jumps started at t=12.67 (after forward stop phase began) `vo_speed=1.20..2.19 m/s`, `vo_jumps=0` at pairs=300 but later jumps; `ROTATE_STATS ate_rmse_m=0.2873`, `yaw_rmse_rad=0.0075`, `phase_ok=true`, `save_map.success=true`; exit 0. Note: the lever-arm-zero toggle was edited in the working tree while this job was already running and did not affect the running adapter (log shows nonzero lever arm); no zero-lever-arm test actually ran here.
+- **Evidence:** `runs/gpu-run/rotate-rot9/{gpu.log,adapter.log,stats.json,cuvslam_map/data.mdb}`.
+- **Cause / fix:** Extrinsics correct; jumps persist unchanged with correct lever arm, so extrinsics are not the cause.
+- **Next step / retest ID:** TEST-0037 (raw IMU/GT/pose logging).
+
+
+### TEST-0037 — Minimal live rotate-forward with raw IMU/GT logging (FAIL: catastrophic divergence, ATE 133.2 m)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 7d422d9 + working-tree `imu_lever_arm` toggle (default true) (uncommitted at start; later committed as part of 9b0624f)
+- **Host:** `jiit-gpu01` PBS job 22140, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 minimal localizer diagnostic with full quaternion/IMU/GT CSV logging
+- **Retest of:** TEST-0036 (add raw sensor streams to locate onset)
+- **Command / check:** `qsub -v RUN_TAG=rot10,FWD_S=10.0,ROT_S=1.0,ROT_W=0.8 -o runs/gpu-run/rotate-rot10.stdout runs/gpu-run/rotate_gpu.pbs`; `rotate_live.py` extended to save `slam.csv`, `vo.csv`, `gt.csv`, `imu.csv`.
+- **Expected:** Raw IMU/GT/pose data shows whether glitches originate in sensor stream; no divergence.
+- **Actual:** Raw streams clean: camera frames 33.0 ms median/max after start (pairs=600 `rgb_drop=0, depth_drop=0, imu_rx=1987, imu_sent=1983, imu_late=0, max_img_gap=0.099 s, max_imu_gap=0.012 s`); IMU 2697 samples with dt 6-12 ms (median 9 ms), gyro z integrates to 0.79990 rad vs GT yaw delta 0.79995 rad over 4-6 s, corr(gz, GT yaw rate)=0.99993 at zero lag; accel z=9.80 at rest, x only spikes (±4.9 m/s²) during step accelerate/decelerate; IMU stationary rows `[0,0,9.8]` and gyro `[0,0,0]` during straight driving. Tracking tracked GT within 0.02 m through t=9.6, then odometry began drifting slowly at t≈10.0 (`err 0.075 m`), jumped at t=10.13 (`vo_speed=1.22 m/s`; first `pose jump` warning) and developed runaway: pose `(26.9,102.7)` by t=14.8, `(95.2,145.2)` at pairs=600, `last_slam=(268.8,167.1)` vs GT `(3.11,3.20)`; `vo==map` throughout; `vo_jumps=324` by pairs=600, `max_vo_speed=70.86 m/s`; IMU remained `[0,0,9.8]` / gyro 0 while robot was stationary after t≈15.5. `ROTATE_STATS ate_rmse_m=133.192`, `save_map` call timed out (`success=null` after 120 s wall timeout in harness), exit 0. IMU-only preview at t=10.0-10.25 confirms no sensor discontinuity before onset.
+- **Evidence:** `runs/gpu-run/rotate-rot10/{gpu.log,adapter.log,stats.json,slam.csv,vo.csv,gt.csv,imu.csv}`.
+- **Cause / diagnosis:** IMU fusion in cuVSLAM Multisensor diverges in the pose/inertial state while raw sensors are clean and time-aligned; the raw IMU has no noise and a 9.80 m/s² gravity magnitude (cuVSLAM assumes 9.81). Not caused by extrinsic calibration, camera pairing, IMU gaps, or time offset. Divergence begins during steady straight forward motion (no IMU event).
+- **Next step / retest ID:** Diagnose keyframe/SBA state around onset; TEST-0038 attempted rerun with state logging, blocked by node saturation; offline clean-bag replay tests (TEST-0039/0040+).
+
+
+### TEST-0038 — Minimal live rotate-forward rerun with state/keyframe diagnostics (BLOCKED: sim boot timed out)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** BLOCKED
+- **Commit:** 9b0624f
+- **Host:** `jiit-gpu01` PBS job 22142, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100 (node 96/96 CPUs assigned; other users' gmx/asr threads oversubscribing).
+- **Plan area / phase:** Task 2 minimal localizer diagnostic rerun with per-frame state CSV (keyframe/observations/gravity)
+- **Retest of:** TEST-0037
+- **Command / check:** `qsub -v RUN_TAG=rot11,FWD_S=10.0,ROT_S=1.0,ROT_W=0.8 -o runs/gpu-run/rotate-rot11.stdout runs/gpu-run/rotate_gpu.pbs`.
+- **Expected:** Reproduce onset with `diag_state.csv` and full pose quaternions.
+- **Actual:** `rotate_live.py` launched sim, waited 240 s for `Configured and activated platform_velocity_controller`; job never reached controller-ready (`sim_ready=False`, `phase_ok=False`, `save_map.called=false`), so the test was not executed. `sim.log` stopped while Gazebo was still initializing (`generate_description`/sensor adverts); adapter.log empty. `ROT_EXIT=0` after harness timeout cleanup.
+- **Evidence:** `runs/gpu-run/rotate-rot11/{gpu.log,sim.log,adapter.log}` (adapter.log empty), `stats.json` (sim_ready false).
+- **Cause / fix:** Cluster contention (96/96 CPUs assigned, load from other jobs), not a code regression. Adaptive retry strategy: offline replay on recorded bags (needs only 1 short GPU slot and no sim boot) and workq CPU recording.
+- **Next step / retest ID:** TEST-0039/0040 (offline replay + CPU recording harness).
+
+
+### TEST-0039 — Offline replay of recorded bag-1 with current adapter (FAIL: invalid replay input; ATE 2.9344 m)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (diagnostic; replay harness startup race, not a valid sensor-stream test)
+- **Commit:** 9b0624f
+- **Host:** `jiit-gpu01` PBS job 22146, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 offline replay validation of current adapter on recorded bag
+- **Retest of:** TEST-0010 (old adapter replay) using current split-Odometry/slam, forced-keyframe, gravity-gated adapter
+- **Command / check:** `qsub -v RUN_TAG=bag1 -o runs/gpu-run/replay-bag1.stdout runs/gpu-run/replay_test.pbs` → `replay_phase0.py --bag runs/phase0/bag-1 --out-dir runs/gpu-run/replay-bag1 --rate 1.0 --timeout 240` (adapter launched via `ros2 run navsimu_explorer cuvslam_adapter` with `diag_state_csv` + verbosity 3).
+- **Expected:** Bag-1 replayed from sim 22.9 with continuous 30 Hz frames; current adapter tracks with low ATE as old replay-4 did (ATE 0.0061 m).
+- **Actual:** Adapter startup blocked the executor while CUDA initialized; by the time tracking began, bag playback was at sim 27.027: `diag_state.csv` shows first processed frame 22.902 then next 27.027 (4.125 s gap), `rgb_drop=56`, `max_img_gap=4.125 s`, warnings `Delta between frames at frame 1 is 4125 ms` and `frame 6 is 1914 ms`. Gravity init `g=(-0.003,+9.810,+0.080)`; tracking had repeated LOST transitions (`status_counts INITIALIZING:46, LOST:63, TRACKING:283`, fraction tracking after first=0.8179); jumps from t=32.5 (`vo_speed` 1.41..3.30 m/s), `REPLAY_STATS ate_rmse_m_raw=2.9344`, `max_xy_error_m=3.7193`, `final_xy_error_m=3.306`, `yaw_final_error_rad=-0.7254`; save_map success (12.7 MB map). Exit 1 (`REPLAY_NOT_OK`). A follow-up `bag1b` job 22147 was cancelled while waiting for initialization because rclpy `use_sim_time` timers do not fire before `/clock` is received (harness fixed to publish `/clock` and camera_info during priming).
+- **Evidence:** `runs/gpu-run/replay-bag1/{gpu.log,adapter.log,stats.json,diag_state.csv,cuvslam_map/data.mdb}`, `runs/gpu-run/replay-bag1b/gpu.log`.
+- **Cause / fix (71fdc10):** Adapter now initializes cuVSLAM from `camera_info` + TF on the tracking timer before images arrive (so CUDA init no longer stalls first-image handling); replay harness (`runs/gpu-run/replay_phase0.py`, untracked) primes `/tf_static`, bag `CameraInfo`, and a fake `/clock` until the adapter logs initialization, then starts bag playback at reduced rate. Need clean replay on a bag with continuous frames.
+- **Next step / retest ID:** TEST-0040/0041 (record clean continuous bag on compute node; replay with primed init).
+
+
+### TEST-0040 — CPU-only sensor recording harness in workq (PASS infrastructure: clean RGB-D/IMU/GT bags)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS (infrastructure scope; no cuVSLAM/GPU involved)
+- **Commit:** 9b0624f / 186d57e (adapter code not modified by recording); untracked harness under `runs/gpu-run/`
+- **Host:** `jiit-cn01` PBS workq jobs 22151 (failed GL attempt), 22153 (`bag-rotcpu2`), 22154 (`bag-rotcpu3`), 8 cpus / 24 GB, no GPU. Also a non-PBS login-node attempt (`jiit-master`, 32-cpu cgroup, load ~407) that failed controller activation.
+- **Plan area / phase:** Task 2 offline replay dataset acquisition (sim + eval recording + `ros2 bag record` without cuVSLAM)
+- **Retest of:** none (new harness)
+- **Command / check:**
+  - Built dataset driver `runs/gpu-run/record_rotation.py` (waits on `/clock`, publishes `TwistStamped` on `/cmd_vel`; ROT_S=1.0, ROT_W=0.8, FWD_S=10.0, FWD_V=0.45, 1.0 s stop) and recorder wrapper `runs/gpu-run/login_record.sh` (launches `sim.launch.py headless:=true seed:=11`, `eval_recording.launch.py`, records `/clock /tf_static /navsimu/camera/rgb /navsimu/camera/depth /navsimu/camera/info /navsimu/imu /navsimu/ground_truth/pose`).
+  - Login-node attempt: `runs/gpu-run/login_record.sh rot1` failed: `controller_manager: Switch controller timed out after 5 seconds!`, `spawner_joint_state_broadcaster Failed to activate controller`, controller-ready never reached (controller_manager log 1797928473.63; load-induced).
+  - Workq attempt 1 (job 22151): `record_cpu.pbs` on `jiit-cn01` failed in Gazebo rendering: `libEGL warning: MESA-LOADER: failed to open swrast: /usr/lib64/dri/swrast_dri.so`, `Ogre2RenderEngine: OpenGL 3.3 is not supported`, gazebo exit -11 (compute nodes lack Mesa swrast driver).
+  - Workaround: copied `/usr/lib64/dri/swrast_dri.so`, `kms_swrast_dri.so`, `/lib64/libLLVM-17.so` to `runs/swgl/` (untracked runtime) and set `LD_LIBRARY_PATH`, `LIBGL_DRIVERS_PATH`, `MESA_LOADER_DRIVER_OVERRIDE=swrast`, `LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe` in `runs/gpu-run/record_cpu.pbs`.
+  - Job 22153 (`rotcpu2`, START_S=5.0): `sim_ready=1` in ~13 s wall; `start sim=6.36 wall=3.0s`, `phase=forward sim=7.39`, `phase=stop sim=17.41`, `done sim=18.45 wall=38.5s`, `drive_rc=0`. Bag `runs/bag-rotcpu2`: 902 MB, 419 RGB/depth/info frames (sim 5.379-19.173, dt median/max 33 ms/33 ms, no gaps), 1381 IMU, 668 GT, 3 `/tf_static`, 4615 `/clock`.
+  - Job 22154 (`rotcpu3`, START_S=12.0): `sim_ready=1`; `start sim=12.00 wall=25.1s`, `phase=forward sim=13.01`, `phase=stop sim=23.02`, `done sim=24.07 wall=60.9s`, `drive_rc=0`. Bag `runs/bag-rotcpu3`: 1.40 GB, 651 RGB/depth/info frames (sim 3.333-24.783, dt median/max 33 ms/33 ms, no gaps), 2149 IMU, 1055 GT, 3 `/tf_static`, 7139 `/clock`; robot stationary from 3.33 to 12.0 s, rotates 12.0-13.0, drives forward 13.0-23.0, stops 23.0-24.0 (GT final (3.11,3.21) yaw +0.80 rad).
+- **Expected:** A clean, continuous, replayable sensor bag matching the live rotate+forward trajectory, to enable deterministic GPU replay experiments without booting Gazebo in the scarce GPU slot.
+- **Actual:** Both clean bags produced; `rotcpu3` has an 8.7 s stationary prefix so replay gravity initialization occurs at rest exactly like live TEST-0037; statistics verified by reading bag metadata and filtered topics.
+- **Evidence:** `runs/login-sim-rotcpu2/run.log`, `runs/login-sim-rotcpu3/run.log`, `runs/bag-rotcpu2/metadata.yaml`, `runs/bag-rotcpu3/metadata.yaml`, `runs/record-rotcpu2.stdout`, `runs/record-rotcpu3.stdout`, failed `runs/login-sim-rotcpu1/run.log` and `runs/login-sim-rotcpu1/sim.log`.
+- **Cause / fix:** Login node overloaded (load ~407) and compute nodes missing swrast Mesa DRI driver; fixed by providing copied Mesa swrast driver + LLVM-17 via runtime env in `record_cpu.pbs` and using `workq` nodes.
+- **Next step / retest ID:** TEST-0041 (GPU batch replay of `bag-rotcpu3`: base/visual/sync/noforce/dense) queued as PBS job 22155 (`runs/gpu-run/replay_batch.pbs` → `runs/gpu-run/batch-rot3/`).
