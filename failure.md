@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 7 |
-| FAIL | 3 |
+| FAIL | 4 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -51,6 +51,7 @@ _Last updated: 2026-12-22_
 | TEST-0012 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS jobs 22001–22002, Ubuntu 24.04 rootfs, A100 | Task 2 / Phase 0 gate (live) | Live sim + cuVSLAM adapter, out-and-back teleop loop, tracking, TF, save_map | PASS |
 | TEST-0013 | 2026-12-22 | 56acdba | `jiit-gpu01` PBS job 22003 (contract phase), Ubuntu 24.04 rootfs, A100 | Task 1 contract retest in chroot | Live simulation sensor contract on GPU node with reliable QoS | PASS |
 | TEST-0014 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS jobs 22004–22006, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 runtime smoke attempts | Full mission smoke on GPU chroot: CycloneDDS participants, Nav2 costmap params, Nav2 startup gate | FAIL |
+| TEST-0015 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS job 22008, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 full mission smoke (45 s cap) | End-to-end sim + cuVSLAM + mapper + Nav2 + mission + eval recording + save + evaluator | FAIL |
 
 ## Entry template
 
@@ -371,4 +372,26 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke1/run/*/launch.log` (CycloneDDS participant errors), `runs/gpu-run/smoke-smoke2/run/*/launch.log` (height param), `runs/gpu-run/smoke-smoke3/run/*/launch.log` (lifecycle stuck + rejected goals), `runs/gpu-run/smoke-smoke4/run/*/launch.log` (gate + goal accepted/path), local tests `/tmp/nav_local.log`, `/tmp/nav_gate.log`.
 - **Cause / fix:** a6a6802 + gate simplification: add `runs/gpu-run/cyclonedds.xml` (`MaxAutoParticipantIndex=200`) via `CYCLONEDDS_URI` in `bwrap_exec.sh`; integer `width`/`height` in `nav2_params.yaml`; Nav2 startup gate + `autostart: false`; gate only requires TRACKING + TF (Nav2 static layer tolerates a map arriving later). `test_nav2` updated.
 - **Next step / retest ID:** TEST-0015 (4-CPU smoke run, job 22008).
+
+
+### TEST-0015 — Capped full mission smoke on 4 CPUs (end-to-end run; FAIL on cuVSLAM map-save timeout)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (`maps_saved` gate failed because the cuVSLAM save callback timed out; termination/coverage expected to fail at the 45 s cap)
+- **Commit:** a6a6802 (tested), adapter/save fix in f74fea8
+- **Host:** `jiit-gpu01` PBS job 22008 (select 1:ncpus=4:ngpus=1:mem=16gb, walltime 1 h), Ubuntu 24.04 rootfs + Bubblewrap, A100, headless Mesa EGL, CycloneDDS `MaxAutoParticipantIndex=200`, `ROS_DOMAIN_ID=84`.
+- **Plan area / phase:** Tasks 3 (mapper), 4 (Nav2/safety chain), 6 (mission node), 7 (eval recording + saving), 8 (evaluator invocation via `scripts/run_acceptance.py` with `--time-limit-s 45`)
+- **Retest of:** TEST-0014
+- **Command / check:** `qsub -v RUN_TAG=smoke5 runs/gpu-run/smoke.pbs` -> `scripts/run_acceptance.py --seeds 11 --time-limit-s 45.0 --timeout-s 1500 --launch-timeout-s 300 --out-root runs/gpu-run/smoke-smoke5/run` inside `bwrap_exec.sh`.
+- **Expected:** Mission starts, cuVSLAM TRACKING, mapper publishes `/map`, gate activates Nav2, goals accepted, robot drives, 45 s cap saves occupancy + cuVSLAM maps + `summary.json`, evaluator runs. Smoke is capped, so `termination` (INCOMPLETE) and `coverage` are expected to fail; save/maps, collisions and localization gates should pass.
+- **Actual:**
+  - Full stack ran end-to-end on 4 CPUs: sim ready/spawn, cuVSLAM `TRACKING` (no tracking losses), Nav2 startup gate activated all nodes (`Managed nodes are active`, 1797911415), mapper initialized `1200x1200` grid, mission EXPLORE at 1797911436, goal seq=1 `(-2.95,-1.45)` reached and settled (1797911517–1521), goal seq=2 `(1.05,-6.45)` started; controller reported `Failed to make progress` near `(-2.44,-1.60)` and Nav2 behavior recovery restarted; mission deadline fired at 1797911649.
+  - `summary.json`: `terminal_state=INCOMPLETE`, `exit_reason=INCOMPLETE`, `sim_duration_s=49.701`, `path_length_m=4.171`, `known_free_area_m2=444.715`, `tracking_losses=0`, `maps_saved={occupancy: true, cuvslam: false, cuvslam_error: "save_map timed out after 10.0s"}`. Occupancy map written (`map.pgm` 1,440,036 bytes, `map.yaml`), `trajectory.csv` written, `ground_truth.csv` 2437 data rows, `collisions.csv` header only (0 collisions).
+  - `cuvslam_map/data.mdb` (8,593,408 bytes) was actually written by cuVSLAM, but the adapter's blocking `done.wait(timeout=10.0)` in the single-threaded executor prevented tracking/progress long enough (and 10 s wall was too short under 4-CPU contention) so the service returned `success=false`; adapter logged `Localization status: TRACKING -> LOST` at 1797911659.86 then `LOST -> TRACKING` at 1797911661.38 after the service unblocked.
+  - Evaluator `report.json`: `collisions` PASS (0), `localization` PASS (ATE RMSE 0.047727 m ≤ 0.25 m), `coverage` 0.316119 FAIL (expected at 45 s cap), `termination` INCOMPLETE FAIL (expected at cap), `maps_saved` FAIL only because `summary.json` said `cuvslam=false` (the evaluator's own file check saw `cuvslam_map` loadable). Maps: precision 0.112, recall 0.0025/F1 0.0049 (one small explored area).
+  - Sim rate with 4 CPUs: ~0.23× real time (vs ~0.055× with 1 CPU); mission ran 49.7 sim s in ~213 s wall.
+  - Adapter process died with SIGSEGV (`exit code -11`) only on launch SIGINT teardown after the run had finished/saved; mission node died `-2` after terminal shutdown message; `parameter_bridge`/gz also abort on teardown.
+- **Evidence:** `runs/gpu-run/smoke-smoke5/run/acceptance-20261222T034854Z-seed11/{launch.log,summary.json,report.json,map.pgm,map.yaml,trajectory.csv,ground_truth.csv,collisions.csv,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke5/gpu.log`.
+- **Cause / fix:** f74fea8: adapter service callback moved to its own `MutuallyExclusiveCallbackGroup` with `MultiThreadedExecutor(num_threads=4)` so tracking continues during save; `save_map_timeout_s` raised to 30 s wall in `cuvslam.yaml` and adapter default. Mission node shutdown fix from earlier commit handles ExternalShutdownException.
+- **Next step / retest ID:** TEST-0016 (120 s capped smoke to verify save/maps gate + exploration progress/recovery) and TEST-0017 (full acceptance seeds).
 
