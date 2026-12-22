@@ -423,6 +423,11 @@ class CuVSLAMAdapter(Node):
                 rectified_stereo_camera=False,
                 async_sba=self.async_sba,
             )
+            self.get_logger().info(
+                'cuVSLAM rig_from_imu translation=({:+.3f}, {:+.3f}, {:+.3f})'.format(
+                    float(t_rig_imu[0, 3]), float(t_rig_imu[1, 3]), float(t_rig_imu[2, 3])
+                )
+            )
             # Match Tracker.__init__: SLAM needs odometry observations/landmarks.
             odom_cfg.enable_observations_export = True
             odom_cfg.enable_landmarks_export = True
@@ -600,6 +605,12 @@ class CuVSLAMAdapter(Node):
         except Exception as exc:  # pragma: no cover - runtime only
             self.get_logger().warn(f'cuVSLAM track failed: {exc}', throttle_duration_sec=2.0)
             return
+        if self.cuvslam_verbosity > 0:
+            try:
+                import ctypes
+                ctypes.CDLL(None).fflush(None)
+            except Exception:  # noqa: BLE001
+                pass
         if odom_est is None or odom_est.world_from_rig is None:
             # No fresh pose: let LocalizationHealth decay. Never copy a stale pose.
             self._diag['track_none'] += 1
