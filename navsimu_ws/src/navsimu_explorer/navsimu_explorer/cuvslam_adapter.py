@@ -523,6 +523,12 @@ class CuVSLAMAdapter(Node):
             self._pending_rgb = self._pending_rgb[-64:]
 
     def _on_track_timer(self) -> None:
+        if self._odom is None:
+            # Initialize as soon as camera_info and TF are available, rather
+            # than blocking on the first image frame.
+            if self._camera_info is not None:
+                self._try_init_tracker()
+            return
         self._drain_pending()
 
     def _drain_pending(self) -> None:
