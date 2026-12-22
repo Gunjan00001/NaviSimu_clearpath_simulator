@@ -3,87 +3,98 @@
 
 Upstream clearpath_control/launch/control.launch.py spawns
 joint_state_broadcaster and platform_velocity_controller with
---controller-manager-timeout 60. On the shared GPU node a heavily loaded
-startup can delay the Gazebo controller_manager plugin past 60 s wall while the
-spawner process itself starts immediately; spawner then exits FATAL and the
-robot has no active velocity controller. This helper waits up to 15 min for the
-controller_manager service; if the upstream spawner already activated both
-controllers it does nothing, otherwise it runs the standard controller_manager
-spawner again with a generous timeout.
+--controller-manager-timeout 60 (wall seconds). On the shared GPU node a
+heavily loaded startup can start the spawner long before the Gazebo
+controller_manager plugin finishes loading (>60 s), so the spawner exits FATAL
+and the robot has no active velocity controller. This helper uses rclpy to wait
+up to 60 min for /controller_manager/list_controllers; if the upstream spawner
+already activated both controllers it exits quietly, otherwise it runs the
+standard controller_manager spawner with a 300 s timeout.
 """
 
 from __future__ import annotations
 
-import re
 import subprocess
 import sys
 import time
 
 REQUIRED = ("joint_state_broadcaster", "platform_velocity_controller")
-
-
-def run(cmd: str, timeout: float = 20.0) -> subprocess.CompletedProcess:
-    try:
-        return subprocess.run(
-            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        out = exc.output.decode() if isinstance(exc.output, bytes) else (exc.output or "")
-        return subprocess.CompletedProcess(cmd, 124, out, "")
-
-
-def active_controllers() -> dict[str, bool] | None:
-    r = run("ros2 control list_controllers", timeout=20.0)
-    if r.returncode != 0:
-        return None
-    state: dict[str, bool] = {}
-    for line in r.stdout.splitlines():
-        p = line.split()
-        if p and p[0] in REQUIRED and len(p) >= 3:
-            state[p[0]] = p[-1] == "active"
-    return state
+SERVICE = "/controller_manager/list_controllers"
 
 
 def main() -> int:
-    deadline = time.monotonic() + 900.0
-    saw_manager = False
-    while time.monotonic() < deadline:
-        state = active_controllers()
-        if state is not None:
-            saw_manager = True
+    try:
+        import rclpy
+        from controller_manager_msgs.srv import ListControllers
+    except Exception as exc:  # noqa: BLE001
+        print(f"ensure_controllers: cannot import ROS interfaces: {exc}", flush=True)
+        return 1
+
+    rclpy.init(args=None)
+    node = rclpy.create_node("ensure_controllers")
+    client = node.create_client(ListControllers, SERVICE)
+    try:
+        deadline = time.monotonic() + 3600.0
+        service_seen = False
+        waited_after_ready = False
+        while time.monotonic() < deadline:
+            if not client.service_is_ready():
+                rclpy.spin_once(node, timeout_sec=0.5)
+                continue
+            if not service_seen:
+                service_seen = True
+                print("ensure_controllers: controller_manager service is ready", flush=True)
+            req = ListControllers.Request()
+            fut = client.call_async(req)
+            t_end = time.monotonic() + 10.0
+            while time.monotonic() < t_end and not fut.done():
+                rclpy.spin_once(node, timeout_sec=0.1)
+            state = {}
+            if fut.done() and fut.result() is not None:
+                for c in fut.result().controller:
+                    if c.name in REQUIRED:
+                        state[c.name] = (c.state == "active")
             if all(state.get(name, False) for name in REQUIRED):
                 return 0
-            # Give the upstream 60 s spawner (which may have started waiting
-            # before this helper) a chance to finish the normal activation.
-            time.sleep(10.0)
-            state = active_controllers()
-            if state is not None and all(state.get(name, False) for name in REQUIRED):
-                return 0
+            if not waited_after_ready:
+                # Let the upstream 60 s spawner (which may have started waiting
+                # before this helper) finish the normal load/activate sequence.
+                waited_after_ready = True
+                t_wait = time.monotonic() + 15.0
+                while time.monotonic() < t_wait:
+                    rclpy.spin_once(node, timeout_sec=0.2)
+                continue
             print(
                 "ensure_controllers: controllers not active after startup; "
                 f"running fallback spawner (state={state})",
                 flush=True,
             )
-            r = run(
+            r = subprocess.run(
                 "ros2 run controller_manager spawner --controller-manager-timeout 300 "
                 + " ".join(REQUIRED),
-                timeout=360.0,
+                shell=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=360,
             )
             if r.stdout:
                 print(r.stdout, flush=True)
             if r.returncode == 0:
                 return 0
             print(f"ensure_controllers: fallback spawner failed rc={r.returncode}", flush=True)
-            # Retry once after a short pause (e.g. transient service race).
             time.sleep(5.0)
-        time.sleep(2.0)
-    print(
-        "ensure_controllers: controller_manager service did not become ready "
-        f"(saw_manager={saw_manager})",
-        flush=True,
-    )
-    return 1
+        print(
+            f"ensure_controllers: gave up waiting for active controllers (service_seen={service_seen})",
+            flush=True,
+        )
+        return 1
+    finally:
+        try:
+            node.destroy_node()
+            rclpy.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 if __name__ == "__main__":
