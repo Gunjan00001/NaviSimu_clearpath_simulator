@@ -28,8 +28,8 @@ _Last updated: 2026-12-22_
 
 | Result | Count |
 |---|---|
-| PASS | 12 |
-| FAIL | 23 |
+| PASS | 13 |
+| FAIL | 27 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -77,6 +77,11 @@ _Last updated: 2026-12-22_
 | TEST-0038 | 2026-12-22 | 9b0624f | `jiit-gpu01` PBS job 22142, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-forward with state diagnostics | Rerun with keyframe/observation diagnostics | BLOCKED (sim boot exceeded 240 s under node CPU saturation) |
 | TEST-0039 | 2026-12-22 | 9b0624f (adapter) | `jiit-gpu01` PBS job 22146, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay of recorded bag-1 | Replay current adapter on clean recorded sensors | FAIL (invalid replay input: 4.125 s startup gap/56 frames dropped; ATE 2.9344 m) |
 | TEST-0040 | 2026-12-22 | 9b0624f / 186d57e | `jiit-cn01` PBS workq jobs 22153/22154, 8 cpus, no GPU; plus failed login-node attempt | Task 2 CPU-only recording harness for offline replay datasets | Record continuous RGB-D/IMU/GT bag of rotate+forward trajectory | PASS (infrastructure; bag-rotcpu2 and bag-rotcpu3 clean, 33 ms frames) |
+| TEST-0041 | 2026-12-22 | d7d5fa1 (+84f59cb) | `jiit-gpu01` PBS job 22173 / 22176, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay variants on `bag-rotcpu3` (rate 0.35) | Isolate IMU glitch: base / visual / noise / dense / noforce / async-sba | FAIL (RGB-D-only visual PASS: ATE 0.0115 m, 0 jumps; all IMU cases FAIL) |
+| TEST-0042 | 2026-12-22 | 84f59cb | `jiit-gpu01` PBS job 22177, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay variants (batch 2) | SLAM off / synchronous SLAM / motion model off | FAIL (all IMU variants glitch; slamsync ATE 57.80 m) |
+| TEST-0043 | 2026-12-22 | 84f59cb | `jiit-gpu01` PBS job 22178, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay late-force experiment | Delay forced keyframes to pair 250–311 until gravity init | FAIL (partial; 19 jumps, gravity tilted; job cancelled) |
+| TEST-0044 | 2026-12-22 | 84f59cb | `jiit-gpu01` PBS jobs 22180–22183, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay IMU noise sweep | Inflate IMU noise (10×/100× RealSense, accel-only, gyro-only) | FAIL (all 4 variants glitch: ATE 0.0725–1.1923 m) |
+| TEST-0045 | 2026-12-22 | f5fad17 | `jiit-gpu01` PBS job 22303, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay with production RGB-D-only default | Verify production cuVSLAM config on `bag-rotcpu3` | PASS (ATE 0.0045 m, max 0.0094 m, 0 jumps, save_map OK) |
 
 ## Entry template
 
@@ -895,3 +900,79 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/login-sim-rotcpu2/run.log`, `runs/login-sim-rotcpu3/run.log`, `runs/bag-rotcpu2/metadata.yaml`, `runs/bag-rotcpu3/metadata.yaml`, `runs/record-rotcpu2.stdout`, `runs/record-rotcpu3.stdout`, failed `runs/login-sim-rotcpu1/run.log` and `runs/login-sim-rotcpu1/sim.log`.
 - **Cause / fix:** Login node overloaded (load ~407) and compute nodes missing swrast Mesa DRI driver; fixed by providing copied Mesa swrast driver + LLVM-17 via runtime env in `record_cpu.pbs` and using `workq` nodes.
 - **Next step / retest ID:** TEST-0041 (GPU batch replay of `bag-rotcpu3`: base/visual/sync/noforce/dense) queued as PBS job 22155 (`runs/gpu-run/replay_batch.pbs` → `runs/gpu-run/batch-rot3/`).
+
+### TEST-0041 — Offline replay of `bag-rotcpu3`: baseline, RGB-D-only, noise, dense startup, no-force, async SBA
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (diagnostic; the RGB-D-only sub-case PASSED)
+- **Commit:** d7d5fa1 (`71fdc10`/`186d57e` adapter; later cases loaded `84f59cb` parameter exposure with unchanged defaults)
+- **Host:** `jiit-gpu01` PBS jobs 22173 and 22176, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 2 offline cuVSLAM replay experiments to isolate the RGB-D + IMU instability
+- **Retest of:** TEST-0037/0039/0040 (offline replay on cleaned continuous `bag-rotcpu3`)
+- **Command / check:** `runs/gpu-run/replay_batch.pbs` (job 22173) and `runs/gpu-run/replay_sync.pbs` (job 22176) replay `runs/bag-rotcpu3` (651 RGB-D frames, 2149 IMU samples, rate 0.35) through the real adapter with `ADAPTER_EXTRA_ARGS` per case: `base` none; `visual` `-p use_imu:=false`; `noise_rs` RealSense example noise (gyro 0.006067/rw 3.621e-5, accel 0.03362/rw 9.826e-4); `dense_noise` `-p startup_force_until_pairs:=63` + noise_rs; `noforce` `-p startup_force_enabled:=false`; `dense` `-p startup_force_until_pairs:=63`; `sync` `-p async_sba:=false`.
+- **Expected:** Identify a configuration that keeps the track within ~0.02 m of ground truth with zero pose jumps while still completing `save_map`.
+- **Actual:** `base` ATE 0.1858 m, max 0.5282 m, final 0.2534 m, 650 poses, 10 jump frames from t=17.19, gravity init pair 65, save_map OK (error grew only while driving, 0 while static; 3–4 s after motion start the odometry yaw dropped ~0.029 rad and position snapped +0.5 m). `visual` (`use_imu:=false`) **PASS**: ATE 0.0115 m, max 0.0216 m, final 0.0213 m, 650 poses, 0 jump frames, save_map OK. `noise_rs` ATE 0.2538 m, max 0.4792 m, final 0.337 m, jumps from 15.84, save OK. `dense_noise` ATE 0.4892 m, max 1.1606 m, final 0.7879 m, jumps from 16.04, save OK. `noforce` ATE 0.0039 m, max 0.0093 m but gravity never initialized (`get_last_gravity()` empty; status stayed INITIALIZING 431 samples, `first_tracking_index=null`, raw frame gaps 0, save_map OK) so it never became usable tracking (exit 1). `dense` (partial; job cancelled) showed natural KF at 12.8/13.8/14.8/16.3/17.4, gravity tilt from 17.19 and 10 jump frames by 17.49. `sync` separate job 22176 ATE 0.4859 m, max 1.2612 m, final 0.7831 m, 650 poses, 11+ jump frames, save OK. Job 22173 killed at 10:01 UTC; 22176 killed at 10:12 UTC.
+- **Evidence:** `runs/gpu-run/batch-rot3/{base,visual,noise_rs,dense_noise,noforce,dense}/{stats.json,trajectory.csv,ground_truth.csv,diag_state.csv,adapter.log}`, `runs/gpu-run/replay-sync3/{stats.json,diag_state.csv,adapter.log}`, `runs/gpu-run/batch-rot3/gpu.log`, `runs/gpu-run/replay-sync3/gpu.log`.
+- **Cause / diagnosis:** Sensor-stream evidence rules out IMU corruption/extrinsics/timestamps: on `bag-rotcpu3` the IMU is 100 Hz (dt 9/12 ms), stationary accel (0,0,9.8) and gyro 0, gyro z integrates to 0.800 rad vs GT +0.80, `T_cam_imu` matches the URDF, and RGB-D-only tracks to 1 cm. The differential: IMU-enabled Multisensor uses cuVSLAM 17.0.1's experimental inertial pose factor. Frame-by-frame preintegration timing: cuVSLAM uses `dt=1/imu_frequency` (10 ms) for the first IMU sample of each camera interval and only adds later sample stamp differences, ignoring the phase to the camera stamp. For the recorded 30 Hz camera / 100 Hz IMU stream the per-frame preintegrated dt error is −5…+7 ms (std 4.87 ms; pattern −5,−5,+7,−2,−2,+7 ms); injected position error at 0.45 m/s grows only during motion (static error 0.0000 m) and destabilizes the pose after 3–4 s. Non-IMU factors (SLAM, SBA mode, motion model, startup forcing, noise weighting) cannot remove it.
+- **Next step / retest ID:** TEST-0042/0043/0044 (SLAM/SBA/motion-model/noise/late-force isolation), then TEST-0045 production RGB-D-only replay.
+
+### TEST-0042 — Offline replay batch 2: no SLAM, synchronous SLAM, motion model off
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 84f59cb
+- **Host:** `jiit-gpu01` PBS job 22177, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 2 offline cuVSLAM IMU glitch isolation
+- **Retest of:** TEST-0041
+- **Command / check:** `runs/gpu-run/replay_batch2.pbs` (job 22177) on `runs/bag-rotcpu3`, rate 0.35: `noslam` `-p use_slam:=false`; `slamsync` `-p slam_sync_mode:=true`; `nomotion` `-p use_motion_model:=false`.
+- **Expected:** If any non-IMU subsystem caused the glitch, disabling/changing it would restore clean tracking.
+- **Actual:** `noslam` ATE 0.1083 m, max 0.2919 m, 650 poses, 8+ jump frames (fails by 20 s; `save_map` correctly refuses with "cuVSLAM SLAM is not initialized; no map to save", exit 1). `slamsync` ATE 57.8029 m, max 138.3591 m, final 136.9615 m, 650 poses, 19 jump frames, save OK, exit 0. `nomotion` partial (job killed 10:12 UTC): adapter shows 5 jump frames by t=17.29, diag gravity tilting; no stats.json. RGB-D-only `visual` from TEST-0041 remains clean (0.0115 m, 0 jumps).
+- **Evidence:** `runs/gpu-run/batch-rot3b/{noslam,slamsync,nomotion}/{adapter.log,diag_state.csv}`, `noslam/stats.json`, `slamsync/stats.json`, `runs/gpu-run/batch-rot3b/gpu.log`.
+- **Cause / diagnosis:** Odometry-only (`use_slam:=false`) still glitches, so SLAM/pose-graph and SLAM thread mode are not the source; `use_motion_model:=false` does not fix it either. The fault is confined to the odometry RGB-D + IMU inertial path.
+- **Next step / retest ID:** TEST-0044 (noise sweep), TEST-0045 (RGB-D-only production replay).
+
+### TEST-0043 — Offline replay late forced keyframes (gravity init at pair 311)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (partial; job cancelled once failure was clear)
+- **Commit:** 84f59cb
+- **Host:** `jiit-gpu01` PBS job 22178, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 2 offline cuVSLAM IMU glitch isolation
+- **Retest of:** TEST-0041
+- **Command / check:** `runs/gpu-run/replay_lateforce.pbs` on `runs/bag-rotcpu3`, rate 0.35, `ADAPTER_EXTRA_ARGS='-p startup_force_until_pairs:=0 -p startup_retry_from_pair:=250 -p startup_retry_every:=1'`.
+- **Expected:** Test whether avoiding forced keyframes during gravity initialization eliminates the inertial glitch.
+- **Actual:** Gravity initialized after 311 pairs with g=(+0.088,+9.809,−0.079); 19 `pose jump` warnings by end; final diag gravity tilted to (−0.5949,+9.7661,+0.7113) (181 keyframes total); job 22178 cancelled at 10:12 UTC before stats.json. Exit partial.
+- **Evidence:** `runs/gpu-run/replay-lateforce/{adapter.log,diag_state.csv,gpu.log}`.
+- **Cause / diagnosis:** Forcing keyframes is not the root cause: delaying gravity initialization until after the motion still glitches, and the gravity tilt confirms divergence in the inertial state after motion starts.
+- **Next step / retest ID:** TEST-0044/0045.
+
+### TEST-0044 — Offline replay IMU noise sweep (10×/100× RealSense, accel-only, gyro-only)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 84f59cb
+- **Host:** `jiit-gpu01` PBS jobs 22180–22183, 1 cpu / 1 gpu / 16 GB each, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 2 offline cuVSLAM IMU glitch isolation
+- **Retest of:** TEST-0041
+- **Command / check:** `runs/gpu-run/replay_exp.pbs` on `runs/bag-rotcpu3`, rate 0.35: `huge` gyro 0.6/rw 0.0036, accel 3.36/rw 0.098 (100× RealSense example); `mid` gyro 0.0607/rw 3.62e-4, accel 0.336/rw 9.83e-3 (10×); `highaccel` accel 3.36/rw 0.098 only; `highgyro` gyro 0.6/rw 0.0036 only.
+- **Expected:** If the glitch is caused by over-weighting a clean IMU, inflating noise densities restores visual-dominated stability.
+- **Actual:** All four failed: `huge` ATE 0.0725 m, max 0.2085 m, final 0.127 m, 4 jump frames (plus 3.4 cm static drift 7.9–12 s); `mid` ATE 0.1011 m, max 0.2016 m, final 0.1907 m, 4 jumps; `highaccel` ATE 1.1923 m, max 2.1799 m, final 2.1736 m, 11 jumps; `highgyro` ATE 0.2384 m, max 0.632 m, final 0.384 m, 11 jumps. All 650 poses, gravity init at pair 44 pairs? (t≈5.4 s, pair 65), save_map OK, exit 0.
+- **Evidence:** `runs/gpu-run/exp3/{huge,mid,highaccel,highgyro}/{stats.json,trajectory.csv,ground_truth.csv,diag_state.csv,adapter.log}`, `runs/gpu-run/exp3/*/gpu.log`.
+- **Cause / diagnosis:** Inflating IMU noise reduces but does not eliminate glitches; cuVSLAM 17.0.1's Multisensor per-frame inertial factor uses a hard-coded factor weight (`FactorWeights.inertial = 2e-3`, normalized /6 in `multisensor_pose_estimator.cpp`) independent of the IMU noise calibration, so the per-frame timing-induced prediction error still perturbs the pose; larger noise only changes the SBA weighting and can worsen it.
+- **Next step / retest ID:** TEST-0045 — production RGB-D-only default replay (commit f5fad17).
+
+### TEST-0045 — Production RGB-D-only default replay on `bag-rotcpu3` (PASS)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS
+- **Commit:** f5fad17
+- **Host:** `jiit-gpu01` PBS job 22303, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 2 offline replay regression with the chosen production localization configuration
+- **Retest of:** TEST-0041 (`visual` sub-case) with the committed production default (`use_imu: false`) and production YAML diagnostics off
+- **Command / check:** `qsub -v RUN_TAG=prod,BAG=runs/bag-rotcpu3,RATE=0.35,NAVSIMU_ROS_DOMAIN_ID=110 -o runs/gpu-run/replay-prod.stdout runs/gpu-run/replay_test.pbs` → `replay_phase0.py --bag runs/bag-rotcpu3 --out-dir runs/gpu-run/replay-prod --rate 0.35 --timeout 420` with default adapter parameters (no `ADAPTER_EXTRA_ARGS`).
+- **Expected:** Adapter logs `cuVSLAM Multisensor odometry+SLAM initialized (... RGB-D only (IMU not in rig) ...)`, tracks the full rotate+forward trajectory with ATE ≤0.02 m and zero jump warnings, and `save_map` returns success with a non-empty `cuvslam_map/data.mdb`; exit 0 / `REPLAY_OK`.
+- **Actual:** `adapter_initialized=True elapsed=15.3s`; log: `cuVSLAM Multisensor odometry+SLAM initialized (640x480, RGB-D only (IMU not in rig), max_map_size=0, cuVSLAM 17.0.1+51631ba)`; status `INITIALIZING -> LOST -> TRACKING` during 0.4 s startup; `REPLAY_OK`; `REPLAY_STATS`: ATE raw 0.0045 m, max XY error 0.0094 m, final XY error 0.006 m, last pose (24.75, 3.1009, 3.2103, yaw 0.8018) vs GT final (3.106, 3.208, yaw 0.8015), 639 poses, `first_tracking_index=4`, `fraction_tracking_after_first_tracking=1.0`, 0 `pose jump` warnings; `save_map` success, `cuvslam_map/data.mdb` 3,264,512 bytes; exit 0 (`JOB_DONE`).
+- **Evidence:** `runs/gpu-run/replay-prod/{gpu.log,adapter.log,stats.json,trajectory.csv,ground_truth.csv,status.csv,diag_state.csv,cuvslam_map/data.mdb}`.
+- **Cause / fix (f5fad17):** `cuvslam_adapter.py` default `use_imu: False` and `config/cuvslam.yaml` `use_imu: false`, `cuvslam_verbosity: 0`, `diag_state_csv: ''`. cuVSLAM remains the sole localizer in Multisensor mode using RGB-D only; the IMU path remains parameterized (`use_imu:=true`) for diagnostics but is not in the default rig. This is an explicit, documented deviation from the RGB-D + IMU fusion design (see TEST-0041–0044 root cause).
+- **Next step / retest ID:** TEST-0046 full-stack smoke with this configuration, then TEST-0047 acceptance seeds 11/22/33.
+
