@@ -273,8 +273,11 @@ lifecycle_manager_navigation:
   ros__parameters:
     use_sim_time: true
     # nav2_startup_gate calls STARTUP once localization is TRACKING and TF exists.
+    # 4 s bond timeout caused spurious lifecycle shutdowns on the shared GPU node
+    # when other PBS jobs starved Nav2 processes for >4 s wall (TEST-0047 smoke);
+    # 30 s tolerates CPU-scheduling stalls while still detecting a hung node.
     autostart: false
-    bond_timeout: 4.0
+    bond_timeout: 30.0
     attempt_respawn_reconnection: true
     node_names:
     - controller_server

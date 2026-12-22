@@ -190,6 +190,16 @@ class CuVSLAMAdapter(Node):
             'startup_force_until_pairs': 20,
             'startup_retry_from_pair': 63,
             'startup_retry_every': 5,
+            # RGB-D-only startup gate: hold status INITIALIZING (mission/Nav2
+            # stay stopped) and force keyframes until a keyframe with enough
+            # observations/landmarks is committed at rest. cuVSLAM defines its
+            # odometry world frame at the first committed keyframe; if the robot
+            # has already rotated before that (e.g. blank warm-up frames plus
+            # the mission starting immediately), the whole trajectory inherits
+            # a constant yaw offset (live smoke TEST-0046: 0.134 rad -> 1.17 m
+            # ATE after 10 m of driving).
+            'startup_min_keyframe_observations': 50,
+            'startup_min_keyframe_landmarks': 20,
             'cuvslam_verbosity': 0,
             # Optional per-frame diagnostic CSV (empty = disabled).
             'diag_state_csv': '',
@@ -235,6 +245,8 @@ class CuVSLAMAdapter(Node):
         self.startup_force_until_pairs = int(p('startup_force_until_pairs'))
         self.startup_retry_from_pair = int(p('startup_retry_from_pair'))
         self.startup_retry_every = int(p('startup_retry_every'))
+        self.startup_min_keyframe_observations = int(p('startup_min_keyframe_observations'))
+        self.startup_min_keyframe_landmarks = int(p('startup_min_keyframe_landmarks'))
         self.cuvslam_verbosity = int(p('cuvslam_verbosity'))
         self.diag_state_csv = str(p('diag_state_csv'))
         if self.diag_state_csv and not os.path.isabs(self.diag_state_csv):
@@ -282,6 +294,8 @@ class CuVSLAMAdapter(Node):
         self._warned_rgb = False
         self._init_fail_logged = False
         self._gravity_ready = not self.use_imu
+        self._startup_ready = False
+        self._startup_ready_logged = False
         self._gravity_error_logged = False
         self._kf_internals = None
         self._tf_pair = None
@@ -633,6 +647,8 @@ class CuVSLAMAdapter(Node):
             self._imu_queue.clear()
         self._last_image_stamp_ns = stamp_ns
         internals = None
+        pair = int(self._diag['pairs'])
+        force_kf = False
         if not self._gravity_ready:
             # cuVSLAM's IMU gravity/bias init needs >=20 keyframes spanning >=2 s.
             # Stationary frames almost never become keyframes (60 s fallback),
@@ -643,7 +659,6 @@ class CuVSLAMAdapter(Node):
             # by intermittent ~1 m odometry glitches (TEST-0030); keeping the
             # minimum 21 keyframes avoids that backlog. SLAM is not fed until
             # gravity init succeeds.
-            pair = int(self._diag['pairs'])
             force_kf = self.startup_force_enabled and (
                 pair <= self.startup_force_until_pairs
                 or (
@@ -652,17 +667,22 @@ class CuVSLAMAdapter(Node):
                     and pair % self.startup_retry_every == 0
                 )
             )
-            if force_kf:
-                if self._kf_internals is None and self._vslam is not None:
-                    try:
-                        ki = self._vslam.Tracker.Internals()
-                        ki.kf_override_frame_selection = True
-                        self._kf_internals = ki
-                    except Exception as exc:  # noqa: BLE001
-                        if not self._gravity_error_logged:
-                            self._gravity_error_logged = True
-                            self.get_logger().warn(f'Cannot create cuVSLAM Internals for keyframe forcing: {exc}')
-                internals = self._kf_internals
+        elif not self._startup_ready:
+            # RGB-D-only startup: force a keyframe every frame until a valid
+            # one is committed while the robot is held stationary by the
+            # INITIALIZING status gate.
+            force_kf = True
+        if force_kf:
+            if self._kf_internals is None and self._vslam is not None:
+                try:
+                    ki = self._vslam.Tracker.Internals()
+                    ki.kf_override_frame_selection = True
+                    self._kf_internals = ki
+                except Exception as exc:  # noqa: BLE001
+                    if not self._gravity_error_logged:
+                        self._gravity_error_logged = True
+                        self.get_logger().warn(f'Cannot create cuVSLAM Internals for keyframe forcing: {exc}')
+            internals = self._kf_internals
         try:
             if internals is not None:
                 odom_est = self._odom.track(
@@ -696,15 +716,37 @@ class CuVSLAMAdapter(Node):
                     self.get_logger().warn(f'get_last_gravity failed: {exc}')
             if gravity is not None:
                 self._gravity_ready = True
+                self._startup_ready = True
                 self.get_logger().info(
                     'cuVSLAM IMU gravity initialized after {} pairs: g=({:+.3f}, {:+.3f}, {:+.3f})'.format(
                         self._diag['pairs'], float(gravity[0]), float(gravity[1]), float(gravity[2])
                     )
                 )
 
-        if self._diag_state_writer is not None:
+        st = None
+        try:
+            st = self._odom.get_state()
+        except Exception as exc:  # noqa: BLE001
+            if not self._gravity_error_logged:
+                self._gravity_error_logged = True
+                self.get_logger().warn(f'get_state failed: {exc}')
+
+        if not self._startup_ready and not self.use_imu and st is not None:
+            n_obs = len(st.observations)
+            n_lm = len(st.landmarks)
+            if (
+                bool(st.keyframe)
+                and n_obs >= self.startup_min_keyframe_observations
+                and n_lm >= self.startup_min_keyframe_landmarks
+            ):
+                self._startup_ready = True
+                self.get_logger().info(
+                    f'cuVSLAM visual startup keyframe established after {self._diag["pairs"]} pairs: '
+                    f'obs={n_obs} landmarks={n_lm}'
+                )
+
+        if self._diag_state_writer is not None and st is not None:
             try:
-                st = self._odom.get_state()
                 g = st.gravity
                 self._diag_state_writer.writerow([
                     f'{_stamp_seconds(stamp_msg):.6f}',
@@ -720,10 +762,15 @@ class CuVSLAMAdapter(Node):
                 self._diag_state_writer = None
                 self.get_logger().warn(f'diag_state_csv disabled: {exc}')
 
-        # Feed SLAM only after odometry gravity initialization, so the startup
+        if not self._startup_ready:
+            # Hold TF/pose publication (and therefore the mission/Nav2) until
+            # the origin keyframe is committed at rest. Do not feed SLAM yet.
+            return
+
+        # Feed SLAM only after odometry startup is complete, so the startup
         # forced-keyframe burst never enters the SLAM pose graph / tail.
         slam_pose = None
-        if self._gravity_ready and self._slam is not None:
+        if self._startup_ready and self._slam is not None:
             try:
                 self._slam.track(self._odom.get_state(), None)
                 slam_pose = self._slam.get_pose()
@@ -736,7 +783,7 @@ class CuVSLAMAdapter(Node):
         # Express poses in the base_link start frame so map/odom are identity
         # at the robot's initial pose (required by mapper/evaluator).
         t_odom_base = anchor_base_pose(t_odom_rig, self._T_base_from_cam)
-        if self._gravity_ready and slam_pose is not None:
+        if self._startup_ready and slam_pose is not None:
             t_map_rig = _pose_matrix(slam_pose)
             t_slam_raw_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
             was_initialized = self._slam_aligner.initialized
@@ -850,9 +897,10 @@ class CuVSLAMAdapter(Node):
     def _on_health_timer(self) -> None:
         now_s = self.get_clock().now().nanoseconds * 1e-9
         status = self.health.update(now_s)
-        if not self._gravity_ready:
+        if not self._startup_ready:
             # Do not advertise TRACKING (which lets the mission/Nav2 start
-            # moving) until cuVSLAM's IMU gravity initialization is complete.
+            # moving) until cuVSLAM's startup origin is established at rest
+            # (IMU gravity init, or a valid RGB-D-only startup keyframe).
             status = INITIALIZING
         if status != self._loc_status:
             self.get_logger().info(f'Localization status: {self._loc_status} -> {status}')
