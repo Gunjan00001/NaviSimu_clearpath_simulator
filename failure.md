@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 13 |
-| FAIL | 27 |
+| FAIL | 28 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -82,6 +82,7 @@ _Last updated: 2026-12-22_
 | TEST-0043 | 2026-12-22 | 84f59cb | `jiit-gpu01` PBS job 22178, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay late-force experiment | Delay forced keyframes to pair 250–311 until gravity init | FAIL (partial; 19 jumps, gravity tilted; job cancelled) |
 | TEST-0044 | 2026-12-22 | 84f59cb | `jiit-gpu01` PBS jobs 22180–22183, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay IMU noise sweep | Inflate IMU noise (10×/100× RealSense, accel-only, gyro-only) | FAIL (all 4 variants glitch: ATE 0.0725–1.1923 m) |
 | TEST-0045 | 2026-12-22 | f5fad17 | `jiit-gpu01` PBS job 22303, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay with production RGB-D-only default | Verify production cuVSLAM config on `bag-rotcpu3` | PASS (ATE 0.0045 m, max 0.0094 m, 0 jumps, save_map OK) |
+| TEST-0046 | 2026-12-22 | f5fad17 | `jiit-gpu01` PBS job 22304, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Tasks 2/6 full-stack smoke with production RGB-D-only default (120 s cap) | Full stack localization, mission, Nav2, collisions, maps, evaluator | FAIL (ATE 1.174 m constant 0.134 rad yaw offset; 1621 collisions; coverage 0.405; INCOMPLETE) |
 
 ## Entry template
 
@@ -975,4 +976,20 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/replay-prod/{gpu.log,adapter.log,stats.json,trajectory.csv,ground_truth.csv,status.csv,diag_state.csv,cuvslam_map/data.mdb}`.
 - **Cause / fix (f5fad17):** `cuvslam_adapter.py` default `use_imu: False` and `config/cuvslam.yaml` `use_imu: false`, `cuvslam_verbosity: 0`, `diag_state_csv: ''`. cuVSLAM remains the sole localizer in Multisensor mode using RGB-D only; the IMU path remains parameterized (`use_imu:=true`) for diagnostics but is not in the default rig. This is an explicit, documented deviation from the RGB-D + IMU fusion design (see TEST-0041–0044 root cause).
 - **Next step / retest ID:** TEST-0046 full-stack smoke with this configuration, then TEST-0047 acceptance seeds 11/22/33.
+
+### TEST-0046 — Full-stack smoke with production RGB-D-only default (FAIL: constant startup yaw offset → 1.17 m ATE, shelf collisions)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** f5fad17 (adapter + cuvslam.yaml RGB-D-only default)
+- **Host:** `jiit-gpu01` PBS job 22304, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Tasks 2/3/4/6 full-stack smoke after RGB-D-only default (capped 60 s after EXPLORE / 120 s mission limit)
+- **Retest of:** TEST-0016/TEST-0030 family with production localization mode (first full-stack run after f5fad17)
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=smoke-vis1,TIME_LIMIT=120,TIMEOUT_S=2400 -o runs/smoke-smoke-vis1.stdout scripts/cluster/run_smoke_gpu.pbs` → `scripts/run_acceptance.py --seeds 11 --time-limit-s 120 --timeout-s 2400 --out-root runs/smoke/smoke-vis1/runs`.
+- **Expected:** Adapter tracks visually with ATE ≤0.02 m, robot drives to frontier goals without contact, both maps save, evaluator reports INCOMPLETE only because of the smoke time cap.
+- **Actual:** Localization FAIL ATE 1.174121 m (max 1.328 m at t=63.9 s; evaluator and trajectory-vs-GT agree). `map.pose = R(+0.134 rad) · GT.pose` for the whole run: at t=10.0 map (-2.44,-1.21) vs GT (-2.59,-0.87); after undoing that single constant yaw offset the trajectory RMSE is 0.0247 m. Yaw offset appears exactly when motion starts: trajectory is identity through t=1.683 s while GT yaw already reached −0.141 rad, then map yaw starts at −0.0262 rad and tracks all later rotation increments 0.134 rad behind GT (map yaw −2.83 vs GT −2.96 at t=10 s, etc.). Because the map frame is rotated 7.7°, the mapper's grid is rotated about the origin; mission selected goal seq=2 at (-9.45,-4.95) which physical shelf_big_0 occupies (collision box x∈[−10.05,−7.95], y∈[−22,−4], z 0-6 m; `shelf_big` visual mesh is open shelving). Robot drove into the shelf front at (−9.00,−3.72) and recorded 1621 non-ground contact rows from sim 41.73 to 47.31 s; mission then tried replacement goals (seq 3-6) but Nav2's current location (map (−8.40,−4.91)) was inside the shelf footprint in the map, and the robot stayed wedged. Coverage 0.405182, path_length 10.783 m, sim_duration 122.499 s, terminal INCOMPLETE (time cap; no FINISHED), maps_saved PASS (occupancy+cuvslam `data.mdb` loadable), collisions 0 FAIL (1621), localization FAIL, termination FAIL. 0 tracking losses, 0 jumps, adapter diag at 300-pair intervals: `rgb_drop=0 depth_drop=0 track_none=0 max_img_gap=0.045s`, 1800 pairs by sim ~61 s; SLAM pose initialized at wall t+6 s with offset ~0. Save_map service returned success? (mission log `occupancy=True cuvslam=True`).
+- **Evidence:** `runs/smoke/smoke-vis1/runs/acceptance-20261222T185359Z-seed11/{report.json,summary.json,trajectory.csv,ground_truth.csv,collisions.csv,launch.log,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/smoke/smoke-vis1/gpu.log`.
+- **Cause / diagnosis:** cuVSLAM's visual-only Multisensor solver sets the odometry world frame at the first **committed keyframe**, not at the first tracked image; frames before that return identity. In the live full-stack run, no valid keyframe was committed during the initial 1.4 s at rest (early frames processed immediately at sim 0.285-1.45; in replay the same code makes the first frame a keyframe with 448 observations, but live startup images/solver did not establish the origin until sim ≈1.68, 0.23 s after the mission started rotating). The first committed keyframe therefore defined the frame at physical yaw ≈ −0.134 rad, and conjugation by `base_link <- camera_0_color_optical_frame` published every pose as `R(+0.134) · true_pose`. The adapter advertised `TRACKING` from the first odometry pose and the mission began moving at sim ~1.45 (goal seq=1 sent 0.28 s after EXPLORE), before the origin keyframe existed. This is a startup-ordering bug, not sensor drift: after removing the constant rotation the trajectory is accurate to 2.5 cm RMSE, and the replay with stationary prefix has 4.5 mm ATE. The resulting rotated map and plan into a solid shelf collision box explain the collisions; the rotated map also placed the robot's own pose inside the shelf so Nav2 could not recover.
+- **Cause / fix (pending TEST-0047):** adapter startup gate for RGB-D-only mode (`_startup_ready`): keep status `INITIALIZING` (mission/Nav2 stopped), hold TF/pose publication, and force keyframes via `Tracker.Internals.kf_override_frame_selection=True` until a keyframe with ≥50 observations and ≥20 landmarks is committed; only then publish poses/SLAM and report `TRACKING`. The robot stays stationary during startup, so the origin keyframe is at the true start pose. Unit tests 68 passed; live validation pending.
+- **Next step / retest ID:** TEST-0047 full-stack smoke with startup gate (pending PBS queue); after localization passes, re-check mission goals/shelf avoidance and collisions under accurate map.
 
