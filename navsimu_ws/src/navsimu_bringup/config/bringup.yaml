@@ -1,23 +1,89 @@
-# Bring-up reference values for sim.launch.py. These are starting values only;
-# Task 1 on the Ubuntu runtime host must confirm them against the supplied map
-# and record the exact sensor topic mappings and Gazebo seed behavior here.
+# Bring-up reference values for sim.launch.py, attach_overlay.py and
+# eval_recording.launch.py.  All paths stay inside the repository; external
+# repositories are only read.
+#
+# Canonical topic map (upstream names are what the pinned clearpath generators
+# produce for config/robot.yaml with root namespace `/`; confirmed by running
+# the generators locally, see failure.md TEST-0005):
+#   gz /sensors/camera_0/image (rgbd_camera, rgb8)
+#                                        -> image_bridge -> /navsimu/camera/rgb   (30 Hz)
+#   gz /sensors/camera_0/depth_image (R_FLOAT32 metres, aligned)
+#                                        -> image_bridge -> /navsimu/camera/depth (32FC1)
+#   gz /sensors/camera_0/camera_info     -> bridge -> /navsimu/camera/info
+#   gz /navsimu/scan_gz (overlay 360 deg, 10 Hz, 720 beams, 25 m)
+#                                        -> bridge -> /navsimu/scan
+#   gz /navsimu/imu_gz  (overlay 100 Hz) -> bridge -> /navsimu/imu
+#   /platform/odom (diff-drive controller) -> relay -> /navsimu/wheel_odom (diagnostics only)
+#   gz /navsimu/contacts_gz (overlay contact sensors) -> eval bridge only -> /navsimu/contacts
+#   gz /model/robot/pose (PosePublisher already in the robot URDF)
+#                                        -> eval bridge only -> /navsimu/ground_truth/pose_v
+#                                        -> pose_info_relay -> /navsimu/ground_truth/pose
+#   /cmd_vel (geometry_msgs/TwistStamped): platform twist_mux external input.
+#     The platform uses `use_stamped: true` (upstream), so the whole NaviSimu
+#     command chain runs stamped: Nav2 -> /navsimu/cmd_vel_nav -> twist_mux ->
+#     /navsimu/cmd_vel_mux -> collision monitor -> /cmd_vel.
+#   Upstream 40 Hz /sensors/lidar2d_0/scan and 50 Hz /sensors/imu_0/data_raw still
+#   exist on the robot; the canonical /navsimu topics use the overlay sensors.
+#
+# Gazebo seed: `gz sim --seed <int>` (Gazebo Harmonic).  sim.launch.py validates
+# that seed is a nonzero integer and adds `--seed <seed>` to gz_args.  0 is
+# rejected because Gazebo treats it as "random"; acceptance uses 11, 22, 33.
+#
+# Spawn: the robot spawns at the warehouse centre.  clearcpath_nav2_demos
+# warehouse map (resolution 0.05 m, origin [-15.1, -25.0]) has open floor with
+# 1.31 m clearance at world (0, 0), so the start pose is (0, 0, 0).
 world: warehouse
 headless: false
 seed: 11
 spawn:
-  x: 0.0          # replace with the supplied warehouse map centre
+  x: 0.0          # replace with the supplied warehouse map centre when the supplied map arrives
   y: 0.0
   z: 0.15
   yaw: 0.0
-repo_local_setup_path: "clearpath_setup/"   # copy config/robot.yaml here; generated files stay inside the repo
+  robot_name: robot
+repo_local_setup_path: "clearpath_setup/"   # generated Clearpath files stay inside the repo (git-ignored)
 sensor_contract:
   rgb: /navsimu/camera/rgb          # sensor_msgs/Image, rgb8
   depth: /navsimu/camera/depth      # sensor_msgs/Image, 32FC1 metres, aligned to RGB
   camera_info: /navsimu/camera/info # sensor_msgs/CameraInfo
-  imu: /navsimu/imu                 # sensor_msgs/Imu
-  scan: /navsimu/scan               # sensor_msgs/LaserScan, 360 deg, effective range min(range_max, 12 m)
+  imu: /navsimu/imu                 # sensor_msgs/Imu, 100 Hz (overlay)
+  scan: /navsimu/scan               # sensor_msgs/LaserScan, 360 deg, 10 Hz (overlay), range capped at 12 m in consumers
   wheel_odom: /navsimu/wheel_odom   # nav_msgs/Odometry, diagnostics only
-  cmd_vel: /cmd_vel                 # robot input; only collision monitor publishes it
+  cmd_vel: /cmd_vel                 # robot input (TwistStamped); only collision monitor publishes it
 eval_only:
   ground_truth_pose: /navsimu/ground_truth/pose
   contacts: /navsimu/contacts
+overlay:
+  # Sensors appended to <setup_path>/robot.urdf.xacro after Clearpath generation.
+  lidar:
+    link: lidar2d_0_laser
+    frame_id: lidar2d_0_laser
+    gz_topic: /navsimu/scan_gz
+    rate_hz: 10.0
+    samples: 720
+    angle_min: -3.141592653589793
+    angle_max: 3.141592653589793
+    range_min: 0.10
+    range_max: 25.0
+  imu:
+    link: imu_0_link
+    frame_id: imu_0_link
+    gz_topic: /navsimu/imu_gz
+    rate_hz: 100.0
+  contacts:
+    gz_topic: /navsimu/contacts_gz
+    update_rate_hz: 30.0
+    links:
+      - chassis_link
+      - front_left_wheel_link
+      - front_right_wheel_link
+      - rear_left_wheel_link
+      - rear_right_wheel_link
+frames:
+  base: base_link
+  odom: odom
+  map: map
+  camera_optical: camera_0_color_optical_frame   # Intel RealSense d435 color optical frame (URDF)
+  lidar: lidar2d_0_laser
+  imu: imu_0_link
+  robot_model: robot

@@ -6,8 +6,10 @@ cuvslam_adapter:
     info_topic: /navsimu/camera/info
     imu_topic: /navsimu/imu
     base_frame: base_link
-    camera_frame: camera_optical_frame
-    imu_frame: imu_link
+    # Frame names published by the Clearpath J100 URDF (see config/robot.yaml):
+    # Intel RealSense d435 color optical frame and the J100 IMU link.
+    camera_frame: camera_0_color_optical_frame
+    imu_frame: imu_0_link
     odom_frame: odom
     map_frame: map
     depth_scale_factor: 1000.0
@@ -17,4 +19,9 @@ cuvslam_adapter:
     gyro_random_walk: 0.000019393
     accel_noise_density: 0.001862
     accel_random_walk: 0.003
-    imu_frequency_hz: 200.0
+    # /navsimu/imu comes from the bring-up overlay at 100 Hz (clearpath J100's
+    # built-in sim IMU runs at 50 Hz, below the 100-200 Hz contract).
+    imu_frequency_hz: 100.0
+    # 0 = keep every SLAM keyframe (no pruning during a 30 minute run).
+    slam_max_map_size: 0
+    save_map_timeout_s: 10.0

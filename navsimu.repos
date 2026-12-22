@@ -1,0 +1,34 @@
+repositories:
+  # Simulation stack (upstream clearpath_simulator, jazzy branch)
+  clearpath_simulator:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_simulator.git
+    version: jazzy
+  # Dependencies listed in clearpath_simulator/dependencies.repos
+  clearpath_common:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_common.git
+    version: jazzy
+  clearpath_config:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_config.git
+    version: jazzy
+  clearpath_msgs:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_msgs.git
+    version: jazzy
+  clearpath_generator_tests:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_generator_tests.git
+    version: jazzy
+  # Reference warehouse map and Nav2 demo configurations (read-only input)
+  clearpath_nav2_demos:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_nav2_demos.git
+    version: jazzy
+  # Reference implementation for the PyCuVSLAM Multisensor example (installed
+  # as the cuvslam-cu12 / cuvslam-cu13 wheel; source is read-only input)
+  cuVSLAM:
+    type: git
+    url: https://github.com/nvidia-isaac/cuVSLAM.git
+    version: main

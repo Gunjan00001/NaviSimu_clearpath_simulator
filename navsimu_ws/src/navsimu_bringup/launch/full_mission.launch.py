@@ -3,8 +3,18 @@
 Includes the simulator, cuVSLAM adapter, occupancy mapper, Nav2 + safety chain,
 and exploration mission. With record_eval:=true it also starts the evaluation-only
 recording pieces; the robot stack itself never subscribes to those topics.
+
+Usage (from the repository root, after sourcing navsimu_ws/install/setup.bash):
+  ros2 launch navsimu_bringup full_mission.launch.py headless:=true seed:=11 \
+      run_dir:=runs/smoke-1 time_limit_s:=45.0 record_eval:=true
 """
 
+from __future__ import annotations
+
+import os
+
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
@@ -24,26 +34,45 @@ def _include(package: str, launch_file: str, launch_arguments: dict, **kwargs):
     )
 
 
+def _bringup_cfg():
+    path = os.path.join(get_package_share_directory('navsimu_bringup'), 'config', 'bringup.yaml')
+    with open(path, 'r', encoding='utf-8') as handle:
+        return yaml.safe_load(handle) or {}
+
+
 def generate_launch_description():
+    cfg = _bringup_cfg()
+    spawn = cfg.get('spawn', {})
+
     world = LaunchConfiguration('world')
     headless = LaunchConfiguration('headless')
     seed = LaunchConfiguration('seed')
+    x = LaunchConfiguration('x')
+    y = LaunchConfiguration('y')
+    yaw = LaunchConfiguration('yaw')
     run_dir = LaunchConfiguration('run_dir')
     time_limit_s = LaunchConfiguration('time_limit_s')
     record_eval = LaunchConfiguration('record_eval')
 
     return LaunchDescription(
         [
-            DeclareLaunchArgument('world', default_value='warehouse'),
-            DeclareLaunchArgument('headless', default_value='true'),
-            DeclareLaunchArgument('seed', default_value='11'),
-            DeclareLaunchArgument('run_dir', description='Run output directory (maps, summary, cuvslam map)'),
+            DeclareLaunchArgument('world', default_value=str(cfg.get('world', 'warehouse'))),
+            DeclareLaunchArgument('headless', default_value='true', choices=['true', 'false']),
+            DeclareLaunchArgument('seed', default_value=str(cfg.get('seed', 11))),
+            DeclareLaunchArgument('x', default_value=str(spawn.get('x', 0.0))),
+            DeclareLaunchArgument('y', default_value=str(spawn.get('y', 0.0))),
+            DeclareLaunchArgument('yaw', default_value=str(spawn.get('yaw', 0.0))),
+            DeclareLaunchArgument(
+                'run_dir',
+                default_value='runs/full_mission',
+                description='Run output directory (maps, trajectory, summary, cuvslam_map)',
+            ),
             DeclareLaunchArgument('time_limit_s', default_value='1800.0'),
-            DeclareLaunchArgument('record_eval', default_value='false'),
+            DeclareLaunchArgument('record_eval', default_value='false', choices=['true', 'false']),
             _include(
                 'navsimu_bringup',
                 'sim.launch.py',
-                {'world': world, 'headless': headless, 'seed': seed},
+                {'world': world, 'headless': headless, 'seed': seed, 'x': x, 'y': y, 'yaw': yaw},
             ),
             _include(
                 'navsimu_bringup',
@@ -60,7 +89,7 @@ def generate_launch_description():
             _include(
                 'navsimu_bringup',
                 'eval_recording.launch.py',
-                {'world': world},
+                {'robot_name': str(spawn.get('robot_name', 'robot')), 'use_sim_time': 'true'},
                 condition=IfCondition(record_eval),
             ),
             Node(
@@ -73,9 +102,9 @@ def generate_launch_description():
                     {
                         'use_sim_time': True,
                         'run_dir': run_dir,
-                        'spawn_x': 0.0,
-                        'spawn_y': 0.0,
-                        'spawn_yaw': 0.0,
+                        'spawn_x': x,
+                        'spawn_y': y,
+                        'spawn_yaw': yaw,
                     }
                 ],
             ),

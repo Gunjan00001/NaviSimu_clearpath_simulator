@@ -1,8 +1,10 @@
-# Separate collision-monitor parameter file kept in sync with nav2_params.yaml.
-# Only the section from nav2_params.yaml is used at launch; this file is the standalone reference.
+# Standalone copy of the collision_monitor section used by navigation.launch.py.
+# navigation.launch.py loads the collision_monitor section from nav2_params.yaml;
+# test_safety_config.py asserts both files stay identical.
 collision_monitor:
   ros__parameters:
     use_sim_time: true
+    enable_stamped_cmd_vel: true
     base_frame_id: base_link
     odom_frame_id: odom
     cmd_vel_in_topic: /navsimu/cmd_vel_mux

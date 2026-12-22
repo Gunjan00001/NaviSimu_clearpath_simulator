@@ -1,8 +1,12 @@
 # Command arbitration: recovery has priority over navigation.
 # Timed-out inputs are discarded; when neither input is fresh twist_mux outputs zero velocity.
+# `use_stamped: true` runs the whole command chain with geometry_msgs/TwistStamped,
+# matching the Clearpath platform twist_mux external input on /cmd_vel
+# (clearpath_control/config/twist_mux.yaml has use_stamped: true).
 twist_mux:
   ros__parameters:
     use_sim_time: true
+    use_stamped: true
     topics:
       recovery:
         topic: /navsimu/cmd_vel_recovery

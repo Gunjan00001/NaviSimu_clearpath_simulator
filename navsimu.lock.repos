@@ -1,0 +1,29 @@
+repositories:
+  clearpath_simulator:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_simulator.git
+    version: cabc660415ce610de11da702bcb8cf508e3f60bb
+  clearpath_common:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_common.git
+    version: 3ef850050f5b55a4b6672e94fee2fa372be74405
+  clearpath_config:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_config.git
+    version: 5261085177170e5e392658d9fa8292a274c50199
+  clearpath_msgs:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_msgs.git
+    version: 6d974a3e59b793269b1c512d1ade8776c9383902
+  clearpath_generator_tests:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_generator_tests.git
+    version: de9a45058a402b500ffba6db27674de6f3ee7ea0
+  clearpath_nav2_demos:
+    type: git
+    url: https://github.com/clearpathrobotics/clearpath_nav2_demos.git
+    version: d54a57fc51eef7755606a0c0761e7a47adea60d4
+  cuVSLAM:
+    type: git
+    url: https://github.com/nvidia-isaac/cuVSLAM.git
+    version: 29de341bf59c8cfce5d6d02c854f465c1eec20e0
