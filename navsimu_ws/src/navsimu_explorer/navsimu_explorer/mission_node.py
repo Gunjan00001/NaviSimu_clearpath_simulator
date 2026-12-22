@@ -6,12 +6,13 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from dataclasses import dataclass, fields
 
 import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 from rclpy.action import ActionClient
@@ -44,6 +45,7 @@ _PLAN_STATES = (
     MissionState.EXECUTE_CLEANUP_GOAL,
 )
 _ACTIVE_STATES = _PLAN_STATES + (MissionState.PAUSE_RECOVERY,)
+_TERMINAL_STATES = (MissionState.FINISHED, MissionState.INCOMPLETE, MissionState.FAILED_SAFE)
 
 
 def _yaw_from_quaternion(x: float, y: float, z: float, w: float) -> float:
@@ -63,6 +65,17 @@ class ActiveGoal:
     handle: object | None = None
     settling: bool = False
     settle_start_s: float | None = None
+    settle_map_count: int = 0
+    rejected: bool = False
+
+
+def _recovery_message(angular_z: float, stamp) -> TwistStamped:
+    """TwistStamped for /navsimu/cmd_vel_recovery (twist_mux runs stamped)."""
+    msg = TwistStamped()
+    msg.header.stamp = stamp
+    msg.header.frame_id = 'base_link'
+    msg.twist.angular.z = float(angular_z)
+    return msg
 
 
 class MissionNode(Node):
@@ -109,6 +122,7 @@ class MissionNode(Node):
 
         self.loc_status = 'INITIALIZING'
         self.map_msg: OccupancyGrid | None = None
+        self.map_msg_count = 0
         self.robot_pose: tuple[float, float, float, float] | None = None  # x, y, yaw, stamp_s
         self.trajectory: list[tuple[float, float, float, float]] = []
         self.blacklist: list[tuple[float, float]] = []
@@ -125,6 +139,7 @@ class MissionNode(Node):
         self.recovery_rotated_rad = 0.0
         self._recovery_exhausted_sent = False
 
+        self._shutdown_at: float | None = None
         self.save_started = False
         self.save_done = False
         self.save_future = None
@@ -145,7 +160,7 @@ class MissionNode(Node):
         self.create_subscription(String, str(gp('loc_status_topic').value), self._on_loc_status, 10)
         self.create_subscription(PoseStamped, str(gp('slam_pose_topic').value), self._on_slam_pose, 50)
         self.status_pub = self.create_publisher(String, '/navsimu/exploration/status', 10)
-        self.recovery_pub = self.create_publisher(Twist, '/navsimu/cmd_vel_recovery', 10)
+        self.recovery_pub = self.create_publisher(TwistStamped, '/navsimu/cmd_vel_recovery', 10)
         self.nav_client = ActionClient(self, NavigateToPose, str(gp('navigate_to_pose_action').value))
         self.save_client = self.create_client(Trigger, str(gp('save_map_service').value))
 
@@ -166,7 +181,10 @@ class MissionNode(Node):
             self.get_logger().info(f'Mission state: {state}')
 
     def _publish_zero_recovery(self) -> None:
-        self.recovery_pub.publish(Twist())
+        self._publish_recovery(0.0)
+
+    def _publish_recovery(self, angular_z: float) -> None:
+        self.recovery_pub.publish(_recovery_message(angular_z, self.get_clock().now().to_msg()))
 
     # --------------------------------------------------------------- callbacks
     def _on_map(self, msg: OccupancyGrid) -> None:
@@ -174,6 +192,7 @@ class MissionNode(Node):
             msg.info.height
         ):
             self.map_msg = msg
+            self.map_msg_count += 1
 
     def _on_slam_pose(self, msg: PoseStamped) -> None:
         stamp_s = _stamp_seconds(msg.header.stamp)
@@ -244,20 +263,35 @@ class MissionNode(Node):
         r, c = grid.world_to_cell(xy[0], xy[1])
         return 0 <= r < passable.shape[0] and 0 <= c < passable.shape[1] and bool(passable[r, c])
 
-    def _plan(self, cleanup: bool, now: float) -> tuple[str, GoalDecision | None]:
+    def _plan_inputs(self, now: float):
         grid = self._planning_grid()
         xy = self._robot_pose_xy()
         if grid is None or xy is None or self.robot_pose is None:
-            return 'wait', None
+            return None
         if now - self.robot_pose[3] > self.loc_pose_max_age_s:
-            return 'wait', None
+            return None
         if not self._robot_cell_passable(grid, xy):
-            return 'wait', None
+            return None
+        return grid, xy
+
+    def _choose(self, grid, xy: tuple[float, float], cleanup: bool) -> GoalDecision | None:
         blocked = list(self.blacklist)
         if cleanup:
             blocked.extend(self.cleanup_attempted)
-        decision = choose_goal(grid, xy, self.planner_params, blocked, cleanup=cleanup)
-        return 'ok', decision
+        return choose_goal(grid, xy, self.planner_params, blocked, cleanup=cleanup)
+
+    def _viewpoint_passable(self, grid, viewpoint) -> bool:
+        clearance = compute_clearance(grid)
+        passable = passable_mask(grid, clearance, self.planner_params.min_clearance_m)
+        r, c = grid.world_to_cell(viewpoint.x, viewpoint.y)
+        return 0 <= r < passable.shape[0] and 0 <= c < passable.shape[1] and bool(passable[r, c])
+
+    def _plan(self, cleanup: bool, now: float) -> tuple[str, GoalDecision | None]:
+        inputs = self._plan_inputs(now)
+        if inputs is None:
+            return 'wait', None
+        grid, xy = inputs
+        return 'ok', self._choose(grid, xy, cleanup)
 
     def _maybe_start(self, now: float) -> None:
         if self.loc_status != 'TRACKING' or self.robot_pose is None or self.map_msg is None:
@@ -295,7 +329,7 @@ class MissionNode(Node):
         self._publish_status()
         if not self.nav_client.server_is_ready():
             self.get_logger().error('NavigateToPose action server is not ready; treating goal as failed')
-            self._fail_active_goal(now, add_to_blacklist=True, reason='action server unavailable')
+            self._fail_active_goal(now, add_to_blacklist=False, reason='action server unavailable')
             return
         send_future = self.nav_client.send_goal_async(goal)
         send_future.add_done_callback(lambda fut, s=seq: self._on_goal_response(fut, s))
@@ -338,8 +372,10 @@ class MissionNode(Node):
         if status == GoalStatus.STATUS_SUCCEEDED:
             self.active.settling = True
             self.active.settle_start_s = now
+            self.active.settle_map_count = self.map_msg_count
             self.get_logger().info(
-                f'Goal seq={seq} reached; settling {self.planner_params.arrival_settle_s:.1f} s'
+                f'Goal seq={seq} reached; settling {self.planner_params.arrival_settle_s:.1f} s '
+                f'(waiting for at least 2 fresh /map messages)'
             )
         else:
             self.get_logger().warn(f'Goal seq={seq} ended with status {status}')
@@ -393,6 +429,14 @@ class MissionNode(Node):
             return
         if self.last_plan_s is not None and now - self.last_plan_s < self.planner_params.replan_period_s - 1e-9:
             return
+        # Never consume a frontier viewpoint (and blacklist it on rejection) while
+        # Nav2's action server is still activating.
+        if not self.nav_client.server_is_ready():
+            self.get_logger().info(
+                'Waiting for the /navigate_to_pose action server before planning',
+                throttle_duration_sec=5.0,
+            )
+            return
         cleanup = self.fsm.state == MissionState.CLEANUP
         status, decision = self._plan(cleanup, now)
         self.last_plan_s = now
@@ -423,17 +467,22 @@ class MissionNode(Node):
         if self.last_plan_s is not None and now - self.last_plan_s < self.planner_params.replan_period_s - 1e-9:
             return
         cleanup = self.fsm.state == MissionState.EXECUTE_CLEANUP_GOAL
-        status, decision = self._plan(cleanup, now)
-        self.last_plan_s = now
-        if status == 'wait':
+        inputs = self._plan_inputs(now)
+        if inputs is None:
+            self.last_plan_s = now
             return
+        grid, xy = inputs
+        self.last_plan_s = now
+        # Keep the active goal while its viewpoint stays valid, even when no
+        # alternative frontier yields a goal (it may be the last frontier).
+        if not self._viewpoint_passable(grid, active.decision.viewpoint):
+            self._fail_active_goal(now, add_to_blacklist=True, reason='viewpoint became invalid')
+            return
+        decision = self._choose(grid, xy, cleanup)
         if decision is None:
-            self.get_logger().info(f'Active goal seq={active.sequence} is no longer valid; cancelling')
-            self._abort_active_goal(cancel=True)
-            self.hysteresis.reset()
-            self.fsm.handle(MissionEvent.GOAL_FAILED, now)
-            self._publish_status()
-            self.last_plan_s = None
+            self.hysteresis.note_no_challenger()
+            return
+        if not self.nav_client.server_is_ready():
             return
         if self.hysteresis.consider(decision.viewpoint.score, has_current=True):
             self.get_logger().info(
@@ -460,7 +509,7 @@ class MissionNode(Node):
         goal.pose.pose.orientation.w = math.cos(vp.yaw / 2.0)
         self.get_logger().info(f'Replacement goal seq={seq} at ({vp.x:.2f}, {vp.y:.2f})')
         if not self.nav_client.server_is_ready():
-            self._fail_active_goal(self._now_s(), add_to_blacklist=True, reason='action server unavailable')
+            self._fail_active_goal(self._now_s(), add_to_blacklist=False, reason='action server unavailable')
             return
         send_future = self.nav_client.send_goal_async(goal)
         send_future.add_done_callback(lambda fut, s=seq: self._on_goal_response(fut, s))
@@ -486,11 +535,11 @@ class MissionNode(Node):
         last = self.recovery_last_s if self.recovery_last_s is not None else now
         dt = max(0.0, min(0.1, now - last))
         self.recovery_last_s = now
-        twist = Twist()
+        angular_z = 0.0
         if self.recovery_rotated_rad + self.recovery_speed * dt <= self.recovery_max_angle + 1e-9:
-            twist.angular.z = self.recovery_speed
+            angular_z = self.recovery_speed
             self.recovery_rotated_rad += self.recovery_speed * dt
-        self.recovery_pub.publish(twist)
+        self._publish_recovery(angular_z)
 
     # -------------------------------------------------------------------- save
     def _begin_save(self, now: float) -> None:
@@ -525,38 +574,46 @@ class MissionNode(Node):
         if not self.occupancy_saved:
             self.get_logger().error(f'Occupancy map save failed: {self.occupancy_message}')
 
+        # Wait up to save_map_timeout_s (simulated) for the service and its reply;
+        # _poll_save dispatches the request once the service is available.
         self.save_service_done = False
         self.save_service_ok = False
         self.save_service_message = ''
         self.save_future = None
-        try:
-            if not self.save_client.wait_for_service(timeout_sec=1.0):
-                raise RuntimeError('save_map service unavailable')
-            self.save_future = self.save_client.call_async(Trigger.Request())
-            self.save_deadline_s = now + self.save_map_timeout_s
-        except Exception as exc:  # noqa: BLE001
-            self.save_service_done = True
-            self.save_service_ok = False
-            self.save_service_message = f'{type(exc).__name__}: {exc}'
-            self.get_logger().error(f'cuVSLAM save_map call failed: {self.save_service_message}')
+        self.save_deadline_s = now + self.save_map_timeout_s
 
     def _poll_save(self, now: float) -> None:
         if self.save_done:
             return
-        if not self.save_service_done and self.save_future is not None:
-            if self.save_future.done():
-                try:
-                    response = self.save_future.result()
-                    self.save_service_ok = bool(response.success)
-                    self.save_service_message = str(response.message)
-                except Exception as exc:  # noqa: BLE001
+        if not self.save_service_done:
+            if self.save_future is None:
+                if self.save_client.service_is_ready():
+                    try:
+                        self.save_future = self.save_client.call_async(Trigger.Request())
+                    except Exception as exc:  # noqa: BLE001
+                        self.save_service_done = True
+                        self.save_service_ok = False
+                        self.save_service_message = f'{type(exc).__name__}: {exc}'
+                        self.get_logger().error(f'cuVSLAM save_map call failed: {self.save_service_message}')
+                elif self.save_deadline_s is not None and now >= self.save_deadline_s:
+                    self.save_service_done = True
                     self.save_service_ok = False
-                    self.save_service_message = f'{type(exc).__name__}: {exc}'
-                self.save_service_done = True
-            elif self.save_deadline_s is not None and now >= self.save_deadline_s:
-                self.save_service_done = True
-                self.save_service_ok = False
-                self.save_service_message = 'save_map timed out'
+                    self.save_service_message = 'save_map service unavailable before timeout'
+                    self.get_logger().error(f'cuVSLAM save_map call failed: {self.save_service_message}')
+            if self.save_future is not None and not self.save_service_done:
+                if self.save_future.done():
+                    try:
+                        response = self.save_future.result()
+                        self.save_service_ok = bool(response.success)
+                        self.save_service_message = str(response.message)
+                    except Exception as exc:  # noqa: BLE001
+                        self.save_service_ok = False
+                        self.save_service_message = f'{type(exc).__name__}: {exc}'
+                    self.save_service_done = True
+                elif self.save_deadline_s is not None and now >= self.save_deadline_s:
+                    self.save_service_done = True
+                    self.save_service_ok = False
+                    self.save_service_message = 'save_map timed out'
         if self.save_service_done:
             self._finalize_save(now)
 
@@ -618,10 +675,17 @@ class MissionNode(Node):
             f'cuvslam={self.save_service_ok} summary={summary_path}'
         )
         self._publish_status()
+        # Keep the node alive briefly so files flush, then shut down cleanly.
+        self._shutdown_at = time.monotonic() + 1.0
 
     # -------------------------------------------------------------------- tick
     def _tick(self) -> None:
-        if self.fsm.state in (MissionState.FINISHED, MissionState.INCOMPLETE, MissionState.FAILED_SAFE):
+        if self.fsm.state in _TERMINAL_STATES:
+            if self._shutdown_at is not None and time.monotonic() >= self._shutdown_at:
+                self._shutdown_at = None
+                self.get_logger().info(
+                    f'Terminal state {self.fsm.state.value}; shutting down mission node')
+                rclpy.shutdown()
             return
         now = self._now_s()
         if self.fsm.state == MissionState.SAVE:
@@ -652,7 +716,9 @@ class MissionNode(Node):
         active = self.active
         if active is not None and active.settling:
             assert active.settle_start_s is not None
-            if now - active.settle_start_s >= self.planner_params.arrival_settle_s - 1e-9:
+            settled_for = now - active.settle_start_s
+            fresh_maps = self.map_msg_count - active.settle_map_count
+            if settled_for >= self.planner_params.arrival_settle_s - 1e-9 and fresh_maps >= 2:
                 self._complete_success(now)
             return
 

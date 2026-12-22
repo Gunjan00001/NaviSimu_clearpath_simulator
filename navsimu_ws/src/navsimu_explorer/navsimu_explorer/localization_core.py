@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import collections
+
 import numpy as np
 
 INITIALIZING = "INITIALIZING"
@@ -9,6 +11,61 @@ TRACKING = "TRACKING"
 LOST = "LOST"
 
 _EPS = 1e-9
+
+
+class DepthFrameBuffer:
+    """Match RGB frames with depth frames by timestamp (pure logic, no ROS).
+
+    Depth frames and RGB frames arrive from two separate bridges, so the depth
+    frame with the same stamp as an RGB frame may arrive slightly before or
+    after it. Frames are kept in arrival (timestamp) order; ``take_match``
+    returns the depth frame closest in time within ``tolerance_s`` and discards
+    all frames up to and including it, so a frame is never reused.
+    """
+
+    def __init__(self, tolerance_s: float = 0.05, max_frames: int = 8) -> None:
+        if tolerance_s <= 0.0:
+            raise ValueError("tolerance_s must be positive")
+        self.tolerance_s = float(tolerance_s)
+        self.max_frames = int(max_frames)
+        self._frames: collections.deque = collections.deque(maxlen=self.max_frames)
+
+    def __len__(self) -> int:
+        return len(self._frames)
+
+    def clear(self) -> None:
+        self._frames.clear()
+
+    def add(self, stamp_s: float, depth_mm: np.ndarray) -> bool:
+        """Add a depth frame; returns False for non-finite, duplicate, or older stamps."""
+        stamp = float(stamp_s)
+        if not np.isfinite(stamp):
+            return False
+        if self._frames and stamp <= self._frames[-1][0]:
+            return False
+        self._frames.append((stamp, depth_mm))
+        return True
+
+    def take_match(self, stamp_s: float) -> np.ndarray | None:
+        """Return the depth frame closest to ``stamp_s`` within tolerance, or None."""
+        stamp = float(stamp_s)
+        if not np.isfinite(stamp):
+            return None
+        best_index = None
+        best_dt = None
+        for index, (frame_stamp, _) in enumerate(self._frames):
+            dt = abs(frame_stamp - stamp)
+            if dt <= self.tolerance_s + 1e-12 and (best_dt is None or dt < best_dt):
+                best_index = index
+                best_dt = dt
+        if best_index is None:
+            while self._frames and self._frames[0][0] < stamp - self.tolerance_s:
+                self._frames.popleft()
+            return None
+        depth = self._frames[best_index][1]
+        for _ in range(best_index + 1):
+            self._frames.popleft()
+        return depth
 
 
 class LocalizationHealth:

@@ -30,6 +30,7 @@ from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformL
 
 from .localization_core import (
     INITIALIZING,
+    DepthFrameBuffer,
     LocalizationHealth,
     depth_m_to_mm,
 )
@@ -135,8 +136,10 @@ class CuVSLAMAdapter(Node):
             'info_topic': '/navsimu/camera/info',
             'imu_topic': '/navsimu/imu',
             'base_frame': 'base_link',
-            'camera_frame': 'camera_optical_frame',
-            'imu_frame': 'imu_link',
+            # Frames published by the Clearpath J100 URDF for config/robot.yaml:
+            # Intel RealSense d435 color optical frame and J100 IMU link.
+            'camera_frame': 'camera_0_color_optical_frame',
+            'imu_frame': 'imu_0_link',
             'odom_frame': 'odom',
             'map_frame': 'map',
             'depth_scale_factor': 1000.0,
@@ -146,7 +149,11 @@ class CuVSLAMAdapter(Node):
             'gyro_random_walk': 0.000019393,
             'accel_noise_density': 0.001862,
             'accel_random_walk': 0.003,
-            'imu_frequency_hz': 200.0,
+            # Must match the /navsimu/imu rate from the bring-up overlay (100 Hz).
+            'imu_frequency_hz': 100.0,
+            # cuVSLAM Slam.Config.max_map_size: 0 keeps every keyframe (no pruning).
+            'slam_max_map_size': 0,
+            'save_map_timeout_s': 10.0,
             'min_imu_samples_before_first_frame': 0,
         }
         for name, value in defaults.items():
@@ -162,10 +169,12 @@ class CuVSLAMAdapter(Node):
         self.odom_frame = str(p('odom_frame'))
         self.map_frame = str(p('map_frame'))
         self.depth_scale_factor = float(p('depth_scale_factor'))
-        self.map_save_dir = str(p('map_save_dir'))
+        self.map_save_dir = os.path.abspath(str(p('map_save_dir'))) if str(p('map_save_dir')) else ''
         if not self.map_save_dir:
             raise RuntimeError('cuvslam_adapter requires the map_save_dir parameter')
         self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
+        self.slam_max_map_size = int(p('slam_max_map_size'))
+        self.save_map_timeout_s = float(p('save_map_timeout_s'))
         self._noise = (
             float(p('gyro_noise_density')),
             float(p('gyro_random_walk')),
@@ -189,12 +198,14 @@ class CuVSLAMAdapter(Node):
         self._vslam = None
         self._T_cam0_from_base: np.ndarray | None = None
         self._camera_info: CameraInfo | None = None
-        self._latest_depth: tuple[int, np.ndarray] | None = None
+        self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=8)
         self._imu_queue: collections.deque = collections.deque(maxlen=4096)
         self._last_image_stamp_ns: int | None = None
         self._last_imu_stamp_ns: int | None = None
         self._warned_depth = False
         self._warned_imu = False
+        self._warned_rgb = False
+        self._init_fail_logged = False
 
         self.create_subscription(CameraInfo, self.info_topic, self._on_info, qos_profile_sensor_data)
         self.create_subscription(Image, self.depth_topic, self._on_depth, qos_profile_sensor_data)
@@ -218,7 +229,9 @@ class CuVSLAMAdapter(Node):
                 self.get_logger().error(f'Depth image must be 32FC1, got {msg.encoding!r}; dropping frames')
                 self._warned_depth = True
             return
-        self._latest_depth = (_stamp_ns(msg.header.stamp), depth_m_to_mm(arr))
+        # Kept in a timestamp buffer: RGB and depth arrive from separate bridges
+        # and may be delivered in either order for the same frame.
+        self._depth_frames.add(_stamp_seconds(msg.header.stamp), depth_m_to_mm(arr))
 
     def _on_imu(self, msg: Imu) -> None:
         stamp = _stamp_ns(msg.header.stamp)
@@ -257,7 +270,9 @@ class CuVSLAMAdapter(Node):
         try:
             import cuvslam as vslam
         except Exception as exc:  # pragma: no cover - exercised only on runtime host
-            self.get_logger().error(f'Cannot import cuvslam: {exc}')
+            if not self._init_fail_logged:
+                self._init_fail_logged = True
+                self.get_logger().error(f'Cannot import cuvslam: {exc}')
             return False
 
         k = self._camera_info.k
@@ -265,6 +280,8 @@ class CuVSLAMAdapter(Node):
         cam.size = [int(self._camera_info.width), int(self._camera_info.height)]
         cam.principal = [float(k[2]), float(k[5])]
         cam.focal = [float(k[0]), float(k[4])]
+        # RGB-D cameras must use the pinhole model in Multisensor mode.
+        cam.distortion = vslam.Distortion(vslam.Distortion.Model.Pinhole)
         cam.rig_from_camera = vslam.Pose(translation=[0.0, 0.0, 0.0], rotation=[0.0, 0.0, 0.0, 1.0])
 
         t_rig_imu = _invert(t_base_cam) @ t_base_imu
@@ -287,7 +304,7 @@ class CuVSLAMAdapter(Node):
             settings = vslam.Odometry.MultisensorSettings(
                 depth_camera_ids=[0],
                 depth_scale_factor=self.depth_scale_factor,
-                enable_depth_stereo_tracking=False,
+                enable_depth_stereo_tracking=True,
             )
             odom_cfg = vslam.Odometry.Config(
                 odometry_mode=vslam.Odometry.OdometryMode.Multisensor,
@@ -296,7 +313,9 @@ class CuVSLAMAdapter(Node):
                 rectified_stereo_camera=False,
                 async_sba=True,
             )
-            slam_cfg = vslam.Slam.Config(sync_mode=False)
+            # max_map_size=0 keeps every keyframe so a 30-minute run never prunes
+            # the SLAM pose graph; realtime mode runs SLAM on its own thread.
+            slam_cfg = vslam.Slam.Config(sync_mode=False, max_map_size=self.slam_max_map_size)
             self._tracker = vslam.Tracker(
                 rig, vslam.Tracker.Mode.OdometryWithSlamRealtime, odom_cfg, slam_cfg
             )
@@ -304,11 +323,13 @@ class CuVSLAMAdapter(Node):
             self._T_cam0_from_base = _invert(t_base_cam)
             self.get_logger().info(
                 f'cuVSLAM Multisensor tracker initialized ({int(self._camera_info.width)}x'
-                f'{int(self._camera_info.height)}, RGB-D + IMU)'
+                f'{int(self._camera_info.height)}, RGB-D + IMU, max_map_size={self.slam_max_map_size})'
             )
             return True
         except Exception as exc:  # pragma: no cover - runtime only
-            self.get_logger().error(f'cuVSLAM tracker initialization failed: {exc}')
+            if not self._init_fail_logged:
+                self._init_fail_logged = True
+                self.get_logger().error(f'cuVSLAM tracker initialization failed: {exc}')
             return False
 
     # ---------------------------------------------------------------- RGB frames
@@ -336,12 +357,13 @@ class CuVSLAMAdapter(Node):
         assert self._tracker is not None and self._T_cam0_from_base is not None
         rgb = _image_array(msg, channels=3)
         if rgb is None:
-            self.get_logger().error(f'RGB image must be rgb8/bgr8, got {msg.encoding!r}; dropping frame')
+            if not self._warned_rgb:
+                self._warned_rgb = True
+                self.get_logger().error(
+                    f'RGB image must be rgb8/bgr8, got {msg.encoding!r}; dropping frame')
             return
-        if self._latest_depth is None:
-            return
-        depth_stamp_ns, depth_mm = self._latest_depth
-        if abs(depth_stamp_ns - stamp_ns) * 1e-9 > self.depth_sync_tolerance_s:
+        depth_mm = self._depth_frames.take_match(_stamp_seconds(msg.header.stamp))
+        if depth_mm is None:
             return
         if depth_mm.shape[:2] != rgb.shape[:2]:
             self.get_logger().warn(
@@ -415,20 +437,27 @@ class CuVSLAMAdapter(Node):
         del request
         path = os.path.join(self.map_save_dir, 'cuvslam_map')
         try:
-            os.makedirs(path, exist_ok=True)
             if self._tracker is None:
                 response.success = False
                 response.message = 'cuVSLAM tracker is not initialized; no map to save'
                 return response
-            result = self._tracker.slam.save_map(path)
+            # In PyCuVSLAM v18 save_map(folder) creates/overwrites the folder and
+            # returns a MapWriteRequest; result() blocks until the SLAM thread
+            # finishes and tells whether the map was really written.
+            map_request = self._tracker.slam.save_map(path)
+            written = bool(map_request.result(timeout=self.save_map_timeout_s))
             has_files = any(
                 os.path.isfile(os.path.join(root, name)) and os.path.getsize(os.path.join(root, name)) > 0
                 for root, _, files in os.walk(path)
                 for name in files
             )
-            ok = (result is not False) and has_files
+            ok = written and has_files
             response.success = bool(ok)
-            response.message = f'saved cuVSLAM map to {path}' if ok else f'save_map returned {result!r}, files={has_files}'
+            response.message = (
+                f'saved cuVSLAM map to {path}'
+                if ok
+                else f'save_map result={written}, non-empty files={has_files} (path={path})'
+            )
         except Exception as exc:  # pragma: no cover - runtime only
             response.success = False
             response.message = f'save_map failed: {type(exc).__name__}: {exc}'

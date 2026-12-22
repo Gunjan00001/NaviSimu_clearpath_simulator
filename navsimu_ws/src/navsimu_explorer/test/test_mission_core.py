@@ -80,3 +80,12 @@ def test_goal_hysteresis_requires_two_confirmations_and_margin():
     assert h.consider(12.6, has_current=True) is True  # second consecutive
     h.reset()
     assert h.consider(1.0, has_current=False) is True
+
+
+def test_goal_hysteresis_no_challenger_resets_streak():
+    h = GoalHysteresis(switch_margin=0.25, confirmations=2)
+    h.set_current(10.0)
+    assert h.consider(12.5, has_current=True) is False  # first qualifying challenger
+    h.note_no_challenger()  # a later evaluation found no challenger at all
+    assert h.consider(12.6, has_current=True) is False  # streak must restart, not carry over
+    assert h.consider(12.7, has_current=True) is True

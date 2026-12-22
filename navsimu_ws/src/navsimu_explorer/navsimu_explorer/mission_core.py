@@ -151,3 +151,7 @@ class GoalHysteresis:
         else:
             self._streak = 0
         return self._streak >= self.confirmations
+
+    def note_no_challenger(self) -> None:
+        """Reset the confirmation streak when an evaluation produced no challenger."""
+        self._streak = 0
