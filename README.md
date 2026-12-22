@@ -2,7 +2,7 @@
 
 A wheeled Clearpath robot starts at the centre of a simulated warehouse with no map, explores every reachable area using only its sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
 
-**Status:** design and implementation plan are written; implementation has not started. Runtime testing has not been run on this machine and will happen on the Ubuntu 24.04 + NVIDIA GPU host. See `failure.md`.
+**Status (branch `build/foundation`):** foundation code is written for all three packages: pure mapper/frontier/mission/evaluator logic with 53 passing local unit tests (`failure.md` TEST-0003), ROS node sources, Nav2/safety configs, launch files, a provisional J100 robot overlay, and the acceptance harness. Runtime integration, Phase 0 cuVSLAM tracking, and acceptance runs have **not** been run yet and are blocked on the Ubuntu 24.04 + NVIDIA GPU host, the supplied robot/environment/map repositories, and the real reference map (`failure.md` TEST-0001, TEST-0004).
 
 ## Start here
 
@@ -19,13 +19,13 @@ cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A cu
 ## Runtime and authoring machines
 
 - **Runtime host:** native Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, NVIDIA GPU, cuVSLAM.
-- **Authoring host:** this Windows machine. It is used to write and review files only. Do not run or claim ROS 2, Gazebo, cuVSLAM, Nav2, or acceptance tests here.
+- **Authoring host:** this Windows machine. ROS 2, Gazebo, cuVSLAM, Nav2, and acceptance tests are never run or claimed here. Pure-logic unit tests may run in the repo-local `.venv` and are logged with the authoring host named.
 
 ## Localization rule
 
 Everything related to this project stays inside this folder. External repositories are read-only inputs pinned under `navsimu_ws/src/external/` and are never edited. Generated outputs go under `runs/`. See `rules.md` §1.
 
-## Planned repository layout
+## Repository layout
 
 ```text
 rules.md, approach.md, failure.md, README.md
@@ -33,14 +33,30 @@ docs/
   design.md                 agreed design
   plan.md                   implementation plan
 navsimu_ws/src/
-  navsimu_bringup/          launch, robot overlay, Nav2, safety chain, config
-  navsimu_explorer/         cuVSLAM adapter, mapper, frontier planner, mission node
-  navsimu_eval/             ground-truth recorder, metrics, evaluator
+  navsimu_bringup/          launch, provisional robot.yaml, Nav2, safety chain, config
+  navsimu_explorer/         cuVSLAM adapter, mapper, frontier planner, mission node, tests
+  navsimu_eval/             ground-truth recorder, metrics, evaluator, tests
   external/                 pinned third-party repos (git-ignored, never edited)
 scripts/                    acceptance harness
 runs/                       run outputs and test evidence (git-ignored)
+clearpath_setup/            repo-local Clearpath generated files (git-ignored)
 ```
 
-## Next step
+## Local pure-logic checks (authoring host)
 
-On the Ubuntu runtime host, after the supplied robot/environment/map repositories are available, start at Task 1 in `docs/plan.md`: pin the repositories, bring up the warehouse robot at the centre with the canonical sensor topics, and run the contract check. Log the result in `failure.md`.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install numpy scipy pyyaml pytest
+.\.venv\Scripts\python -m pytest -q
+```
+
+These checks cover pure logic and config structure only. They do not execute ROS 2, Gazebo, cuVSLAM, or Nav2.
+
+## Next step on the Ubuntu runtime host
+
+1. Copy the supplied robot configuration into `clearpath_setup/robot.yaml` (or replace `navsimu_ws/src/navsimu_bringup/config/robot.yaml`) and remove the provisional fallback once the actual robot repo arrives.
+2. Pin/import the supplied repositories and build: `rosdep install --from-paths navsimu_ws/src --ignore-src -r -y` then `colcon build --base-paths navsimu_ws/src --symlink-install`; source `navsimu_ws/install/setup.bash`.
+3. Run Task 1: copy `config/robot.yaml` to `clearpath_setup/robot.yaml`, launch `sim.launch.py`, confirm the canonical sensor relays and depth encoding, add the chassis contact sensor/pose bridge for `eval_recording.launch.py`, and run `ros2 run navsimu_bringup check_contract.py`. Fix relay topics if Clearpath's generated names differ.
+4. Run Task 2 Phase 0 with the cuVSLAM wheel installed; log results in `failure.md` before trusting later phases.
+5. Populate `navsimu_ws/src/navsimu_eval/reference/warehouse.yaml` + `.pgm` per its README, then run the capped smoke mission, Nav2 safety checks, and `python3 scripts/run_acceptance.py --seeds 11 22 33 --out-root runs`.
+6. Log every runtime pass/fail in `failure.md` with real output; only then tag `v0.1.0`.
