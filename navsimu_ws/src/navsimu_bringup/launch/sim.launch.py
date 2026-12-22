@@ -142,7 +142,7 @@ def _launch_setup(context, *args, **kwargs):
         mode_option = f' --gui-config "{gui_config_path}"'
 
     # ros_gz_sim runs gz through a shell; quote the world path (it may contain spaces).
-    gz_args = f'"{patched_world}" -r -v 4{mode_option} --seed {seed}'
+    gz_args = f'"{patched_world}" -r -v 1{mode_option} --seed {seed}'
 
     packages_paths = [
         os.path.join(p, 'share')
