@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 8 |
-| FAIL | 12 |
+| FAIL | 13 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -61,6 +61,7 @@ _Last updated: 2026-12-22_
 | TEST-0022 | 2026-12-22 | 68eb8ad | `jiit-gpu01` PBS job 22070, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after pairing fix (60 s cap) | cuVSLAM SLAM startup alignment | FAIL |
 | TEST-0023 | 2026-12-22 | 1a970af | `jiit-gpu01` PBS job 22092, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after SLAM origin aligner (180 s cap) | Startup tracking + Nav2 shelf-corner clearance + mission stuck handling | FAIL |
 | TEST-0024 | 2026-12-22 | 1a970af (diag probe harness untracked) | `jiit-gpu01` PBS job 22095, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2/6 diagnostic smoke with RGB/pose probe (22 s cap) | Localization with probe instrumentation + IMU/frame delivery diagnosis | FAIL (short diagnostic; localization 0.074 m PASS) |
+| TEST-0025 | 2026-12-22 | 0f81854 | `jiit-gpu01` PBS job 22099, 3 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after IMU-ordered timer tracking + Nav2 clearance + mission fallback (120 s cap) | Startup yaw bias and goal replacement sequencing | FAIL |
 
 ## Entry template
 
@@ -591,3 +592,24 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-diag1/run/acceptance-20261222T052632Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,evaluate.log}`, `runs/gpu-run/smoke-diag1/probe/{frames.csv,rgb_small.npz,probe.log}`, `runs/gpu-run/smoke-diag1/gpu.log`.
 - **Cause / diagnosis:** Confirms cuVSLAM/SLAM aligner can produce 0.074 m ATE in the full live stack; TEST-0023's failure correlated with 60 late IMU samples/max_imu_gap 0.609 s, driving the callback/ordering fix in 0f81854.
 - **Next step / retest ID:** TEST-0025 (0f81854, no probe, 120 s cap).
+
+
+### TEST-0025 — 120 s smoke after IMU-ordered tracking, wider Nav2 clearance and mission start fallback (FAIL: ~0.10 rad constant yaw bias; goal replacement race)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 0f81854 (mission replacement-race fix committed during analysis as 2489000)
+- **Host:** `jiit-gpu01` PBS job 22099, 3 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Tasks 2, 3, 4, 6 capped full mission smoke (120 s cap)
+- **Retest of:** TEST-0023
+- **Command / check:** `qsub -v RUN_TAG=smoke14,TIME_LIMIT=120 runs/gpu-run/smoke.pbs` (script temporarily `ncpus=3` because the node had 3 free CPUs) -> `run_acceptance.py --seeds 11 --time-limit-s 120`.
+- **Expected:** No IMU drops/resets, ATE <= 0.25 m, collision-free navigation past shelf corners, and multiple goals explored.
+- **Actual:**
+  - Adapter input stats clean: `pairs=600 rgb_rx=601 depth_rx=601 rgb_drop=0 depth_drop=0 imu_rx=1997 imu_sent=1989 imu_late=0 imu_wait_timeouts=0 track_none=0 max_img_gap=0.147s max_imu_gap=0.012s`; `tracking_losses=0`.
+  - `report.json`: maps_saved PASS (`cuvslam:true, occupancy:true`, `Run saved` 30.6 s wall after `Entering SAVE`), collisions PASS (0), coverage FAIL 0.405028, termination FAIL INCOMPLETE (cap), **localization FAIL ATE 1.013189 m**.
+  - `summary.json`: `sim_duration_s=126.6`, `path_length_m=17.925`, blacklisted `[[-1.95,-13.45],[-13.45,-8.95],[-15.95,12.55],[-12.95,12.55]]`.
+  - Trajectory analysis: estimate tracked position increments accurately but had a constant yaw bias `dyaw` ~ `+0.09..+0.11 rad` (5-6 deg) from the first in-place rotation onward. At t_sim 5.61 GT yaw -0.036 vs est 0.000; by t=6.4 GT -0.654 vs est -0.545 (`dyaw +0.109`); error stayed ~0.09-0.10 rad for the rest of the run. Position error is this yaw bias rotated about the start origin (0.12 m at 1.5 m, 0.73 m at ~7 m, 1.24 m at ~14 m); similarity fit scale 0.992, rotation 4.73 deg, post-fit RMSE 0.017 m. Raw map occupied IoU remains 0.0013 because the whole map is rotated ~5 deg.
+  - Navigation: global `robot_radius: 0.50` removed the wall-corner crawl; robot drove ~18 m exploring across goals at non-degenerate speed with 0 collisions. However goal replacements (`Switching goal` -> `Replacement goal`) immediately ended with status 6 (`aborted`) 3x because mission cancelled the old goal and sent the new goal in the same tick (`bt_navigator` cancel/send race), blacklisting those viewpoints; fixed in 2489000 by waiting for the old goal result before sending the replacement.
+- **Evidence:** `runs/gpu-run/smoke-smoke14/run/acceptance-20261222T053506Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke14/gpu.log`.
+- **Cause / diagnosis:** The IMU/frame ordering fix removed the missing first 0.5 m of TEST-0023, but a ~5.5 deg constant heading offset remains from the initial rotate-in-place segment (both `slam_pose` and `vo_pose` identical; `rf_from_imu` and live IMU orientation still under investigation). A focused sim+adapter+teleop rotate-in-place test with probe instrumentation is running as TEST-0026 to compare live IMU/RGB/published pose against ground truth and check when cuVSLAM reports `get_last_gravity()` (IMU gravity initialization needs >=20 keyframes and >=2 s; stationary frames normally do not create keyframes until 60 s).
+- **Next step / retest ID:** TEST-0026 (minimal rotate-first live test), then full smoke after fix.
