@@ -80,7 +80,6 @@ controller_server:
       - RotateToGoal
       - Oscillation
       - BaseObstacle
-      - GoalAlign
       - PathAlign
       - PathDist
       - GoalDist
@@ -89,8 +88,11 @@ controller_server:
       BaseObstacle.scale: 0.02
       PathAlign.scale: 32.0
       PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 24.0
-      GoalAlign.forward_point_distance: 0.1
+      # GoalAlign removed: mission viewpoints face the frontier centroid (often
+      # opposite the approach direction). GoalAlign pulled the heading toward
+      # the final goal yaw while the robot was moving away along the path and
+      # deadlocked DWB near zero angular velocity (TEST-0052 seed 11).
+      # RotateToGoal still aligns the final heading once at the goal.
       PathDist.scale: 32.0
       GoalDist.scale: 24.0
       RotateToGoal.scale: 32.0

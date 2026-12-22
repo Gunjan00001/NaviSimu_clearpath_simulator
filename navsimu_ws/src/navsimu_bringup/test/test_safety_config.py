@@ -28,15 +28,19 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     assert follow["max_vel_x"] == 0.5 and follow["max_vel_theta"] == 0.8
     assert follow["min_vel_x"] == 0.0 and follow["max_speed_xy"] == 0.5
     assert follow["acc_lim_x"] == 0.5 and follow["decel_lim_x"] == -0.5
+    # GoalAlign is intentionally omitted: mission goal yaw faces the frontier
+    # (often opposite the approach direction), and GoalAlign fought PathAlign
+    # to a near-zero-velocity deadlock in TEST-0052; RotateToGoal handles the
+    # final heading.
     assert set(follow["critics"]) == {
         "RotateToGoal",
         "Oscillation",
         "BaseObstacle",
-        "GoalAlign",
         "PathAlign",
         "PathDist",
         "GoalDist",
     }
+    assert "GoalAlign.scale" not in follow
     local = p["local_costmap"]["local_costmap"]["ros__parameters"]
     assert local["rolling_window"] is True
     assert local["width"] == 6.0 and local["height"] == 6.0 and local["resolution"] == 0.05
