@@ -244,11 +244,16 @@ class CuVSLAMAdapter(Node):
         self._tf_pair = None
         self._last_pose_stamp_s: float | None = None
         self._last_tf_stamp_ns: int = 0
+        self._prev_diag_pose = None
         self._diag = {
             'rgb_rx': 0, 'depth_rx': 0, 'depth_drop': 0, 'pairs': 0, 'rgb_drop': 0,
             'imu_rx': 0, 'imu_sent': 0, 'imu_late': 0, 'track_none': 0,
             'imu_wait_timeouts': 0,
             'last_pair_ns': None, 'last_imu_ns': None,
+            'max_vo_speed': 0.0, 'max_map_speed': 0.0,
+            'vo_jumps': 0, 'map_jumps': 0,
+            'slam_track_errors': 0,
+            'last_vo_xy': None, 'last_map_xy': None,
             'max_img_gap_s': 0.0, 'max_imu_gap_s': 0.0,
         }
 
@@ -534,7 +539,11 @@ class CuVSLAMAdapter(Node):
                     f"imu_sent={d['imu_sent']} imu_late={d['imu_late']} "
                     f"imu_wait_timeouts={d['imu_wait_timeouts']} "
                     f"track_none={d['track_none']} max_img_gap={d['max_img_gap_s']:.3f}s "
-                    f"max_imu_gap={d['max_imu_gap_s']:.3f}s"
+                    f"max_imu_gap={d['max_imu_gap_s']:.3f}s "
+                    f"vo={d['last_vo_xy']} map={d['last_map_xy']} "
+                    f"max_vo_speed={d['max_vo_speed']:.2f} max_map_speed={d['max_map_speed']:.2f} "
+                    f"vo_jumps={d['vo_jumps']} map_jumps={d['map_jumps']} "
+                    f"slam_track_errors={d['slam_track_errors']}"
                 )
         self._pending_rgb = remaining[-64:]
 
@@ -600,6 +609,7 @@ class CuVSLAMAdapter(Node):
                 self._slam.track(self._odom.get_state(), None)
                 slam_pose = self._slam.get_pose()
             except Exception as exc:  # pragma: no cover - runtime only
+                self._diag['slam_track_errors'] += 1
                 self.get_logger().warn(f'cuVSLAM SLAM track failed: {exc}', throttle_duration_sec=2.0)
 
         t_odom_rig = _pose_matrix(odom_est.world_from_rig.pose)
@@ -624,6 +634,36 @@ class CuVSLAMAdapter(Node):
             # before gravity init because it snaps initial keyframe poses.
             t_map_base = t_odom_base
         t_map_odom = t_map_base @ _invert(t_odom_base)
+
+        # Lightweight pose-plausibility diagnostics: distinguish cuVSLAM
+        # odometry jumps from SLAM/map corrections in the logs.
+        d = self._diag
+        vo_xy = (float(t_odom_base[0, 3]), float(t_odom_base[1, 3]))
+        map_xy = (float(t_map_base[0, 3]), float(t_map_base[1, 3]))
+        d['last_vo_xy'] = (round(vo_xy[0], 3), round(vo_xy[1], 3))
+        d['last_map_xy'] = (round(map_xy[0], 3), round(map_xy[1], 3))
+        prev_pose = self._prev_diag_pose
+        if prev_pose is not None:
+            dt_pose = (stamp_ns - prev_pose[0]) * 1e-9
+            if dt_pose > 0.005:
+                vo_speed = math.hypot(vo_xy[0] - prev_pose[1][0], vo_xy[1] - prev_pose[1][1]) / dt_pose
+                map_speed = math.hypot(map_xy[0] - prev_pose[2][0], map_xy[1] - prev_pose[2][1]) / dt_pose
+                if vo_speed > d['max_vo_speed']:
+                    d['max_vo_speed'] = vo_speed
+                if map_speed > d['max_map_speed']:
+                    d['max_map_speed'] = map_speed
+                if vo_speed > 1.2:
+                    d['vo_jumps'] += 1
+                if map_speed > 1.2:
+                    d['map_jumps'] += 1
+                if (vo_speed > 1.2 or map_speed > 1.2) and d['pairs'] % 10 == 1:
+                    self.get_logger().warn(
+                        f'pose jump at t={_stamp_seconds(stamp_msg):.2f}: '
+                        f'vo_speed={vo_speed:.2f} map_speed={map_speed:.2f} '
+                        f'vo={d["last_vo_xy"]} map={d["last_map_xy"]} '
+                        f'vo_jumps={d["vo_jumps"]} map_jumps={d["map_jumps"]}'
+                    )
+        self._prev_diag_pose = (stamp_ns, vo_xy, map_xy)
 
         stamp = stamp_msg
         stamp_s = _stamp_seconds(stamp)
