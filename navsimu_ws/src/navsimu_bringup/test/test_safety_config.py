@@ -36,6 +36,9 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     local = p["local_costmap"]["local_costmap"]["ros__parameters"]
     assert local["rolling_window"] is True
     assert local["width"] == 6.0 and local["height"] == 6.0 and local["resolution"] == 0.05
+    # Nav2 Jazzy costmap_2d declares width/height as parameter type integer;
+    # a YAML float (6.0) aborts controller_server/planner_server at startup.
+    assert isinstance(local["width"], int) and isinstance(local["height"], int)
     assert "obstacle_layer" in local["plugins"]
     assert local["obstacle_layer"]["scan"]["topic"] == "/navsimu/scan"
     assert local["obstacle_layer"]["scan"]["data_type"] == "LaserScan"
@@ -98,7 +101,10 @@ def test_collision_monitor_chain_and_zones():
 def test_lifecycle_manager_is_top_level_and_lists_all_nav2_nodes():
     p = yaml.safe_load((CONFIG / "nav2_params.yaml").read_text(encoding="utf-8"))
     lm = p["lifecycle_manager_navigation"]["ros__parameters"]
-    assert lm["autostart"] is True
+    # Startup is gated on cuVSLAM TRACKING + TF + /map by nav2_startup_gate.
+    assert lm["autostart"] is False
+    launch = (PKG / "launch" / "navigation.launch.py").read_text(encoding="utf-8")
+    assert "nav2_startup_gate.py" in launch
     assert set(lm["node_names"]) == {
         "controller_server",
         "planner_server",

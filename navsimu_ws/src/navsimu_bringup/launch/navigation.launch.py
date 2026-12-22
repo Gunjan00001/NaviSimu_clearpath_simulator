@@ -3,6 +3,9 @@
 Only nav2_collision_monitor publishes /cmd_vel. Nav2 controller and behavior
 servers publish /navsimu/cmd_vel_nav; mission recovery publishes
 /navsimu/cmd_vel_recovery; twist_mux arbitrates to /navsimu/cmd_vel_mux.
+lifecycle_manager_navigation starts with autostart: false; nav2_startup_gate
+calls STARTUP once localization is TRACKING and map->base_link TF plus /map
+exist (avoids activation blocking on TF during simultaneous startup).
 """
 
 from launch import LaunchDescription
@@ -71,6 +74,13 @@ def generate_launch_description():
         parameters=[twist_mux_params, {'use_sim_time': use_sim_time}],
         remappings=[('cmd_vel_out', '/navsimu/cmd_vel_mux')],
     )
+    startup_gate = Node(
+        package='navsimu_bringup',
+        executable='nav2_startup_gate.py',
+        name='nav2_startup_gate',
+        output='screen',
+        parameters=[{'use_sim_time': use_sim_time}],
+    )
     lifecycle_manager = Node(
         package='nav2_lifecycle_manager',
         executable='lifecycle_manager',
@@ -93,5 +103,6 @@ def generate_launch_description():
             bt_navigator,
             collision_monitor,
             lifecycle_manager,
+            startup_gate,
         ]
     )

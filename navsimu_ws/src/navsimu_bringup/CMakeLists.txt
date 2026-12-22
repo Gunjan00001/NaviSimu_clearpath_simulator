@@ -10,6 +10,7 @@ install(DIRECTORY launch config rviz
 install(PROGRAMS
   scripts/check_contract.py
   scripts/attach_overlay.py
+  scripts/nav2_startup_gate.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
