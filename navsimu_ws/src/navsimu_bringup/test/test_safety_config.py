@@ -1,4 +1,5 @@
 from pathlib import Path
+import math
 
 import yaml
 
@@ -96,6 +97,11 @@ def test_collision_monitor_chain_and_zones():
     # Baseline footprint is at least the 0.35 m radius plus 0.10 m margin on each side.
     assert max(sx) - min(sx) >= 0.9 - 1e-9 and max(sy) - min(sy) >= 0.9 - 1e-9
     assert (max(lx) - min(lx)) > (max(sx) - min(sx)) and (max(ly) - min(ly)) > (max(sy) - min(sy))
+    # Stop zone is a 32-gon of radius 0.45 m (not a square whose corners reach
+    # 0.636 m and trigger on obstacles the 0.5 m planner clearance allows).
+    stop_r = [math.hypot(px, py) for px, py in stop_pts]
+    slow_r = [math.hypot(px, py) for px, py in slow_pts]
+    assert max(stop_r) <= 0.4501 and max(slow_r) <= 0.6501
 
 
 def test_lifecycle_manager_is_top_level_and_lists_all_nav2_nodes():
