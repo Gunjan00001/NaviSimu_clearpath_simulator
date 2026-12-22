@@ -84,7 +84,9 @@ controller_server:
       - PathAlign
       - PathDist
       - GoalDist
-      BaseObstacle.scale: 0.10
+      # Stock DWB weight; 0.10 over-penalized inflated cells near obstacles
+      # and made DWB balance to a stop instead of tracking the global path.
+      BaseObstacle.scale: 0.02
       PathAlign.scale: 32.0
       PathAlign.forward_point_distance: 0.1
       GoalAlign.scale: 24.0
@@ -107,9 +109,12 @@ local_costmap:
       width: 6
       height: 6
       resolution: 0.05
-      # 0.40 m local inscribed footprint (actual robot radius 0.35 m plus
-      # margin; inside the 0.45 m collision-monitor stop zone).
-      robot_radius: 0.40
+      # 0.45 m local inscribed footprint matches the 0.45 m StopZone: DWB
+      # rejects center cells inside this radius, keeping local trajectories
+      # clear of obstacles while still following the 0.50 m-clearance global
+      # path. (0.40 m + inflated high-cost halo + BaseObstacle 0.10 made DWB
+      # stall ~0.8 m from shelf corners, TEST-0030.)
+      robot_radius: 0.45
       transform_tolerance: 0.3
       plugins:
       - obstacle_layer
@@ -132,7 +137,9 @@ local_costmap:
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         cost_scaling_factor: 3.0
-        inflation_radius: 0.85
+        # Match the 0.65 m collision-monitor SlowdownZone instead of a wide
+        # 0.85 m cost halo that made DWB stop before shelf corners.
+        inflation_radius: 0.65
       always_send_full_costmap: true
 global_costmap:
   global_costmap:

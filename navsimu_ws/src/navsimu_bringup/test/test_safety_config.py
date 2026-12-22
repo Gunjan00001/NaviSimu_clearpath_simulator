@@ -43,7 +43,7 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     # Nav2 Jazzy costmap_2d declares width/height as parameter type integer;
     # a YAML float (6.0) aborts controller_server/planner_server at startup.
     assert isinstance(local["width"], int) and isinstance(local["height"], int)
-    assert local["robot_radius"] == 0.40
+    assert local["robot_radius"] == 0.45
     assert "obstacle_layer" in local["plugins"]
     assert local["obstacle_layer"]["scan"]["topic"] == "/navsimu/scan"
     assert local["obstacle_layer"]["scan"]["data_type"] == "LaserScan"
