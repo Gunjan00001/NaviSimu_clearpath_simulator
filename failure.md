@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 13 |
-| FAIL | 28 |
+| FAIL | 30 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -83,6 +83,8 @@ _Last updated: 2026-12-22_
 | TEST-0044 | 2026-12-22 | 84f59cb | `jiit-gpu01` PBS jobs 22180–22183, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay IMU noise sweep | Inflate IMU noise (10×/100× RealSense, accel-only, gyro-only) | FAIL (all 4 variants glitch: ATE 0.0725–1.1923 m) |
 | TEST-0045 | 2026-12-22 | f5fad17 | `jiit-gpu01` PBS job 22303, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Task 2 offline replay with production RGB-D-only default | Verify production cuVSLAM config on `bag-rotcpu3` | PASS (ATE 0.0045 m, max 0.0094 m, 0 jumps, save_map OK) |
 | TEST-0046 | 2026-12-22 | f5fad17 | `jiit-gpu01` PBS job 22304, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Tasks 2/6 full-stack smoke with production RGB-D-only default (120 s cap) | Full stack localization, mission, Nav2, collisions, maps, evaluator | FAIL (ATE 1.174 m constant 0.134 rad yaw offset; 1621 collisions; coverage 0.405; INCOMPLETE) |
+| TEST-0047 | 2026-12-22 | e787ff1 (working tree adapter fix; old bond_timeout 4 s) | `jiit-gpu01` PBS job 22309, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Tasks 2/6 smoke with startup keyframe gate while 2 seed jobs started | Validate RGB-D-only startup gate | FAIL (invalid due to shared-node CPU stall: camera gap 0.363 s, 4 localization LOST transitions, Nav2 lifecycle bond timeouts at 4 s killed collision_monitor/controller_server) |
+| TEST-0048 | 2026-12-22 | e787ff1 (old 4 s bond config loaded) | `jiit-gpu01` PBS jobs 22315/22316/22317, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance seeds 11/22/33 attempt 3 | Three full warehouse runs (1800 s cap) | FAIL (invalid: jobs 22315/22316 both lost collision_monitor heartbeat for 4 s at 20:02:47 UTC when third stack 22317 launched; runs canceled before completion) |
 
 ## Entry template
 
@@ -992,4 +994,34 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** cuVSLAM's visual-only Multisensor solver sets the odometry world frame at the first **committed keyframe**, not at the first tracked image; frames before that return identity. In the live full-stack run, no valid keyframe was committed during the initial 1.4 s at rest (early frames processed immediately at sim 0.285-1.45; in replay the same code makes the first frame a keyframe with 448 observations, but live startup images/solver did not establish the origin until sim ≈1.68, 0.23 s after the mission started rotating). The first committed keyframe therefore defined the frame at physical yaw ≈ −0.134 rad, and conjugation by `base_link <- camera_0_color_optical_frame` published every pose as `R(+0.134) · true_pose`. The adapter advertised `TRACKING` from the first odometry pose and the mission began moving at sim ~1.45 (goal seq=1 sent 0.28 s after EXPLORE), before the origin keyframe existed. This is a startup-ordering bug, not sensor drift: after removing the constant rotation the trajectory is accurate to 2.5 cm RMSE, and the replay with stationary prefix has 4.5 mm ATE. The resulting rotated map and plan into a solid shelf collision box explain the collisions; the rotated map also placed the robot's own pose inside the shelf so Nav2 could not recover.
 - **Cause / fix (pending TEST-0047):** adapter startup gate for RGB-D-only mode (`_startup_ready`): keep status `INITIALIZING` (mission/Nav2 stopped), hold TF/pose publication, and force keyframes via `Tracker.Internals.kf_override_frame_selection=True` until a keyframe with ≥50 observations and ≥20 landmarks is committed; only then publish poses/SLAM and report `TRACKING`. The robot stays stationary during startup, so the origin keyframe is at the true start pose. Unit tests 68 passed; live validation pending.
 - **Next step / retest ID:** TEST-0047 full-stack smoke with startup gate (pending PBS queue); after localization passes, re-check mission goals/shelf avoidance and collisions under accurate map.
+
+### TEST-0047 — Full-stack smoke with RGB-D startup keyframe gate under concurrent seed startup (FAIL: invalid, node CPU stall + 4 s bond timeout)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (invalid test conditions; startup keyframe gate itself initialized correctly)
+- **Commit:** working-tree adapter fix (committed e787ff1); `nav2_params.yaml` still had `bond_timeout: 4.0` when the run started
+- **Host:** `jiit-gpu01` PBS job 22309, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Tasks 2/6 smoke after startup keyframe gate (TEST-0046 fix)
+- **Retest of:** TEST-0046
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=smoke-vis2,TIME_LIMIT=60,TIMEOUT_S=2400 -o runs/smoke-smoke-vis2.stdout scripts/cluster/run_smoke_gpu.pbs` (ran concurrently with seeds 22315/22316, which started during this smoke).
+- **Expected:** Startup holds `INITIALIZING` until a valid rest keyframe, then clean visual tracking and collision-free exploration.
+- **Actual:** Startup gate worked: `cuVSLAM visual startup keyframe established after 2 pairs: obs=450 landmarks=216` then `INITIALIZING -> LOST -> TRACKING`. But the smoke was invalidated by node CPU starvation: `cuvslam input: pairs=600 ... max_img_gap=0.363s` (camera rendering starved; in TEST-0046 max gap was 0.045 s), four `Localization status: TRACKING -> LOST` transitions, TF errors "Transform data too old" (e.g., data 27.45 s vs transform 25.62 s), and `lifecycle_manager_navigation: CRITICAL FAILURE: SERVER collision_monitor IS DOWN after not receiving a heartbeat for 4000 ms` (19:59:30 UTC) then `SERVER controller_server IS DOWN ... 4000 ms` (20:00:41 UTC); mission goals ended with status 6; job canceled at 20:02 UTC. Ground-truth file reached sim 33.9 s; collision count 0 so far; no valid final report.
+- **Evidence:** `runs/smoke/smoke-vis2/runs/acceptance-20261222T195039Z-seed11/{launch.log,ground_truth.csv,collisions.csv}` and `runs/smoke/smoke-vis2/gpu.log`.
+- **Cause / fix:** PBS allocation on `jiit-gpu01` is not fully CPU-isolated; co-locating multiple full-stack jobs and starting a third job produced >4 s wall scheduling stalls, tripping Nav2 lifecycle `bond_timeout: 4.0`. Changed `lifecycle_manager_navigation.bond_timeout` to 30.0 s in `nav2_params.yaml` (commit e787ff1) so transient scheduling stalls do not shut down Nav2 nodes. Also `max_img_gap=0.363 s` shows camera rendering can starve when 3 stacks overlap; acceptance must avoid overlapping startup storms (at most 2 concurrent runs, ideally staggered).
+- **Next step / retest ID:** TEST-0048/0049 (rerun with 30 s bond timeout, at most two concurrent stacks).
+
+### TEST-0048 — Acceptance attempt 3 seeds 11/22/33 (FAIL: invalid, 4 s Nav2 bond timeout killed collision_monitor when third stack started)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** e787ff1 code (adapter fix active in all jobs), but jobs launched before the `bond_timeout: 30.0` config edit and therefore ran with the old 4.0 s bond timeout
+- **Host:** `jiit-gpu01` PBS jobs 22315 (seed 11), 22316 (seed 22), 22317 (seed 33), 1 cpu / 1 gpu / 16 GB each, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 (1800 s mission cap)
+- **Retest of:** TEST-0046/0047
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept3-s<S>,SEEDS=<S>,TIME_LIMIT=1800,TIMEOUT_S=40000 -o runs/acceptance-accept3-s<S>.stdout scripts/cluster/run_acceptance_gpu.pbs` for S=11 (domain 91), 22 (domain 92), 33 (domain 93).
+- **Expected:** Three full runs to FINISHED with all gates; at minimum first minutes healthy.
+- **Actual:** All three jobs started between 19:56:20 and 20:02:46 UTC. Seed 11 logged `visual startup keyframe established after 2 pairs: obs=448 landmarks=214`, `INITIALIZING -> TRACKING`, no errors until 20:02:47 UTC; seed 22 reached TRACKING + goal 1 similarly. At 20:02:47 UTC, within 1 s of job 22317 (seed 33) starting, **both** seed 11 and seed 22 logged `lifecycle_manager_navigation: CRITICAL FAILURE: SERVER collision_monitor IS DOWN after not receiving a heartbeat for 4000 ms. Shutting down related nodes.` Seed 11 had already had a transient localization LOST at 20:03:01 (seed 11 adapter log `TRACKING -> LOST` at 20:03:01, `LOST -> TRACKING` at 20:03:04) and goals aborted with status 6. With collision_monitor shut down `/cmd_vel` is never published, so both runs cannot complete; all three jobs (22315, 22316, 22317) were canceled at ~20:04 UTC. Seed 11 reached sim ~51 s, GT (2.76,−1.25) and adapter/mission were otherwise running; no collisions recorded. No summary/report produced.
+- **Evidence:** `runs/acceptance-accept3-s11/runs/acceptance-20261222T195622Z-seed11/{launch.log,ground_truth.csv,collisions.csv}`, `runs/acceptance-accept3-s22/runs/{launch.log,ground_truth.csv}`, `runs/acceptance-accept3-s33/`, `runs/acceptance-accept3-s*.stdout`.
+- **Cause / fix:** Launching a third full stack caused a >4 s wall CPU stall on the shared node, tripping the old 4 s Nav2 lifecycle bond timeout in both running stacks. `nav2_params.yaml` now has `bond_timeout: 30.0` (commit e787ff1). Rerun with the new config and no overlapping startup storm.
+- **Next step / retest ID:** TEST-0049 — acceptance attempt 4 (seed 11 and seed 22 launched together with 30 s bond timeout; seed 33 launched after one finishes so at most two stacks run).
 
