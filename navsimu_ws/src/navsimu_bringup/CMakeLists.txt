@@ -12,6 +12,7 @@ install(PROGRAMS
   scripts/attach_overlay.py
   scripts/nav2_startup_gate.py
   scripts/ensure_controllers.py
+  scripts/solid_visuals.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -122,6 +122,15 @@ def _launch_setup(context, *args, **kwargs):
             'name="gz::sim::systems::Contact"/>\n'
         )
         world_sdf = world_sdf[:world_close] + contact_plugin + world_sdf[world_close:]
+    import importlib.util
+
+    visuals_path = os.path.join(get_package_prefix(PACKAGE), 'lib', PACKAGE, 'solid_visuals.py')
+    if os.path.isfile(visuals_path):
+        spec = importlib.util.spec_from_file_location('navsimu_solid_visuals', visuals_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        world_sdf = mod.add_solid_shelf_visuals(world_sdf)
+
     patched_world = os.path.join(setup_worlds, f'{world_name}_navsimu.sdf')
     with open(patched_world, 'w', encoding='utf-8') as handle:
         handle.write(world_sdf)
