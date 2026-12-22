@@ -228,6 +228,12 @@ class CuVSLAMAdapter(Node):
         self._tf_pair = None
         self._last_pose_stamp_s: float | None = None
         self._last_tf_stamp_ns: int = 0
+        self._diag = {
+            'rgb_rx': 0, 'depth_rx': 0, 'depth_drop': 0, 'pairs': 0, 'rgb_drop': 0,
+            'imu_rx': 0, 'imu_sent': 0, 'imu_late': 0, 'track_none': 0,
+            'last_pair_ns': None, 'last_imu_ns': None,
+            'max_img_gap_s': 0.0, 'max_imu_gap_s': 0.0,
+        }
 
         # Reliable subscriptions: the canonical image topics are ~1 MB per
         # frame (640x480 rgb8/32FC1); best-effort sensor QoS drops most of them
@@ -278,15 +284,20 @@ class CuVSLAMAdapter(Node):
         # Kept in a timestamp buffer: RGB and depth arrive from separate bridges
         # and may be delivered in either order for the same frame.
         stamp_s = _stamp_seconds(msg.header.stamp)
+        self._diag['depth_rx'] += 1
         if self._depth_frames.add(stamp_s, depth_m_to_mm(arr)):
             self._last_depth_stamp_s = stamp_s
             self._drain_pending()
+        else:
+            self._diag['depth_drop'] += 1
 
     def _on_imu(self, msg: Imu) -> None:
         stamp = _stamp_ns(msg.header.stamp)
         if self._last_image_stamp_ns is not None and stamp < self._last_image_stamp_ns:
+            self._diag['imu_late'] += 1
             return
         if self._last_imu_stamp_ns is not None and stamp < self._last_imu_stamp_ns:
+            self._diag['imu_late'] += 1
             return
         self._last_imu_stamp_ns = stamp
         a = msg.linear_acceleration
@@ -298,6 +309,7 @@ class CuVSLAMAdapter(Node):
                 self._warned_imu = True
             return
         self._imu_queue.append((stamp, a.x, a.y, a.z, g.x, g.y, g.z))
+        self._diag['imu_rx'] += 1
 
     # -------------------------------------------------------------- tracker init
     def _latest_tf(self, target: str, source: str) -> np.ndarray | None:
@@ -393,12 +405,21 @@ class CuVSLAMAdapter(Node):
         while self._imu_queue and self._imu_queue[0][0] < image_stamp_ns:
             stamp, ax, ay, az, gx, gy, gz = self._imu_queue.popleft()
             if self._last_image_stamp_ns is not None and stamp < self._last_image_stamp_ns:
+                self._diag['imu_late'] += 1
                 continue
             meas = self._vslam.ImuMeasurement()
             meas.timestamp_ns = int(stamp)
             meas.linear_accelerations = np.asarray([ax, ay, az], dtype=np.float64)
             meas.angular_velocities = np.asarray([gx, gy, gz], dtype=np.float64)
             self._tracker.register_imu_measurement(0, meas)
+            d = self._diag
+            d['imu_sent'] += 1
+            last_imu = d['last_imu_ns']
+            if last_imu is not None:
+                gap_imu_s = (int(stamp) - last_imu) * 1e-9
+                if gap_imu_s > d['max_imu_gap_s']:
+                    d['max_imu_gap_s'] = gap_imu_s
+            d['last_imu_ns'] = int(stamp)
         # Drop anything at or before this image stamp so it cannot be reused later.
         while self._imu_queue and self._imu_queue[0][0] <= image_stamp_ns:
             self._imu_queue.popleft()
@@ -414,6 +435,7 @@ class CuVSLAMAdapter(Node):
                 self.get_logger().error(
                     f'RGB image must be rgb8/bgr8, got {msg.encoding!r}; dropping frame')
             return
+        self._diag['rgb_rx'] += 1
         self._pending_rgb.append((stamp_ns, _stamp_seconds(msg.header.stamp), msg.header.stamp, rgb))
         if len(self._pending_rgb) > 8:
             self._pending_rgb = self._pending_rgb[-8:]
@@ -430,9 +452,11 @@ class CuVSLAMAdapter(Node):
         for entry in self._pending_rgb:
             stamp_ns, stamp_s, stamp_msg, rgb = entry
             if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
+                self._diag['rgb_drop'] += 1
                 continue
             if self._last_depth_stamp_s is not None and stamp_s < self._last_depth_stamp_s - tol:
                 # Its depth frame is already past; it will never be matched.
+                self._diag['rgb_drop'] += 1
                 continue
             depth_mm = self._depth_frames.take_match(stamp_s)
             if depth_mm is None:
@@ -443,8 +467,25 @@ class CuVSLAMAdapter(Node):
                     f'RGB/depth size mismatch {rgb.shape[:2]} vs {depth_mm.shape[:2]}; dropping frame',
                     throttle_duration_sec=5.0,
                 )
+                self._diag['rgb_drop'] += 1
                 continue
+            self._diag['pairs'] += 1
+            last_ns = self._diag['last_pair_ns']
+            if last_ns is not None:
+                gap_s = (stamp_ns - last_ns) * 1e-9
+                if gap_s > self._diag['max_img_gap_s']:
+                    self._diag['max_img_gap_s'] = gap_s
+            self._diag['last_pair_ns'] = stamp_ns
             self._process_frame(stamp_ns, stamp_msg, rgb, depth_mm)
+            if self._diag['pairs'] % 300 == 0:
+                d = self._diag
+                self.get_logger().info(
+                    f"cuVSLAM input: pairs={d['pairs']} rgb_rx={d['rgb_rx']} depth_rx={d['depth_rx']} "
+                    f"rgb_drop={d['rgb_drop']} depth_drop={d['depth_drop']} imu_rx={d['imu_rx']} "
+                    f"imu_sent={d['imu_sent']} imu_late={d['imu_late']} "
+                    f"track_none={d['track_none']} max_img_gap={d['max_img_gap_s']:.3f}s "
+                    f"max_imu_gap={d['max_imu_gap_s']:.3f}s"
+                )
         self._pending_rgb = remaining[-8:]
 
     def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
@@ -458,6 +499,7 @@ class CuVSLAMAdapter(Node):
             return
         if odom_est is None or odom_est.world_from_rig is None or slam_pose is None:
             # No fresh pose: let LocalizationHealth decay. Never copy a stale pose.
+            self._diag['track_none'] += 1
             return
 
         t_odom_rig = _pose_matrix(odom_est.world_from_rig.pose)
