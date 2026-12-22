@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 10 |
-| FAIL | 16 |
+| FAIL | 17 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -67,6 +67,7 @@ _Last updated: 2026-12-22_
 | TEST-0028 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22109, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with gravity gating + replacement race fix (120 s cap) | Startup gravity init ordering vs SLAM pose graph; localization/exploration | FAIL |
 | TEST-0029 | 2026-12-22 | 9af7638 | `jiit-gpu01` PBS job 22117, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 adapter initialization after Odometry/Slam split | Adapter startup with split cuvSLAM objects | FAIL (code: `cuvslam.Odometry` attribute missing) |
 | TEST-0030 | 2026-12-22 | c5005f2 | `jiit-gpu01` PBS job 22118, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with split Odometry/Slam + gravity gating (90 s cap) | Localization drift after split; Nav2/DWB shelf-corner stall | FAIL (localization PASS 0.0285 m; DWB stall) |
+| TEST-0031 | 2026-12-22 | 782fd37 | `jiit-gpu01` PBS job 22120, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with tuned local costs + pose-jump diagnostics (90 s cap) | cuVSLAM odometry stability + DWB clearance | FAIL (ATE 0.244 m with 44 VO jump frames; stuck near wall) |
 
 ## Entry template
 
@@ -715,3 +716,23 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke17/run/acceptance-20261222T063806Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke17/gpu.log`.
 - **Cause / fix (782fd37):** Local costmap `robot_radius` 0.40 -> 0.45 m (matches the 0.45 m collision-monitor StopZone; DWB BaseObstacle rejects center cells within inscribed radius), local `inflation_radius` 0.85 -> 0.65 m (matches SlowdownZone; removes wide high-cost halo), `BaseObstacle.scale` 0.10 -> 0.02 (stock DWB weight). Global costmap `robot_radius: 0.50` unchanged.
 - **Next step / retest ID:** TEST-0031 (smoke18, job 22120, 1 cpu, 90 s cap); acceptance job 22121 (`runs/acceptance-accept1`) queued for 4 CPUs.
+
+
+### TEST-0031 — 90 s full-stack smoke with tuned DWB local costs and odometry jump diagnostics (FAIL: 44 VO jump frames, ATE 0.244 m; robot stalls at wall row)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (localization ATE 0.243987 m technically under 0.25 but with 44 odometry jump frames; termination/coverage at cap; robot stalled near wall row)
+- **Commit:** 782fd37 (+ b7d83b6 diagnostics)
+- **Host:** `jiit-gpu01` PBS job 22120, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Tasks 2, 3, 4, 6 full mission smoke (90 s cap)
+- **Retest of:** TEST-0030
+- **Command / check:** `qsub -v RUN_TAG=smoke18,TIME_LIMIT=90 runs/gpu-run/smoke.pbs` (script ncpus=1, walltime 2 h, timeout 6000)
+- **Expected:** DWB follows global paths past shelf corners; localization remains accurate without VO jumps.
+- **Actual:**
+  - Startup clean: gravity after 63 pairs `g=(-0.000,+9.810,+0.000)`, TRACKING before SLAM origin latch; input clean throughout (rgb_drop=0, depth_drop=0, imu_late=0, imu_wait_timeouts=0, track_none=0, max_img_gap=0.213 s startup only, max_imu_gap=0.012 s).
+  - `report.json`: maps_saved PASS (both; save 56.0 s wall for 95 s mission), collisions PASS (0), termination FAIL INCOMPLETE (cap), coverage FAIL 0.465549 (cap), localization gate PASS at **ATE 0.243987 m** but with clear instability (map occupied IoU 0.0011).
+  - Adapter diagnostics: `pairs=900 max_vo_speed=0.82 vo_jumps=0`; between t_sim 32.5-34.0 and pairs 900-1200 the odometry itself jumped (`vo_speed` 1.6-5.18 m/s, `vo_jumps=44`; `map_speed==vo_speed` and map==vo coordinates, so the glitches are in cuVSLAM Odometry, not SLAM). Examples: t=32.54 GT `(0.52,1.55)` est `(0.27,1.62)` err 0.26 m; t=33.20 GT `(0.74,1.76)` est `(0.35,2.42)` err 0.76 m; t=33.53 back near GT `(0.85,1.88)`; t=33.86 err 0.30 m. 44 jump frames over ~1.5 s left ~0.3 m error (t=54 est `(1.74,7.74)` vs GT `(1.58,7.52)`).
+  - DWB/local-cost changes fixed the earlier near-corner stall reaching goal seq1 and driving toward goal seq2, then the corrupted map/localization caused goal seq3 `(1.55,9.05)` behind the reference wall row y~8.0 to be selected; robot stalled at GT `(1.58,7.52)` ~0.50 m from obstacle, collision_monitor alternating slowdown/continue, no collisions; goal2/4/5 blacklisted (behind wall/unknown in reference).
+- **Evidence:** `runs/gpu-run/smoke-smoke18/run/acceptance-20261222T070520Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke18/gpu.log`.
+- **Cause / diagnosis:** cuVSLAM Multisensor Odometry itself produces intermittent bursts/jumps during straight driving ~32 s after tracker start, despite clean RGB-D/IMU input and despite SLAM being kept separate. The 63 dense forced startup keyframes sent into Odometry during gravity initialization seeded the odometry map/SBA with 60 duplicate stationary keyframes; `sba_service_` runs inertial/regular SBA over recent keyframes and can perturb landmarks/keyframe states. Fix 7f66793: force only the minimum 20 keyframes at startup plus one sparse keyframe at pair>=63 (then sparse retries every 5 frames only if gravity init has not succeeded), avoiding the dense static cluster/SBA backlog while still completing gravity init at rest.
+- **Next step / retest ID:** TEST-0032 (minimal live rotate-then-drive test with 7f66793; 1 cpu).
