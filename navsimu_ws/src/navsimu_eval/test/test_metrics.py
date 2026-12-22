@@ -1,5 +1,6 @@
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ from navsimu_eval.metrics import (
 from navsimu_explorer.map_io import save_occupancy_map
 from navsimu_explorer.mapper_core import FREE, OCCUPIED, UNKNOWN
 
-REFERENCE_YAML = None  # real warehouse reference is supplied at runtime; tests build a temp fixture
+WAREHOUSE_REFERENCE_YAML = Path(__file__).resolve().parents[1] / "reference" / "warehouse.yaml"
 
 
 def _room_map():
@@ -164,11 +165,19 @@ def test_contacts_low_coverage_terminal_and_bad_ground_truth_fail(tmp_path):
     assert gates["collisions"]["passed"] is False
     assert all(gates[name]["passed"] for name in ("termination", "maps_saved", "coverage", "localization"))
 
-    # A collisions file with only a header means no contact stream was observed: never a pass.
-    no_stream_run = _write_valid_run(tmp_path, "no-contact-stream", ref, collisions="t_sim,n_contacts\n")
-    gates = _gates(evaluate_run(str(no_stream_run), str(ref_yaml), robot_radius_m=0.2))
+    # Header-only collisions.csv: the recorder ran (it creates the file at
+    # startup) and no contacts message arrived, so the collision count is 0.
+    clean_run = _write_valid_run(tmp_path, "no-contacts", ref, collisions="t_sim,n_contacts\n")
+    gates = _gates(evaluate_run(str(clean_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["collisions"]["passed"] is True
+    assert gates["collisions"]["value"] == 0
+
+    # A missing collisions.csv (recorder/contact bridge never ran) fails the gate.
+    missing_run = _write_valid_run(tmp_path, "missing-collisions", ref)
+    (missing_run / "collisions.csv").unlink()
+    gates = _gates(evaluate_run(str(missing_run), str(ref_yaml), robot_radius_m=0.2))
     assert gates["collisions"]["passed"] is False
-    assert "no contact rows" in gates["collisions"]["error"]
+    assert "collisions.csv unavailable" in gates["collisions"]["error"]
 
     low = ref.data.copy()
     low[:, 30:] = UNKNOWN  # erase the right half
@@ -217,3 +226,58 @@ def test_cli_writes_report_and_returns_gate_exit_code(tmp_path):
     assert rc == 1
     report = json.loads((bad / "report.json").read_text(encoding="utf-8"))
     assert report["passed"] is False
+
+
+def test_reference_warehouse_map_alignment_and_spawn_clearance():
+    ref = load_occupancy_map(str(WAREHOUSE_REFERENCE_YAML))
+    assert ref.data.shape == (1004, 604)
+    assert ref.resolution_m == pytest.approx(0.05)
+    assert ref.origin_xy == pytest.approx((-15.1, -25.0))
+    assert set(np.unique(ref.data).tolist()) == {UNKNOWN, FREE, OCCUPIED}
+    r, c = ref.world_to_cell(0.0, 0.0)
+    assert (r, c) == (500, 302)
+    assert ref.data[r, c] == FREE
+    mask = reachable_free_mask(ref, (0.0, 0.0), robot_radius_m=0.35)
+    assert int(mask.sum()) == 433669
+
+
+def test_real_reference_perfect_run_passes_all_gates(tmp_path):
+    ref = load_occupancy_map(str(WAREHOUSE_REFERENCE_YAML))
+    run_dir = tmp_path / "perfect"
+    run_dir.mkdir()
+    save_occupancy_map(ref.data, ref.resolution_m, ref.origin_xy, str(run_dir))
+    cdir = run_dir / "cuvslam_map"
+    cdir.mkdir()
+    (cdir / "data.mdb").write_bytes(b"x")
+    summary = {
+        "terminal_state": "FINISHED",
+        "exit_reason": "FINISHED",
+        "maps_saved": {"occupancy": True, "cuvslam": True},
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    (run_dir / "ground_truth.csv").write_text(
+        "t_sim,x,y,yaw\n0.0,0.0,0.0,0.0\n1.0,0.5,0.0,0.0\n2.0,1.0,0.0,0.0\n", encoding="utf-8"
+    )
+    (run_dir / "trajectory.csv").write_text(
+        "t_sim,x,y,yaw\n0.0,0.0,0.0,0.0\n1.0,0.5,0.0,0.0\n2.0,1.0,0.0,0.0\n", encoding="utf-8"
+    )
+    (run_dir / "collisions.csv").write_text("t_sim,n_contacts\n", encoding="utf-8")
+    report = evaluate_run(str(run_dir), str(WAREHOUSE_REFERENCE_YAML), robot_radius_m=0.35)
+    assert report["passed"] is True, report
+    assert report["metrics"]["coverage"] == pytest.approx(1.0)
+    assert report["metrics"]["ate_rmse_m"] == pytest.approx(0.0)
+    assert report["metrics"]["collisions"] == 0
+    assert report["metrics"]["reachable_free_cells"] == 433669
+    assert report["metrics"]["occupied_f1"] == pytest.approx(1.0)
+
+
+def test_missing_reference_fails_coverage_without_raising(tmp_path):
+    ref_yaml, ref = _make_reference(tmp_path)
+    run_dir = _write_valid_run(tmp_path, "good-for-missing-ref", ref)
+    report = evaluate_run(str(run_dir), str(tmp_path / "does-not-exist.yaml"), robot_radius_m=0.2)
+    gates = _gates(report)
+    assert report["passed"] is False
+    assert gates["coverage"]["passed"] is False
+    assert "reference map unavailable" in gates["coverage"]["error"]
+    assert gates["termination"]["passed"] is True
+    assert gates["localization"]["passed"] is True

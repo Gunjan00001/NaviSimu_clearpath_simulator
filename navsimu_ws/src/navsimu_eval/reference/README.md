@@ -1,12 +1,49 @@
-# Reference Map Placeholder
+# Reference Occupancy Map
 
-The real aligned warehouse reference occupancy map (`warehouse.pgm` + `warehouse.yaml`) is supplied with the map/environment repositories and is NOT fabricated on the authoring host.
+`warehouse.pgm` + `warehouse.yaml` are the aligned reference truth for the
+offline evaluator. They are read only by `navsimu_eval` (CLI / tests); no robot
+stack node mounts, loads, or subscribes to this data.
 
-When the supplied map is available:
+## Source
 
-1. Convert it to binary PGM (P5) if needed and align it once so the robot's centre spawn pose is world `(0, 0, yaw 0)` in the robot's `map` frame.
-2. Save it here as `warehouse.pgm` + `warehouse.yaml`, or pass its YAML path to `ros2 run navsimu_eval evaluate ... --reference <path>`.
-3. Verify the reference cell at `(0, 0)` is free with at least the robot radius of clearance (the evaluator raises if the start cell is not passable).
-4. Record the source repository, commit, and the exact alignment transform/spawn values in this README.
+- Repository: `clearpath_nav2_demos` (`https://github.com/clearpathrobotics/clearpath_nav2_demos.git`)
+- Branch: `jazzy`
+- Commit: `d54a57fc51eef7755606a0c0761e7a47adea60d4` (pinned in `navsimu.lock.repos`)
+- Files copied unchanged from `maps/warehouse.pgm` and `maps/warehouse.yaml`.
+  The upstream README describes these maps as matching the simulator worlds.
 
-Until then, Task 8 acceptance runs are blocked because the real coverage denominator is undefined.
+## Values
+
+| Property | Value |
+|---|---|
+| Image | `604 x 1004` pixels, binary P5 PGM (values `0`, `205`, `254`, `255`) |
+| Resolution | `0.05` m / cell |
+| Origin | `[-15.1, -25.0, 0.0]` (lower-left corner of pixel `(0, 0)`) |
+| World extent | x `[-15.10, 15.10]` m, y `[-25.00, 25.20]` m |
+| Upstream thresholds | `occupied_thresh: 0.65`, `free_thresh: 0.1`, `negate: 0`, `mode: trinary` |
+| Trinary cells | `505,782` free, `22,049` occupied, `78,585` unknown |
+
+Pixel value `255` (present in the upstream PGM) is read as free by
+`navsimu_explorer.map_io.read_occupancy_yaml` because its occupancy probability
+`(255 - 255) / 255 = 0` is below `free_thresh`.
+
+## Alignment / spawn
+
+The robot spawns at the warehouse centre at world `(0.0, 0.0, yaw 0.0)`
+(`navsimu_bringup/config/bringup.yaml`, `sim.launch.py` defaults). No rotation or
+translation of the upstream map was needed for that spawn:
+
+- world `(0, 0)` maps to row `500`, column `302` (row 0 = min y after the reader
+  flips the PGM) and is FREE;
+- clearance from that cell centre to the nearest non-free cell is `1.309` m
+  (euclidean distance transform at 0.05 m sampling), well above the baseline
+  `0.35` m robot radius;
+- reachable-free mask at `robot_radius = 0.35` m (`reachable_free_mask` in
+  `navsimu_eval.metrics`, disk radius `ceil(0.35 / 0.05) = 7` cells, 8-connected
+  component containing the spawn cell): `433,669` cells = `1084.17 m^2`
+  (85.7% of all free cells; the rest are disconnected or inside walls/shelves).
+
+When the supplied robot/environment/map repository arrives with its own
+warehouse map, replace these files (or pass another `--reference` path to
+`ros2 run navsimu_eval evaluate`) and record the new source commit and spawn
+transform here. The topic contract does not change.

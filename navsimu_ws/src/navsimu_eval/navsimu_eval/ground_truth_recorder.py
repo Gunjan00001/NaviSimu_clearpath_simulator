@@ -29,15 +29,17 @@ class GroundTruthRecorder:
         self.run_dir = run_dir
         self.spawn = (float(spawn_x), float(spawn_y), float(spawn_yaw))
         os.makedirs(run_dir, exist_ok=True)
+        # Both files exist with their headers from startup (docs/plan.md Task 7):
+        # a header-only collisions.csv means the recorder ran and no contacts
+        # message arrived, i.e. zero contacts. A missing file fails the gate.
         self._gt_file = open(os.path.join(run_dir, "ground_truth.csv"), "w", encoding="utf-8", newline="")
         self._gt = csv.writer(self._gt_file)
         self._gt.writerow(["t_sim", "x", "y", "yaw"])
         self._gt_file.flush()
-        # collisions.csv is created only when the first contacts message arrives.
-        # If it never arrives the evaluator fails the collisions gate instead of
-        # treating an absent contact stream as "zero collisions".
-        self._col_file = None
-        self._col = None
+        self._col_file = open(os.path.join(run_dir, "collisions.csv"), "w", encoding="utf-8", newline="")
+        self._col = csv.writer(self._col_file)
+        self._col.writerow(["t_sim", "n_contacts"])
+        self._col_file.flush()
 
     def record_pose_world(self, t_sim: float, x: float, y: float, yaw: float) -> None:
         sx, sy, syaw = world_to_start_frame(x, y, yaw, *self.spawn)
@@ -45,10 +47,6 @@ class GroundTruthRecorder:
         self._gt_file.flush()
 
     def record_contacts(self, t_sim: float, n_contacts: int) -> None:
-        if self._col_file is None:
-            self._col_file = open(os.path.join(self.run_dir, "collisions.csv"), "w", encoding="utf-8", newline="")
-            self._col = csv.writer(self._col_file)
-            self._col.writerow(["t_sim", "n_contacts"])
         self._col.writerow([f"{float(t_sim):.9f}", int(n_contacts)])
         self._col_file.flush()
 

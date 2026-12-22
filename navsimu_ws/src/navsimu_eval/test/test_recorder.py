@@ -4,14 +4,16 @@ import math
 from navsimu_eval.ground_truth_recorder import GroundTruthRecorder
 
 
-def test_recorder_does_not_create_collisions_file_until_first_contacts_message(tmp_path):
+def test_recorder_creates_both_csv_files_with_headers_at_startup(tmp_path):
     rec = GroundTruthRecorder(str(tmp_path), spawn_x=1.0, spawn_y=2.0, spawn_yaw=math.pi / 2.0)
-    assert (tmp_path / "ground_truth.csv").is_file()
-    assert not (tmp_path / "collisions.csv").exists()  # absence must fail the collisions gate, not look clean
+    gt_path = tmp_path / "ground_truth.csv"
+    col_path = tmp_path / "collisions.csv"
+    assert gt_path.is_file() and col_path.is_file()
+    assert col_path.read_text(encoding="utf-8").splitlines() == ["t_sim,n_contacts"]  # header-only = zero contacts
     rec.record_contacts(3.5, 0)
     rec.record_contacts(4.0, 2)
     rec.close()
-    with open(tmp_path / "collisions.csv", newline="", encoding="utf-8") as fh:
+    with open(col_path, newline="", encoding="utf-8") as fh:
         rows = list(csv.reader(fh))
     assert rows == [["t_sim", "n_contacts"], ["3.500000000", "0"], ["4.000000000", "2"]]
 

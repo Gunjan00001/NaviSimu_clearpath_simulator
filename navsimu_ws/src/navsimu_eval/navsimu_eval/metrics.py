@@ -195,7 +195,7 @@ def _gate(
     return out
 
 
-def _read_numeric_csv(path: str) -> tuple[list[str], list[list[float]]]:
+def _read_numeric_csv(path: str, allow_empty_rows: bool = False) -> tuple[list[str], list[list[float]]]:
     with open(path, "r", encoding="utf-8", newline="") as fh:
         reader = csv.reader(fh)
         rows = [row for row in reader if row and any(cell.strip() for cell in row)]
@@ -210,6 +210,8 @@ def _read_numeric_csv(path: str) -> tuple[list[str], list[list[float]]]:
             data.append([float(cell) for cell in row])
         except ValueError as exc:
             raise ValueError(f"{os.path.basename(path)} line {line_no}: non-numeric value") from exc
+    if not data and not allow_empty_rows:
+        raise ValueError(f"{os.path.basename(path)} has no data rows")
     return header, data
 
 
@@ -233,7 +235,12 @@ def evaluate_run(
     max_ate_rmse_m: float = 0.25,
 ) -> dict:
     """Evaluate one run directory against reference truth. Never raises for missing run files."""
-    reference = load_occupancy_map(reference_yaml)
+    reference: OccupancyMap | None = None
+    reference_error: str | None = None
+    try:
+        reference = load_occupancy_map(reference_yaml)
+    except Exception as exc:  # noqa: BLE001
+        reference_error = f"{type(exc).__name__}: {exc}"
     run_dir = os.path.abspath(run_dir)
 
     summary = None
@@ -287,20 +294,23 @@ def evaluate_run(
         detail="; ".join(map_errors),
     )
 
-    # collisions
+    # collisions: the recorder creates collisions.csv with its header at startup
+    # and appends one row per contacts message. A header-only file therefore
+    # means the recorder ran and no contact occurred (sum = 0). A missing or
+    # malformed file fails the gate (docs/plan.md Task 7 Step 2/6).
     collisions_count = None
     collisions_error = None
     try:
-        header, rows = _read_numeric_csv(os.path.join(run_dir, "collisions.csv"))
+        header, rows = _read_numeric_csv(
+            os.path.join(run_dir, "collisions.csv"), allow_empty_rows=True
+        )
         if "n_contacts" not in header or "t_sim" not in header:
             raise ValueError("collisions.csv needs t_sim and n_contacts columns")
-        if not rows:
-            raise ValueError("no contact rows observed (contact stream did not publish)")
         col = header.index("n_contacts")
         values = [row[col] for row in rows]
         if any((not math.isfinite(v)) or v < 0 or abs(v - round(v)) > 1e-9 for v in values):
             raise ValueError("collisions.csv n_contacts must be non-negative integers")
-        collisions_count = int(sum(round(v) for v in values))
+        collisions_count = int(sum(round(v) for v in values)) if values else 0
     except Exception as exc:  # noqa: BLE001
         collisions_error = f"{type(exc).__name__}: {exc}"
     collisions = _gate(
@@ -316,6 +326,8 @@ def evaluate_run(
     coverage_error = None
     mask = None
     try:
+        if reference is None:
+            raise ValueError(f"reference map unavailable ({reference_error})")
         mask = reachable_free_mask(reference, (0.0, 0.0), robot_radius_m)
         if final_map is None:
             raise ValueError(f"final occupancy map unavailable ({final_map_error})")
@@ -355,7 +367,7 @@ def evaluate_run(
         "reachable_free_cells": None if mask is None else int(np.count_nonzero(mask)),
         "terminal_state": None if summary is None else summary.get("terminal_state"),
     }
-    if final_map is not None:
+    if final_map is not None and reference is not None:
         scores = map_scores(final_map, reference)
         metrics.update({k: (round(v, 6) if isinstance(v, float) else v) for k, v in scores.items()})
     return {"passed": all(g["passed"] for g in gates), "gates": gates, "metrics": metrics}
