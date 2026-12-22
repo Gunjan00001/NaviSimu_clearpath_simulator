@@ -94,8 +94,8 @@ Nav2 controller → /navsimu/cmd_vel_nav ─┐
 recovery node   → /navsimu/cmd_vel_recovery ─┘
 ```
 
-- `twist_mux` gives recovery priority 10 with a 0.2 s timeout, navigation priority 1 with a 0.5 s timeout.
-- `nav2_collision_monitor` uses `/navsimu/scan` in `base_link` to stop or slow the robot before contact and outputs zero on command timeout.
+- `twist_mux` gives recovery priority 10 with a 0.2 s timeout, navigation priority 1 with a 0.5 s timeout. When no input is fresh, `twist_mux` outputs zero velocity.
+- `nav2_collision_monitor` uses `/navsimu/scan` in `base_link` to stop or slow the robot before contact. Its Jazzy `source_timeout` is 0.5 s; stale scan data cannot keep a moving command alive.
 - Nav2 no longer publishes `/cmd_vel` directly.
 
 ## 4. Occupancy mapping

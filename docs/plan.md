@@ -21,7 +21,7 @@
 - No NaVILA/VLA or other learning model in the runtime loop. NaVILA contributes only the slow-planner/fast-controller split.
 - Mapper values: 0.05 m cells, endpoint `+0.85`, free ray `−0.40`, clip `[−4.0, +4.0]`, occupied `>= +0.70`, free `<= −0.40`; shift when correction is at least 0.025 m or 0.5°; 0.10 m conservative 2×2 planning grid.
 - Planner values: robot radius 0.35 m (replace from robot model), safety margin 0.15 m, preferred clearance 0.80 m, range 12 m, 0.5 m candidate lattice, at most 64 candidates per cluster, 72 rays at 5°, score `gain − 0.20·distance − 0.50·clearance_shortfall`, main cluster ≥ 3 cells and gain ≥ 0.5 m², cleanup cluster ≥ 1 cell and gain ≥ 0.1 m², blacklist radius 1.0 m, switch at ≥ 25% higher score for 2 consecutive cycles, replan 1 s, settle 1 s, goal timeout 120 s, simulated-time cap 1800 s.
-- Safety chain: Nav2 → `/navsimu/cmd_vel_nav`; mission recovery → `/navsimu/cmd_vel_recovery`; `twist_mux` priorities 10/1 with 0.2 s/0.5 s timeouts → `/navsimu/cmd_vel_mux`; `nav2_collision_monitor` → `/cmd_vel` with zero on command timeout. Velocity limits 0.5 m/s and 0.8 rad/s.
+- Safety chain: Nav2 → `/navsimu/cmd_vel_nav`; mission recovery → `/navsimu/cmd_vel_recovery`; `twist_mux` priorities 10/1 with 0.2 s/0.5 s timeouts → `/navsimu/cmd_vel_mux` (timed-out inputs are discarded and zero velocity is published when none is fresh); `nav2_collision_monitor` → `/cmd_vel` using Jazzy's real `source_timeout: 0.5` and `stop_pub_timeout`. Velocity limits 0.5 m/s and 0.8 rad/s.
 - Allowed new dependencies: ROS 2 Jazzy packages, cuVSLAM/PyCuVSLAM, NumPy, SciPy, PyYAML, pytest. No other Python packages, web services, or model downloads.
 - Build commands run from the repository root with `colcon build --base-paths navsimu_ws/src --symlink-install`; run `source navsimu_ws/install/setup.bash` in every shell (and rebuild after adding a package). `pytest` commands assume that setup file has been sourced.
 - External repositories are imported through `navsimu.repos` and never edited. Own code lives only in `navsimu_ws/src/navsimu_bringup`, `navsimu_explorer`, and `navsimu_eval`.
@@ -383,8 +383,9 @@ def test_twist_mux_priorities_and_collision_monitor_chain():
     c = yaml.safe_load(CONFIG / "collision_monitor.yaml")["collision_monitor"]["ros__parameters"]
     assert c["cmd_vel_in_topic"] == "/navsimu/cmd_vel_mux"
     assert c["cmd_vel_out_topic"] == "/cmd_vel"
-    assert c["cmd_vel_timeout"] == 0.5
-    assert any(o["type"] == "scan" and o["topic"] == "/navsimu/scan" for o in c["observation_sources"])
+    assert c["source_timeout"] == 0.5
+    assert c["base_frame_id"] == "base_link"
+    assert c["scan"]["type"] == "scan" and c["scan"]["topic"] == "/navsimu/scan"
 ```
 Also assert in the test that the collision monitor's `base_frame_id` is `base_link`, its stop polygon vertices span at least the robot footprint half-extents plus 0.10 m, and `navigation.launch.py` remaps `twist_mux` `cmd_vel_out` to `/navsimu/cmd_vel_mux` and Nav2 controller `cmd_vel` to `/navsimu/cmd_vel_nav`.
 
@@ -401,9 +402,9 @@ Start `nav2_params.yaml` from the stock Jazzy `nav2_bringup` parameters and chan
 - Planner: Smac 2D (`allow_unknown: false`, `max_planning_time: 2.0`); controller: DWB (`dwb_core::DWBLocalPlanner`) from the stock Jazzy DWB parameters, with `max_vel_x: 0.5`, `max_vel_theta: 0.8`, `min_vel_x: 0.0`, `max_speed_xy: 0.5`, `acc_lim_x: 0.5`, `decel_lim_x: -0.5`, critics `RotateToGoal`, `Oscillation`, `BaseObstacle`, `GoalAlign`, `PathAlign`, `PathDist`, `GoalDist`. Use the stock `navigate_to_pose_w_replanning_and_recovery` BT; keep behavior server recoveries (spin/backup/wait). Set progress checker and goal checker to values that can finish a 0.5 m/s goal within 120 s.
 - Set the robot footprint polygon from the actual robot model (replace the baseline radius 0.35 m if different). Use `base_link` as robot base.
 
-`twist_mux.yaml`: input `recovery` = `/navsimu/cmd_vel_recovery` priority 10 timeout 0.2; input `navigation` = `/navsimu/cmd_vel_nav` priority 1 timeout 0.5; output `/navsimu/cmd_vel_mux`; `use_sim_time: true`; `cmd_vel_timeout` handled by collision monitor.
+`twist_mux.yaml`: input `recovery` = `/navsimu/cmd_vel_recovery` priority 10 timeout 0.2; input `navigation` = `/navsimu/cmd_vel_nav` priority 1 timeout 0.5; `use_sim_time: true`. Jazzy `twist_mux` discards timed-out inputs and publishes zero when neither input is fresh. Launch remaps its `cmd_vel_out` to `/navsimu/cmd_vel_mux`.
 
-`collision_monitor.yaml`: in `/navsimu/cmd_vel_mux`, out `/cmd_vel`, `base_frame_id: base_link`, `cmd_vel_timeout: 0.5`, observation source `scan` (`type: scan`, `topic: /navsimu/scan`), one `stop` polygon spanning the footprint plus 0.10 m margin, one `slowdown` polygon larger than stop. Start with `stop` polygon half-length = footprint half-length + 0.10 m, half-width = footprint half-width + 0.10 m; verify the convention in the Nav2 collision monitor docs before running.
+`collision_monitor.yaml`: in `/navsimu/cmd_vel_mux`, out `/cmd_vel`, `base_frame_id: base_link`, `source_timeout: 0.5`, `stop_pub_timeout: 0.0`, observation source `scan` (`type: scan`, `topic: /navsimu/scan`, `min_height: 0.15`, `max_height: 2.0`), one `stop` polygon spanning the footprint plus 0.10 m margin, one `slowdown` polygon larger than stop (`type: polygon`, `action_type: stop`/`slowdown`, `points` in metres around `base_link`, `visualize: true`, `enabled: true`). Start with `stop` half-length = footprint half-length + 0.10 m, half-width = footprint half-width + 0.10 m; verify the convention against the Jazzy collision monitor docs before running.
 
 `navigation.launch.py`: remap Nav2 controller `cmd_vel` to `/navsimu/cmd_vel_nav`; ensure only the collision monitor publishes `/cmd_vel`. All nodes get `use_sim_time:=true`. Register `test/test_safety_config.py` with `ament_cmake_pytest` in `navsimu_bringup/CMakeLists.txt` so `colcon test` runs it.
 
