@@ -78,10 +78,10 @@ Bring-up remaps actual simulator topics to these names.
 | Service | `/navsimu/localization/save_map` | `std_srvs/Trigger` | Saves native cuVSLAM map to configured run directory |
 | Output | `/map` | `nav_msgs/OccupancyGrid` (`map`) | Custom occupancy mapper, published at 2 Hz with transient-local QoS |
 | Action | `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Mission node → Nav2 |
-| Internal | `/navsimu/cmd_vel_nav` | `geometry_msgs/Twist` | Nav2 controller output |
-| Internal | `/navsimu/cmd_vel_recovery` | `geometry_msgs/Twist` | Mission node, only during localization recovery |
-| Internal | `/navsimu/cmd_vel_mux` | `geometry_msgs/Twist` | `twist_mux` output, priority recovery > navigation |
-| Output | `/cmd_vel` | `geometry_msgs/Twist` | `nav2_collision_monitor` output to robot |
+| Internal | `/navsimu/cmd_vel_nav` | `geometry_msgs/TwistStamped` | Nav2 controller output (see §3.3) |
+| Internal | `/navsimu/cmd_vel_recovery` | `geometry_msgs/TwistStamped` | Mission node, only during localization recovery |
+| Internal | `/navsimu/cmd_vel_mux` | `geometry_msgs/TwistStamped` | `twist_mux` output, priority recovery > navigation |
+| Output | `/cmd_vel` | `geometry_msgs/TwistStamped` | `nav2_collision_monitor` output to robot (platform twist_mux external input) |
 | Output | `/navsimu/exploration/status` | `std_msgs/String` | Current mission state name |
 
 **Ground-truth isolation:** Gazebo ground-truth pose and contact events go only to `/navsimu/ground_truth/pose` and `/navsimu/contacts`, consumed only by the evaluation recorder. No robot-stack node subscribes to either topic.
@@ -97,6 +97,19 @@ recovery node   → /navsimu/cmd_vel_recovery ─┘
 - `twist_mux` gives recovery priority 10 with a 0.2 s timeout, navigation priority 1 with a 0.5 s timeout. When no input is fresh, `twist_mux` outputs zero velocity.
 - `nav2_collision_monitor` uses `/navsimu/scan` in `base_link` to stop or slow the robot before contact. Its Jazzy `source_timeout` is 0.5 s; stale scan data cannot keep a moving command alive.
 - Nav2 no longer publishes `/cmd_vel` directly.
+
+### 3.3 Bring-up amendments from the pinned upstream stack
+
+These points were verified in the source of the pinned external repositories after
+the design was approved; the external repositories themselves stay unedited.
+
+- **Stamped command chain.** Upstream `clearpath_simulator` (`clearpath_common/clearpath_control/config/twist_mux.yaml`) runs the robot's platform `twist_mux` with `use_stamped: true`, so its external input `/cmd_vel` expects `geometry_msgs/TwistStamped` and the diff-drive controller only accepts stamped velocity. Therefore the NaviSimu chain is stamped end to end: Nav2 `controller_server`/`behavior_server`, our `twist_mux` (`use_stamped: true`), `nav2_collision_monitor` (`enable_stamped_cmd_vel: true`) and the mission recovery publisher all use `TwistStamped`.
+- **Sensor overlay.** The pinned `clearpath_generator_gz`/`clearpath_generator_common` generators hard-code the 2D LiDAR at 40 Hz and the J100 built-in IMU at 50 Hz, and `clearpath_gz/robot_spawn.launch.py` generates the description and spawns without an injection point. `navsimu_bringup/launch/sim.launch.py` therefore runs the same four generator steps itself and inserts `scripts/attach_overlay.py` between parameter generation and spawn. The overlay appends `<gazebo>` blocks to the generated `robot.urdf.xacro`: a 10 Hz, 360°, 720-beam, 25 m `gpu_lidar` on `lidar2d_0_laser` (`/navsimu/scan_gz`), a 100 Hz IMU on `imu_0_link` (`/navsimu/imu_gz`), and contact sensors on `chassis_link` and the four wheel links (`/navsimu/contacts_gz`). A repo-local copy of the world SDF is patched to load `gz-sim-contact-system`. All generated files stay in `clearpath_setup/` (git-ignored).
+- **Canonical topics.** `/navsimu/camera/{rgb,depth}` come from `ros_gz_image image_bridge` on the `rgbd_camera` topics `/sensors/camera_0/{image,depth_image}` (`rgb8`, `32FC1` metres); `/navsimu/camera/info`, `/navsimu/scan`, `/navsimu/imu` come from `ros_gz_bridge parameter_bridge`; `/navsimu/wheel_odom` relays `/platform/odom` (the EKF is disabled in `config/robot.yaml`, `platform.enable_ekf: false`, so nothing but cuVSLAM publishes `odom → base_link` and there is no `/platform/odom/filtered`).
+- **Ground-truth pose.** Evaluation mode bridges Gazebo's `PosePublisher` topic `/model/robot/pose` (the robot model entry carries the world pose of `base_link`); `/world/<world>/pose/info` is not used because its bridged `TFMessage` has empty `child_frame_id` values. Contact events arrive on `/navsimu/contacts_gz` and are bridged as `ros_gz_interfaces/Contacts`.
+- **cuVSLAM adapter details.** Rig frames are `camera_0_color_optical_frame` and `imu_0_link` from the J100 URDF; `Slam.Config(max_map_size=0)` keeps every keyframe; `save_map(folder)` returns a `MapWriteRequest` whose blocking `result(timeout)` gives the real save outcome; RGB/depth frames are paired through a small timestamp buffer because the two image bridges can deliver the same frame in either order.
+- **Reference map.** `navsimu_eval/reference/warehouse.{pgm,yaml}` are the unchanged `clearpath_nav2_demos` (`jazzy`) `maps/warehouse.*` files; spawn `(0, 0, 0)` is on free floor with 1.31 m clearance. See `reference/README.md`.
+- **Collisions file semantics.** The recorder creates `ground_truth.csv` and `collisions.csv` with headers at startup; a header-only `collisions.csv` means the recorder ran and no contact message arrived (zero collisions, so the gate passes); a missing or malformed `collisions.csv` fails the collisions gate.
 
 ## 4. Occupancy mapping
 
