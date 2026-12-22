@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 8 |
-| FAIL | 5 |
+| FAIL | 6 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -54,6 +54,7 @@ _Last updated: 2026-12-22_
 | TEST-0015 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS job 22008, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 full mission smoke (45 s cap) | End-to-end sim + cuVSLAM + mapper + Nav2 + mission + eval recording + save + evaluator | FAIL |
 | TEST-0016 | 2026-12-22 | f74fea8 | `jiit-gpu01` PBS job 22010, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 6 smoke retest (120 s cap) | Full mission smoke after save_map concurrency fix; save/maps_saved + evaluator | PASS |
 | TEST-0017 | 2026-12-22 | 8d4c063 | `jiit-gpu01` PBS job 22012, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 smoke with TF refresh + faster planner (180 s cap) | Exploration recovery after TF refresh; collision-monitor zone shape | FAIL |
+| TEST-0018 | 2026-12-22 | 9370df4 | `jiit-gpu01` PBS job 22016, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 smoke with circular polygons (180 s cap) | Localization drift (ATE 0.615 m), sensor lag/flapping, StopZone deadlock | FAIL |
 
 ## Entry template
 
@@ -433,4 +434,31 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke7/run/acceptance-20261222T040903Z-seed11/{launch.log,ground_truth.csv,collisions.csv}`; `runs/gpu-run/smoke-smoke7/gpu.log`; planner benchmark `choose_goal(0,0)` on smoke5 map: 29.39 s → 3.46 s with identical `(2.05, 6.05, gain 30.92, score 29.554)`; test added in `test_safety_config.py` for polygon radii.
 - **Cause / fix:** 9370df4: replaced the square stop/slowdown polygons with 32-gons of radius 0.45 m and 0.65 m (same ±0.45/±0.65 axis extents, so `test_nav2` extents still pass: stop span 0.9 m, slowdown span 1.3 m; every vertex radius ≤ 0.4501/0.6501 m). This makes the stop zone consistent with the planner's radial 0.5 m clearance instead of reaching 0.636 m at corners. Planner optimization (exact same result) and TF refresh committed in 8d4c063.
 - **Next step / retest ID:** TEST-0018 (180 s smoke with circular polygons, job 22016), then acceptance.
+
+
+### TEST-0018 — 180 s full mission smoke with circular collision polygons (FAIL: localization drift caused by RGB/depth pairing + render lag)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (`localization` gate ATE RMSE 0.615 m; robot stuck at wall after StopZone stop; maps/save/collisions passed)
+- **Commit:** 9370df4 (tested); fixes in f7fed6d
+- **Host:** `jiit-gpu01` PBS job 22016 (4 cpus / 1 gpu / 16 GB, 1 h), Ubuntu 24.04 rootfs + Bubblewrap, A100, headless Mesa EGL, CycloneDDS config, camera xacro still 30 Hz at test time.
+- **Plan area / phase:** Tasks 3, 4, 6 smoke (180 s cap)
+- **Retest of:** TEST-0017
+- **Command / check:** `qsub -v RUN_TAG=smoke8,TIME_LIMIT=180 runs/gpu-run/smoke.pbs` -> `run_acceptance.py --seeds 11 --time-limit-s 180`.
+- **Expected:** Robot explores across several goals with 0 collisions, both maps saved, localization ATE ≤ 0.25 m; expected INCOMPLETE/partial coverage at cap.
+- **Actual:**
+  - Mission ran to deadline: `summary.json`: `exit_reason=INCOMPLETE`, `sim_duration_s=186.798`, `path_length_m=9.933`, `known_free_area_m2=658.148`, `tracking_losses=23`, `maps_saved={occupancy:true, cuvslam:true}`. `collisions.csv` header only (0); `report.json`: collisions PASS, maps_saved PASS, coverage 0.4113 FAIL (cap), termination INCOMPLETE FAIL (cap), **localization ATE RMSE 0.615399 FAIL (≤0.25)**.
+  - Trajectory error grew with distance: 0.09 m at 6 s, 0.24 m at ~16 s, 0.52 m at 33.6 s, 0.66 m by 40 s (robot stopped at world `(-7.57,-4.86)`; estimate `(-7.10,-5.33)`).
+  - Robot stopped at wall: `collision_monitor` logged `Robot to stop due to StopZone polygon` at 1797913058 and never cleared; ground truth stayed at `(-7.574,-4.863, yaw 2.884)` for the remaining ~145 s simulated. Reference map has an obstacle 0.351 m from that pose; the drifted map thought clearance was ≥0.5 m. Localization status flapped `TRACKING -> LOST -> TRACKING` 23 times (e.g., wall 1797913081/3090/3107/3124/3133, each LOST for 0.2–0.5 s wall) while the robot was stuck; mapper/controller also logged skipped/dropped scans due to TF timestamp mismatches.
+  - Two `invalid source` collision-monitor stops remained (1797913008, 1797913041) from instantaneous scan-stamp vs TF lag, though much fewer than before.
+- **Evidence:** `runs/gpu-run/smoke-smoke8/run/acceptance-20261222T041359Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,collisions.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke8/gpu.log`.
+- **Cause / diagnosis:**
+  1. **RGB/depth pairing drift:** the adapter's `DepthFrameBuffer.take_match(0.05 s)` accepted a depth frame up to 50 ms away (more than one 30 Hz frame). Under CPU load the separate RGB and depth bridges lag differently, so many RGB frames paired with an adjacent (0.033 s off) depth frame; with motion this misaligns RGB-D and causes steady cuVSLAM scale/orientation drift (6–7 % of path length). Replay from a bag had exact-order frames and ATE 0.0099 m.
+  2. **Render/CPU contention:** 30 Hz 640×480 RGB-D software rendering with the heavyweight planner and Nav2 on 4 CPUs delayed sensor timestamps relative to `/clock`, producing localization flapping and dropped scan TF lookups.
+  3. **Clearance margin:** the planner's 0.50 m minimum clearance is measured from 0.1 m conservative-grid cell centres (up to 0.05 m optimistic vs obstacle surfaces), leaving almost no margin against the 0.45 m stop zone once DWB/localization error is added.
+- **Fix (f7fed6d):**
+  - Adapter now buffers pending RGB frames and only tracks a pair with matching depth stamp (`depth_sync_tolerance_s: 0.01` sim s: exact sensor stamp pairs, rejects adjacent 33 ms frame); RGB and depth can arrive in either order, and unmatched pending RGB frames are dropped after 8 frames / when older than the latest depth stamp.
+  - Camera overlay lowers the generated `<xacro:intel_realsense update_rate>` from 30 Hz to 15 Hz (`overlay.camera.update_rate_hz: 15.0` in bringup.yaml; still within the 15–30 Hz contract), halving software-render CPU load; `test_overlay.py` verifies the rewrite.
+  - Planner `safety_margin_m` tuned 0.15 → 0.25 (`min_clearance_m` 0.50 → 0.60) in `navsimu.yaml`; Nav2 inflation radius 0.65 → 0.85 m (both costmaps) and DWB `BaseObstacle.scale` 0.02 → 0.10 to keep the controller further from obstacles.
+- **Next step / retest ID:** TEST-0019 (smoke with f7fed6d, job 22032), then acceptance.
 
