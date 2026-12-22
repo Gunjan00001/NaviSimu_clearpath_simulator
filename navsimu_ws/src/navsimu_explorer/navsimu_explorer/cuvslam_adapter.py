@@ -235,6 +235,7 @@ class CuVSLAMAdapter(Node):
         self._warned_imu = False
         self._warned_rgb = False
         self._init_fail_logged = False
+        self._gravity_logged = False
         self._tf_pair = None
         self._last_pose_stamp_s: float | None = None
         self._last_tf_stamp_ns: int = 0
@@ -550,6 +551,19 @@ class CuVSLAMAdapter(Node):
                 f'(offset t=({off[0, 3]:+.3f}, {off[1, 3]:+.3f}, {off[2, 3]:+.3f}))'
             )
         t_map_odom = t_map_base @ _invert(t_odom_base)
+
+        if not self._gravity_logged:
+            try:
+                gravity = self._tracker.get_last_gravity()
+            except Exception:  # noqa: BLE001
+                gravity = None
+            if gravity is not None:
+                self._gravity_logged = True
+                self.get_logger().info(
+                    'cuVSLAM IMU gravity initialized after {} pairs: g=({:+.3f}, {:+.3f}, {:+.3f})'.format(
+                        self._diag['pairs'], float(gravity[0]), float(gravity[1]), float(gravity[2])
+                    )
+                )
 
         stamp = stamp_msg
         stamp_s = _stamp_seconds(stamp)
