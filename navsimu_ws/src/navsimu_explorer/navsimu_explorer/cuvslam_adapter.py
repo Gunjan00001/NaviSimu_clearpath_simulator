@@ -410,8 +410,10 @@ class CuVSLAMAdapter(Node):
             odom_cfg.enable_observations_export = True
             odom_cfg.enable_landmarks_export = True
             slam_cfg = vslam.Tracker.SlamConfig(sync_mode=False, max_map_size=self.slam_max_map_size)
-            odom = vslam.Odometry(rig, odom_cfg)
-            slam = vslam.Slam(rig, odom.get_primary_cameras(), slam_cfg)
+            # The release wheel's top-level package re-exports Tracker and
+            # calibration types; Odometry/Slam live in cuvslam.core (pycuvslam).
+            odom = vslam.core.Odometry(rig, odom_cfg)
+            slam = vslam.core.Slam(rig, odom.get_primary_cameras(), slam_cfg)
             self._odom = odom
             self._slam = slam
             self._vslam = vslam
