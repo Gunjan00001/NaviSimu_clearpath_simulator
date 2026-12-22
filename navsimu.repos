@@ -26,9 +26,10 @@ repositories:
     type: git
     url: https://github.com/clearpathrobotics/clearpath_nav2_demos.git
     version: jazzy
-  # Reference implementation for the PyCuVSLAM Multisensor example (installed
-  # as the cuvslam-cu12 / cuvslam-cu13 wheel; source is read-only input)
+  # Reference implementation for the PyCuVSLAM Multisensor example. The runtime
+  # uses the pre-built wheel from release v17.0.1 (cu12 matching driver 525 /
+  # CUDA 12.x); source is read-only input.
   cuVSLAM:
     type: git
     url: https://github.com/nvidia-isaac/cuVSLAM.git
-    version: main
+    version: v17.0.1

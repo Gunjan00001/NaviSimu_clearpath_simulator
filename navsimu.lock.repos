@@ -26,4 +26,4 @@ repositories:
   cuVSLAM:
     type: git
     url: https://github.com/nvidia-isaac/cuVSLAM.git
-    version: 29de341bf59c8cfce5d6d02c854f465c1eec20e0
+    version: 51631ba358ea51262342f9ae649820d639363eb9

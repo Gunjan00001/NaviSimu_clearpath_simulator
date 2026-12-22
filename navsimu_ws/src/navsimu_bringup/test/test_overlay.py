@@ -60,18 +60,29 @@ def test_overlay_adds_contract_sensors_and_is_idempotent():
     assert imu.find("topic").text == "/navsimu/imu_gz"
     assert imu.find("gz_frame_id").text == "imu_0_link"
 
+    # Contact sensor on base_link references the lumped chassis/camera/lidar collision bodies.
+    base_contact = [s for s in by_ref["base_link"] if s.attrib.get("type") == "contact"][0]
+    assert [c.text for c in base_contact.findall("contact/collision")] == [
+        "base_link_fixed_joint_lump__chassis_link_collision",
+        "base_link_fixed_joint_lump__camera_0_link_collision_1",
+        "base_link_fixed_joint_lump__lidar2d_0_link_collision_2",
+    ]
+    assert base_contact.find("contact/topic").text == "/navsimu/contacts_gz"
+
+    # Wheel contact sensors cover shelf/wall hits that happen at wheel height.
     for link in (
-        "chassis_link",
         "front_left_wheel_link",
         "front_right_wheel_link",
         "rear_left_wheel_link",
         "rear_right_wheel_link",
     ):
-        contact = [
-            s for s in by_ref[link] if s.attrib.get("type") == "contact"
-        ][0]
-        assert contact.find("contact/collision").text == f"{link}_collision"
+        contact = [s for s in by_ref[link] if s.attrib.get("type") == "contact"][0]
+        assert [c.text for c in contact.findall("contact/collision")] == [f"{link}_collision"]
         assert contact.find("contact/topic").text == "/navsimu/contacts_gz"
+
+    # Fixed joints must not be preserved: base_link has no inertial block and
+    # would disappear from the SDF model (verified with gz sdf conversion).
+    assert not any(g.find("preserveFixedJoint") is not None for g in root.findall("gazebo"))
 
 
 def test_overlay_rejects_description_without_robot_close_tag():

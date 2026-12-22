@@ -35,3 +35,6 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# pixi / RoboStack environment (project-local, see pixi.toml)
+.pixi/

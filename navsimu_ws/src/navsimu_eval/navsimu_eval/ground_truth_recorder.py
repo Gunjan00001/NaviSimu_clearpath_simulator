@@ -22,6 +22,21 @@ def _stamp_seconds(stamp) -> float:
     return float(stamp.sec) + float(stamp.nanosec) * 1e-9
 
 
+def is_ground_contact(collision1_name: str, collision2_name: str) -> bool:
+    """True for wheel/body contacts with the simulator's ground plane."""
+    return 'ground_plane' in str(collision1_name).lower() or 'ground_plane' in str(collision2_name).lower()
+
+
+def count_obstacle_contacts(collision_pairs) -> int:
+    """Count contacts with the environment, ignoring persistent wheel-ground contacts.
+
+    Wheel contact sensors always report the resting contact with the warehouse
+    ground plane; those are not collisions with obstacles and must not fail the
+    zero-collisions acceptance gate.
+    """
+    return sum(1 for name1, name2 in collision_pairs if not is_ground_contact(name1, name2))
+
+
 class GroundTruthRecorder:
     """CSV writer used by the ROS node (kept separate so file logic is easy to test)."""
 
@@ -63,6 +78,7 @@ class GroundTruthRecorder:
 def main(args: list[str] | None = None) -> int:
     import rclpy
     from geometry_msgs.msg import PoseStamped
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from ros_gz_interfaces.msg import Contacts
 
@@ -96,7 +112,13 @@ def main(args: list[str] | None = None) -> int:
             )
 
         def _on_contacts(self, msg: Contacts) -> None:
-            self.recorder.record_contacts(_stamp_seconds(msg.header.stamp), len(msg.contacts))
+            pairs = [
+                (getattr(c.collision1, "name", ""), getattr(c.collision2, "name", ""))
+                for c in msg.contacts
+            ]
+            n_obstacle = count_obstacle_contacts(pairs)
+            if n_obstacle > 0:
+                self.recorder.record_contacts(_stamp_seconds(msg.header.stamp), n_obstacle)
 
         def destroy_node(self) -> bool:
             self.recorder.close()
@@ -106,7 +128,7 @@ def main(args: list[str] | None = None) -> int:
     node = RecorderNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

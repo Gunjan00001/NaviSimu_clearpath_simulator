@@ -11,6 +11,7 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav2_msgs.action import NavigateToPose
@@ -741,7 +742,7 @@ def main(args=None) -> None:
     try:
         node = MissionNode()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         if node is not None:

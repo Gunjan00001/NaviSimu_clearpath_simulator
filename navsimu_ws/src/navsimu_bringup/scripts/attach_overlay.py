@@ -11,8 +11,9 @@ inserts one marker-delimited block of ``<gazebo>`` extensions before the closing
     at the contract rate (upstream clearpath_generator_gz hard-codes 40 Hz);
   * a 100 Hz IMU on the IMU link (upstream J100 IMU runs at 50 Hz), published on
     ``/navsimu/imu_gz``;
-  * contact sensors on the chassis and wheel links, published on
-    ``/navsimu/contacts_gz`` for evaluation collision counting.  The Gazebo
+  * contact sensors on the SDF links that carry the robot's collision bodies
+    (base_link after fixed-joint lumping, plus the four wheel links), published
+    on ``/navsimu/contacts_gz`` for evaluation collision counting.  The Gazebo
     Contact system plugin (loaded by the patched world copy in sim.launch.py)
     republishes these sensor contacts.
 
@@ -47,14 +48,23 @@ def build_overlay(cfg):
 
     contact_topic = contacts.get('gz_topic', '/navsimu/contacts_gz')
     contact_rate = _fmt(contacts.get('update_rate_hz', 30.0))
-    for link in contacts.get('links', []):
+    targets = contacts.get('targets')
+    if targets is None:
+        # Backwards-compatible shorthand: one collision named <link>_collision per link.
+        targets = [{'link': link, 'collisions': [f'{link}_collision']}
+                   for link in contacts.get('links', [])]
+    for target in targets:
+        link = target['link']
         parts.extend([
             f'  <gazebo reference="{link}">',
             f'    <sensor name="navsimu_contact_{link}" type="contact">',
             '      <always_on>true</always_on>',
             f'      <update_rate>{contact_rate}</update_rate>',
             '      <contact>',
-            f'        <collision>{link}_collision</collision>',
+        ])
+        for collision in target.get('collisions', []):
+            parts.append(f'        <collision>{collision}</collision>')
+        parts.extend([
             f'        <topic>{contact_topic}</topic>',
             '      </contact>',
             '    </sensor>',

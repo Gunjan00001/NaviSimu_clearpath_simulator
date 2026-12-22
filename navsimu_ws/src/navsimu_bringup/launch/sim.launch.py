@@ -103,19 +103,22 @@ def _launch_setup(context, *args, **kwargs):
         raise RuntimeError(f'sim.launch.py: world SDF not found: {source_world}')
 
     # Copy the world inside the repo and load the Contact system plugin so
-    # contact sensors on the robot publish on /navsimu/contacts_gz.
+    # contact sensors on the robot publish on /navsimu/contacts_gz.  The plugin
+    # is appended at the END of the world's plugin list (before </world>): the
+    # robot is spawned at runtime by UserCommands, and the Contact system must
+    # run after UserCommands in the same PreUpdate pass to see the new
+    # ContactSensor components (otherwise they are missed once "new" flags clear).
     with open(source_world, 'r', encoding='utf-8') as handle:
         world_sdf = handle.read()
-    if 'gz-sim-contact-system' not in world_sdf:
-        world_open = world_sdf.find('<world')
-        tag_end = world_sdf.find('>', world_open) if world_open >= 0 else -1
-        if tag_end < 0:
-            raise RuntimeError(f'sim.launch.py: no <world> element in {source_world}')
+    if 'libgz-sim-contact-system.so' not in world_sdf:
+        world_close = world_sdf.rfind('</world>')
+        if world_close < 0:
+            raise RuntimeError(f'sim.launch.py: no </world> element in {source_world}')
         contact_plugin = (
-            '\n    <plugin filename="gz-sim-contact-system" '
+            '    <plugin filename="libgz-sim-contact-system.so" '
             'name="gz::sim::systems::Contact"/>\n'
         )
-        world_sdf = world_sdf[:tag_end + 1] + contact_plugin + world_sdf[tag_end + 1:]
+        world_sdf = world_sdf[:world_close] + contact_plugin + world_sdf[world_close:]
     patched_world = os.path.join(setup_worlds, f'{world_name}_navsimu.sdf')
     with open(patched_world, 'w', encoding='utf-8') as handle:
         handle.write(world_sdf)
@@ -297,10 +300,9 @@ def _launch_setup(context, *args, **kwargs):
         gz_sim,
         clock_bridge,
         *handlers,
+        # Only the first generator is a top-level action; the rest are triggered
+        # through the OnProcessExit chain above (an action may be visited once).
         generate_description,
-        generate_launch,
-        generate_param,
-        attach_overlay,
         rgb_bridge,
         depth_bridge,
         camera_info_bridge,

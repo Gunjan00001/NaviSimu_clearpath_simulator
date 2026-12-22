@@ -30,3 +30,13 @@ def test_recorder_transforms_world_pose_into_start_frame(tmp_path):
     t, x, y, yaw = (float(v) for v in rows[1])
     assert t == 12.5
     assert abs(x - 1.0) < 1e-6 and abs(y) < 1e-6 and abs(yaw) < 1e-6
+
+
+def test_ground_contacts_are_ignored_and_obstacle_contacts_counted():
+    from navsimu_eval.ground_truth_recorder import count_obstacle_contacts
+
+    rest = ("robot::front_left_wheel_link::front_left_wheel_link_collision", "ground_plane::link::collision")
+    wall = ("base_link_fixed_joint_lump__chassis_link_collision", "warehouse::shelf::collision")
+    assert count_obstacle_contacts([rest, rest, rest, rest]) == 0
+    assert count_obstacle_contacts([rest, wall, rest]) == 1
+    assert count_obstacle_contacts([]) == 0

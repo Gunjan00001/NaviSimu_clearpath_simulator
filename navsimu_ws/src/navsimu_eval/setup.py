@@ -17,6 +17,7 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
+    tests_require=['pytest'],
     maintainer='Gunjan',
     maintainer_email='gunjanp520@gmail.com',
     description='Evaluation-only ground-truth recorder and offline run evaluator.',
@@ -26,6 +27,7 @@ setup(
             'evaluate = navsimu_eval.evaluate:main',
             'ground_truth_recorder = navsimu_eval.ground_truth_recorder:main',
             'pose_info_relay = navsimu_eval.pose_info_relay:main',
+            'contacts_filter = navsimu_eval.contacts_filter:main',
         ],
     },
 )

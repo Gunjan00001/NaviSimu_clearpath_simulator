@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from nav_msgs.msg import OccupancyGrid
 from rclpy.duration import Duration
 from rclpy.node import Node
@@ -82,7 +83,7 @@ class OccupancyMapper(Node):
             initial_half_extent_m=self.initial_half_extent_m,
         )
 
-        self.tf_buffer = Buffer(self.get_clock())
+        self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.grid: LogOddsGrid | None = None
         self.tracker: CorrectionTracker | None = None
@@ -203,7 +204,7 @@ def main(args=None) -> None:
     try:
         node = OccupancyMapper()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         if node is not None:

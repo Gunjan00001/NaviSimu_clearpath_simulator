@@ -75,3 +75,23 @@ def test_depth_conversion():
     got = depth_m_to_mm(src)
     assert got.dtype == np.uint16
     np.testing.assert_array_equal(got, np.array([0, 0, 0, 1235, 65535], dtype=np.uint16))
+
+
+def test_anchor_base_pose_is_identity_at_start_and_conjugates_rig_motion():
+    from scipy.spatial.transform import Rotation
+
+    from navsimu_explorer.localization_core import anchor_base_pose
+
+    # camera optical frame in base_link: x right, y down, z forward (camera looks along +x_base).
+    base_from_cam = np.eye(4)
+    base_from_cam[:3, :3] = Rotation.from_quat([-0.5, 0.5, -0.5, 0.5]).as_matrix()
+    base_from_cam[:3, 3] = [0.131, 0.033, 0.397]
+    # At tracker start the rig pose is identity -> base pose in map must be identity.
+    np.testing.assert_allclose(anchor_base_pose(np.eye(4), base_from_cam), np.eye(4), atol=1e-12)
+    # Rig moves 1 m forward along its own z (base +x) and 0.5 m along its own x (base -y).
+    world_from_rig = np.eye(4)
+    world_from_rig[:3, 3] = [0.5, 0.0, 1.0]
+    got = anchor_base_pose(world_from_rig, base_from_cam)
+    # Motion expressed in base axes: +1.0 m along base x, -0.5 m along base y, no yaw change.
+    np.testing.assert_allclose(got[:3, 3], [1.0, -0.5, 0.0], atol=1e-9)
+    np.testing.assert_allclose(got[:3, :3], np.eye(3), atol=1e-9)

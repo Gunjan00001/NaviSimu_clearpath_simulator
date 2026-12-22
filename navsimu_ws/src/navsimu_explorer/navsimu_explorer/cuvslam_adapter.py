@@ -5,8 +5,8 @@ Publishes map -> odom -> base_link TF, /navsimu/localization/{status,slam_pose,v
 and the save-map service. ROS messages are converted to cuVSLAM's rig convention
 (rig = camera 0 optical frame); all published poses are for ``base_link``.
 
-This file is code-complete against the cuVSLAM Python API examples but was NOT
-runtime-tested on the authoring host; see failure.md TEST-0001.
+Targets the PyCuVSLAM 17.0.1 release wheel API (cu12) with Multisensor RGB-D +
+IMU odometry and SLAM enabled through Tracker(rig, odom_cfg, slam_cfg).
 """
 
 from __future__ import annotations
@@ -14,13 +14,20 @@ from __future__ import annotations
 import collections
 import math
 import os
+import threading
 
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import (
+    QoSDurabilityPolicy,
+    QoSHistoryPolicy,
+    QoSProfile,
+    QoSReliabilityPolicy,
+)
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CameraInfo, Image, Imu
@@ -32,6 +39,7 @@ from .localization_core import (
     INITIALIZING,
     DepthFrameBuffer,
     LocalizationHealth,
+    anchor_base_pose,
     depth_m_to_mm,
 )
 
@@ -183,7 +191,7 @@ class CuVSLAMAdapter(Node):
             float(p('imu_frequency_hz')),
         )
 
-        self.tf_buffer = Buffer(self.get_clock())
+        self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.tf_broadcaster = TransformBroadcaster(self)
 
@@ -196,7 +204,7 @@ class CuVSLAMAdapter(Node):
 
         self._tracker = None
         self._vslam = None
-        self._T_cam0_from_base: np.ndarray | None = None
+        self._T_base_from_cam: np.ndarray | None = None
         self._camera_info: CameraInfo | None = None
         self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=8)
         self._imu_queue: collections.deque = collections.deque(maxlen=4096)
@@ -207,10 +215,26 @@ class CuVSLAMAdapter(Node):
         self._warned_rgb = False
         self._init_fail_logged = False
 
-        self.create_subscription(CameraInfo, self.info_topic, self._on_info, qos_profile_sensor_data)
-        self.create_subscription(Image, self.depth_topic, self._on_depth, qos_profile_sensor_data)
-        self.create_subscription(Image, self.rgb_topic, self._on_rgb, qos_profile_sensor_data)
-        self.create_subscription(Imu, self.imu_topic, self._on_imu, qos_profile_sensor_data)
+        # Reliable subscriptions: the canonical image topics are ~1 MB per
+        # frame (640x480 rgb8/32FC1); best-effort sensor QoS drops most of them
+        # over loopback/UDP (observed during bag replay), while the simulator
+        # bridges publish reliable.
+        sensor_qos = QoSProfile(
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=5,
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.VOLATILE,
+        )
+        imu_qos = QoSProfile(
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=500,
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.VOLATILE,
+        )
+        self.create_subscription(CameraInfo, self.info_topic, self._on_info, sensor_qos)
+        self.create_subscription(Image, self.depth_topic, self._on_depth, sensor_qos)
+        self.create_subscription(Image, self.rgb_topic, self._on_rgb, sensor_qos)
+        self.create_subscription(Imu, self.imu_topic, self._on_imu, imu_qos)
         self.create_service(Trigger, '/navsimu/localization/save_map', self._on_save_map)
         self.create_timer(0.05, self._on_health_timer)
         self.get_logger().info(
@@ -266,6 +290,11 @@ class CuVSLAMAdapter(Node):
         t_base_cam = self._latest_tf(self.base_frame, self.camera_frame)
         t_base_imu = self._latest_tf(self.base_frame, self.imu_frame)
         if t_base_cam is None or t_base_imu is None:
+            if not self._init_fail_logged:
+                self._init_fail_logged = True
+                self.get_logger().warn(
+                    f'Waiting for TF {self.base_frame}->{self.camera_frame} / '
+                    f'{self.base_frame}->{self.imu_frame} before cuVSLAM init')
             return False
         try:
             import cuvslam as vslam
@@ -286,44 +315,45 @@ class CuVSLAMAdapter(Node):
 
         t_rig_imu = _invert(t_base_cam) @ t_base_imu
         q_rig_imu = _xyzw(t_rig_imu)
-        imu = vslam.ImuCalibration()
-        imu.rig_from_imu = vslam.Pose(
-            translation=[float(v) for v in t_rig_imu[:3, 3]],
-            rotation=[float(v) for v in q_rig_imu],
+        imu = vslam.ImuCalibration(
+            rig_from_imu=vslam.Pose(
+                translation=[float(v) for v in t_rig_imu[:3, 3]],
+                rotation=[float(v) for v in q_rig_imu],
+            ),
+            gyroscope_noise_density=self._noise[0],
+            gyroscope_random_walk=self._noise[1],
+            accelerometer_noise_density=self._noise[2],
+            accelerometer_random_walk=self._noise[3],
+            frequency=self._noise[4],
         )
-        imu.gyroscope_noise_density = self._noise[0]
-        imu.gyroscope_random_walk = self._noise[1]
-        imu.accelerometer_noise_density = self._noise[2]
-        imu.accelerometer_random_walk = self._noise[3]
-        imu.frequency = self._noise[4]
 
         try:
-            rig = vslam.Rig()
-            rig.cameras = [cam]
-            rig.imus = [imu]
-            settings = vslam.Odometry.MultisensorSettings(
+            # PyCuVSLAM v17.0.1 Tracker API (verified against the release wheel's
+            # cuvslam/tracker.py + pycuvslam.pyi):
+            #   Tracker(rig, odom_config, slam_config)
+            #   Tracker.OdometryConfig / OdometryMultisensorSettings / OdometryMode
+            #   Tracker.SlamConfig(max_map_size=0 keeps every keyframe)
+            rig = vslam.Rig(cameras=[cam], imus=[imu])
+            settings = vslam.Tracker.OdometryMultisensorSettings(
                 depth_camera_ids=[0],
                 depth_scale_factor=self.depth_scale_factor,
                 enable_depth_stereo_tracking=True,
             )
-            odom_cfg = vslam.Odometry.Config(
-                odometry_mode=vslam.Odometry.OdometryMode.Multisensor,
+            odom_cfg = vslam.Tracker.OdometryConfig(
+                odometry_mode=vslam.Tracker.OdometryMode.Multisensor,
                 multisensor_settings=settings,
-                enable_final_landmarks_export=True,
+                enable_final_landmarks_export=False,
                 rectified_stereo_camera=False,
                 async_sba=True,
             )
-            # max_map_size=0 keeps every keyframe so a 30-minute run never prunes
-            # the SLAM pose graph; realtime mode runs SLAM on its own thread.
-            slam_cfg = vslam.Slam.Config(sync_mode=False, max_map_size=self.slam_max_map_size)
-            self._tracker = vslam.Tracker(
-                rig, vslam.Tracker.Mode.OdometryWithSlamRealtime, odom_cfg, slam_cfg
-            )
+            slam_cfg = vslam.Tracker.SlamConfig(sync_mode=False, max_map_size=self.slam_max_map_size)
+            self._tracker = vslam.Tracker(rig, odom_cfg, slam_cfg)
             self._vslam = vslam
-            self._T_cam0_from_base = _invert(t_base_cam)
+            self._T_base_from_cam = t_base_cam
             self.get_logger().info(
                 f'cuVSLAM Multisensor tracker initialized ({int(self._camera_info.width)}x'
-                f'{int(self._camera_info.height)}, RGB-D + IMU, max_map_size={self.slam_max_map_size})'
+                f'{int(self._camera_info.height)}, RGB-D + IMU, max_map_size={self.slam_max_map_size}, '
+                f'cuVSLAM {vslam.get_version()[0]})'
             )
             return True
         except Exception as exc:  # pragma: no cover - runtime only
@@ -354,7 +384,7 @@ class CuVSLAMAdapter(Node):
             return
         if not self._try_init_tracker():
             return
-        assert self._tracker is not None and self._T_cam0_from_base is not None
+        assert self._tracker is not None and self._T_base_from_cam is not None
         rgb = _image_array(msg, channels=3)
         if rgb is None:
             if not self._warned_rgb:
@@ -385,8 +415,11 @@ class CuVSLAMAdapter(Node):
 
         t_odom_rig = _pose_matrix(odom_est.world_from_rig.pose)
         t_map_rig = _pose_matrix(slam_pose)
-        t_odom_base = t_odom_rig @ self._T_cam0_from_base
-        t_map_base = t_map_rig @ self._T_cam0_from_base
+        # cuVSLAM's world frame is the camera optical frame at tracker start.
+        # Express both poses in the base_link start frame so map/odom are
+        # identity at the robot's initial pose (required by mapper/evaluator).
+        t_odom_base = anchor_base_pose(t_odom_rig, self._T_base_from_cam)
+        t_map_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
         t_map_odom = t_map_base @ _invert(t_odom_base)
 
         stamp = msg.header.stamp
@@ -441,28 +474,38 @@ class CuVSLAMAdapter(Node):
                 response.success = False
                 response.message = 'cuVSLAM tracker is not initialized; no map to save'
                 return response
-            # In PyCuVSLAM v18 save_map(folder) creates/overwrites the folder and
-            # returns a MapWriteRequest; result() blocks until the SLAM thread
-            # finishes and tells whether the map was really written.
-            map_request = self._tracker.slam.save_map(path)
-            written = bool(map_request.result(timeout=self.save_map_timeout_s))
-            has_files = any(
+            # PyCuVSLAM v17.0.1: save_map(folder, callback) is asynchronous; the
+            # callback (invoked from the SLAM thread) receives the real success
+            # flag. Wait for it without holding the GIL.
+            done = threading.Event()
+            outcome = {'written': False}
+
+            def _on_saved(success: bool) -> None:
+                outcome['written'] = bool(success)
+                done.set()
+
+            self._tracker.save_map(path, _on_saved)
+            finished = done.wait(timeout=self.save_map_timeout_s)
+            written = finished and outcome['written']
+            has_files = finished and any(
                 os.path.isfile(os.path.join(root, name)) and os.path.getsize(os.path.join(root, name)) > 0
                 for root, _, files in os.walk(path)
                 for name in files
             )
-            ok = written and has_files
-            response.success = bool(ok)
-            response.message = (
-                f'saved cuVSLAM map to {path}'
-                if ok
-                else f'save_map result={written}, non-empty files={has_files} (path={path})'
-            )
+            ok = bool(written and has_files)
+            response.success = ok
+            if ok:
+                response.message = f'saved cuVSLAM map to {path}'
+            elif not finished:
+                response.message = f'save_map timed out after {self.save_map_timeout_s:.1f}s (path={path})'
+            else:
+                response.message = (
+                    f'save_map callback success={written}, non-empty files={has_files} (path={path})'
+                )
         except Exception as exc:  # pragma: no cover - runtime only
             response.success = False
             response.message = f'save_map failed: {type(exc).__name__}: {exc}'
         return response
-
 
 def main(args=None) -> None:
     rclpy.init(args=args)
@@ -470,7 +513,7 @@ def main(args=None) -> None:
     try:
         node = CuVSLAMAdapter()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     except Exception as exc:
         rclpy.logging.get_logger('cuvslam_adapter').fatal(f'Adapter failed to start: {exc}')

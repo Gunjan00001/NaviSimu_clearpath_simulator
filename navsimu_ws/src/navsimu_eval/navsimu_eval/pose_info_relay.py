@@ -11,6 +11,7 @@ evaluation recorder only.
 from __future__ import annotations
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
 from tf2_msgs.msg import TFMessage
@@ -51,7 +52,7 @@ def main(args=None) -> None:
     try:
         node = PoseInfoRelay()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         if node is not None:

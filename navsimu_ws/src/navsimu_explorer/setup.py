@@ -12,6 +12,7 @@ setup(
     ],
     install_requires=['setuptools'],
     zip_safe=True,
+    tests_require=['pytest'],
     maintainer='Gunjan',
     maintainer_email='gunjanp520@gmail.com',
     description='cuVSLAM adapter, occupancy mapper, frontier planner, and mission node.',

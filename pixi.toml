@@ -1,0 +1,107 @@
+[workspace]
+name = "navsimu"
+version = "0.1.0"
+description = "NaviSimu workspace environment: ROS 2 Jazzy + Gazebo Harmonic via RoboStack/pixi"
+channels = ["https://prefix.dev/robostack-jazzy", "https://prefix.dev/conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+# Python runtime (matches RoboStack Jazzy ABI)
+python = "3.12.*"
+pip = "*"
+numpy = "*"
+scipy = "*"
+pyyaml = "*"
+pytest = ">=8,<9"
+setuptools = ">=68,<80"
+
+# Build tooling for colcon/ament packages built from source in this repo
+cmake = "*"
+make = "*"
+ninja = "*"
+pkg-config = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+
+# ROS 2 Jazzy core, CLI, TF, xacro
+ros-jazzy-ros-base = "*"
+# Use a consistent RoboStack build generation (mutex 0.16, py312) to avoid ABI mixes
+ros2-distro-mutex = "0.16.*"
+libabseil = "==20260526.0"
+ros-jazzy-ros2cli = "*"
+ros-jazzy-ament-cmake-python = "*"
+ros-jazzy-ament-cmake-pytest = "*"
+ros-jazzy-xacro = "*"
+ros-jazzy-robot-state-publisher = "*"
+ros-jazzy-joint-state-publisher = "*"
+ros-jazzy-tf2-ros = "*"
+ros-jazzy-tf2-tools = "*"
+ros-jazzy-tf2-geometry-msgs = "*"
+ros-jazzy-topic-tools = "*"
+ros-jazzy-rmw-cyclonedds-cpp = "*"
+
+# Gazebo Harmonic + ros_gz
+ros-jazzy-ros-gz = "*"
+ros-jazzy-ros-gz-sim = "*"
+ros-jazzy-ros-gz-bridge = "*"
+ros-jazzy-ros-gz-image = "*"
+ros-jazzy-ros-gz-interfaces = "*"
+
+# Nav2 stack
+ros-jazzy-nav2-bringup = "*"
+ros-jazzy-nav2-collision-monitor = "*"
+ros-jazzy-nav2-smac-planner = "*"
+ros-jazzy-nav2-dwb-controller = "*"
+ros-jazzy-nav2-mppi-controller = "*"
+ros-jazzy-nav2-lifecycle-manager = "*"
+ros-jazzy-nav2-bt-navigator = "*"
+ros-jazzy-nav2-behaviors = "*"
+ros-jazzy-nav2-controller = "*"
+ros-jazzy-nav2-planner = "*"
+ros-jazzy-nav2-costmap-2d = "*"
+ros-jazzy-nav2-common = "*"
+
+# Clearpath stack (RoboStack builds; pinned to the 2.9.6 release matching
+# clearpath_simulator 2.9.6 / pinned clearpath_simulator commit)
+ros-jazzy-clearpath-common = "*"
+ros-jazzy-clearpath-config = "*"
+ros-jazzy-clearpath-control = "*"
+ros-jazzy-clearpath-description = "*"
+ros-jazzy-clearpath-diagnostics = "*"
+ros-jazzy-clearpath-generator-common = "*"
+ros-jazzy-clearpath-manipulators = "*"
+ros-jazzy-clearpath-manipulators-description = "*"
+ros-jazzy-clearpath-mounts-description = "*"
+ros-jazzy-clearpath-platform-description = "*"
+ros-jazzy-clearpath-platform-msgs = "*"
+ros-jazzy-clearpath-sensors-description = "*"
+
+# Robot control / sensors used by the simulator robot
+ros-jazzy-ros2-control = "*"
+ros-jazzy-ros2-controllers = "*"
+ros-jazzy-controller-manager = "*"
+ros-jazzy-gz-ros2-control = "*"
+ros-jazzy-joint-state-broadcaster = "*"
+ros-jazzy-diff-drive-controller = "*"
+ros-jazzy-joint-trajectory-controller = "*"
+ros-jazzy-imu-filter-madgwick = "*"
+ros-jazzy-realsense2-description = "*"
+ros-jazzy-robot-localization = "*"
+ros-jazzy-interactive-marker-twist-server = "*"
+ros-jazzy-twist-mux = "*"
+ros-jazzy-position-controllers = "*"
+
+[pypi-dependencies]
+colcon-common-extensions = "*"
+
+[activation.env]
+PYTHONNOUSERSITE = "1"
+PYTHONPATH = "$PIXI_PROJECT_ROOT/env_shims"
+
+[tasks]
+# Data-only Clearpath packages are overlaid from source at the pinned SHAs so
+# the generated URDF frames match the overlay/contract (see failure.md); the
+# remaining Clearpath/ROS/Nav2 packages come from RoboStack conda packages.
+build = "colcon build --base-paths navsimu_ws/src --packages-select clearpath_generator_gz clearpath_gz clearpath_control clearpath_platform_description clearpath_sensors_description clearpath_description navsimu_explorer navsimu_eval --symlink-install --cmake-args -DBUILD_TESTING=OFF"
+build-bringup = "colcon build --base-paths navsimu_ws/src --packages-select navsimu_bringup --symlink-install"
+test = "python -m pytest -q"

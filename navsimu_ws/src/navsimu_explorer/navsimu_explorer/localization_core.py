@@ -115,6 +115,20 @@ class LocalizationHealth:
         return TRACKING
 
 
+def anchor_base_pose(world_from_rig: np.ndarray, base_from_cam: np.ndarray) -> np.ndarray:
+    """Express a cuVSLAM rig pose in the base_link start frame.
+
+    cuVSLAM's world frame is the rig (camera optical) frame at tracker start.
+    ``base_from_cam`` is the static TF ``base_link <- camera`` (translation and
+    rotation of the camera optical frame in base_link). Conjugating the rig pose
+    by ``base_from_cam`` yields the base_link pose in a world frame whose origin
+    and axes are base_link at start, so the pose is identity at start.
+    """
+    world_from_rig = np.asarray(world_from_rig, dtype=np.float64)
+    base_from_cam = np.asarray(base_from_cam, dtype=np.float64)
+    return base_from_cam @ world_from_rig @ np.linalg.inv(base_from_cam)
+
+
 def depth_m_to_mm(depth_m: np.ndarray) -> np.ndarray:
     """Convert float32 depth in metres to cuVSLAM uint16 millimetres.
 
