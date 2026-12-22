@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 8 |
-| FAIL | 6 |
+| FAIL | 10 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -55,6 +55,10 @@ _Last updated: 2026-12-22_
 | TEST-0016 | 2026-12-22 | f74fea8 | `jiit-gpu01` PBS job 22010, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 6 smoke retest (120 s cap) | Full mission smoke after save_map concurrency fix; save/maps_saved + evaluator | PASS |
 | TEST-0017 | 2026-12-22 | 8d4c063 | `jiit-gpu01` PBS job 22012, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 smoke with TF refresh + faster planner (180 s cap) | Exploration recovery after TF refresh; collision-monitor zone shape | FAIL |
 | TEST-0018 | 2026-12-22 | 9370df4 | `jiit-gpu01` PBS job 22016, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 smoke with circular polygons (180 s cap) | Localization drift (ATE 0.615 m), sensor lag/flapping, StopZone deadlock | FAIL |
+| TEST-0019 | 2026-12-22 | f7fed6d | `jiit-gpu01` PBS job 22032, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 smoke with 15 Hz camera + symmetric pairing (180 s cap) | Save-map timeout, ATE 0.325 m, stuck at wall on wall-crossing goal | FAIL |
+| TEST-0020 | 2026-12-22 | c6c8759 | `jiit-gpu01` PBS job 22048, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2/6 smoke with 30 Hz camera + longer save timeouts (180 s cap) | Save-map reply success; ATE 1.448 m with localization flapping | FAIL |
+| TEST-0021 | 2026-12-22 | 2fe8f10 | `jiit-gpu01` PBS job 22069 (aborted), 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 adapter input diagnostics (90 s cap, qdel after diagnostic line) | RGB/depth pairing drop counter | FAIL (diagnostic) |
+| TEST-0022 | 2026-12-22 | 68eb8ad | `jiit-gpu01` PBS job 22070, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after pairing fix (60 s cap) | cuVSLAM SLAM startup alignment | FAIL |
 
 ## Entry template
 
@@ -462,3 +466,82 @@ Copy this block for every new test attempt and add a row to the index and summar
   - Planner `safety_margin_m` tuned 0.15 → 0.25 (`min_clearance_m` 0.50 → 0.60) in `navsimu.yaml`; Nav2 inflation radius 0.65 → 0.85 m (both costmaps) and DWB `BaseObstacle.scale` 0.02 → 0.10 to keep the controller further from obstacles.
 - **Next step / retest ID:** TEST-0019 (smoke with f7fed6d, job 22032), then acceptance.
 
+
+
+### TEST-0019 — 180 s smoke with 15 Hz camera + symmetric RGB/depth pairing (FAIL: save timeout, ATE 0.325 m, wall deadlock)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** f7fed6d
+- **Host:** `jiit-gpu01` PBS job 22032, 4 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100, headless Mesa EGL, 15 Hz camera overlay.
+- **Plan area / phase:** Tasks 3, 4, 6 capped full mission smoke (180 s cap)
+- **Retest of:** TEST-0018
+- **Command / check:** `qsub -v RUN_TAG=smoke9,TIME_LIMIT=180 runs/gpu-run/smoke.pbs` -> `run_acceptance.py --seeds 11 --time-limit-s 180`.
+- **Expected:** No collisions, both maps saved with `cuvslam: true`, localization ATE <= 0.25 m, continued frontier progress to the 180 s cap.
+- **Actual:**
+  - `summary.json`: `exit_reason=INCOMPLETE`, `sim_duration_s=190.101`, `path_length_m=23.772`, `tracking_losses=0`, `maps_saved={occupancy:true, cuvslam:false, cuvslam_error:"save_map timed out"}`, `blacklisted_viewpoints=[[5.05,10.05],[-1.45,16.05]]`.
+  - `report.json`: collisions PASS (0), maps_saved gate PASS on files (`cuvslam_map/data.mdb` 27,340,800 B written), coverage FAIL 0.510108 (cap), termination FAIL INCOMPLETE (cap), **localization FAIL ATE 0.324866 m (<= 0.25)**.
+  - Mission log: `Entering SAVE` at wall 1797914313.36, `Run saved` at 1797914341.6 (28.3 s wall, exceeding mission's 10 sim-s save wait); goal seq2 `(5.05,10.05)` and replacement seq4 `(-1.45,16.05)` failed `viewpoint became invalid`; goal seq5 `(1.55,12.05)` never reached — robot stuck near GT `(1.65,7.49)` from sim ~109 s while the goal lay beyond the wall row at y~8.02 (nearest obstacle 0.532 m from stuck pose).
+  - Trajectory error grew steadily to ~0.32 m (`dx=-0.12, dy=-0.35` at end) with tightly matched yaw (~0.03 rad), i.e. small accumulated scale/drift, not a jump.
+- **Evidence:** `runs/gpu-run/smoke-smoke9/run/acceptance-20261222T042841Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke9/gpu.log`.
+- **Cause / diagnosis:**
+  1. Mission `save_map_timeout_s: 10.0` (sim) expired while the adapter's async `save_map` callback took ~28 s wall for a 27 MB DB (adapter timeout was 30 s wall). Fixed in c6c8759: mission 10 -> 180 sim s, adapter 30 -> 120 s wall, confirmed in TEST-0020/TEST-0022 (`cuvslam: true`).
+  2. Localization drift with 15 Hz camera was attributed to render/CPU lag and RGB/depth ordering; c6c8759 restored 30 Hz and 68eb8ad fixed pending-RGB pairing. The actual dominant live error was later isolated in TEST-0022.
+  3. Stuck-at-wall goal: map/localization drift let the planner see a gap where the wall was; revisit after localization is fixed.
+- **Next step / retest ID:** TEST-0020 (30 Hz + save timeout fix), then pairing diagnostics.
+
+### TEST-0020 — 180 s smoke with 30 Hz camera restored and longer save timeouts (FAIL: ATE 1.448 m, 11 tracking losses)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** c6c8759
+- **Host:** `jiit-gpu01` PBS job 22048, 4 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100, 30 Hz camera.
+- **Plan area / phase:** Tasks 2, 3, 4, 6 capped full mission smoke (180 s cap)
+- **Retest of:** TEST-0019
+- **Command / check:** `qsub -v RUN_TAG=smoke10,TIME_LIMIT=180 runs/gpu-run/smoke.pbs` -> `run_acceptance.py --seeds 11 --time-limit-s 180`.
+- **Expected:** Save map service returns success (`cuvslam: true`), localization stays TRACKING with ATE <= 0.25 m.
+- **Actual:**
+  - `summary.json`: `exit_reason=INCOMPLETE`, `sim_duration_s=198.399`, `path_length_m=26.244`, `tracking_losses=11`, `maps_saved={occupancy:true, cuvslam:true, occupancy_error:null, cuvslam_error:null}`.
+  - `report.json`: maps_saved PASS, collisions PASS (0), coverage FAIL 0.503335 (cap), termination FAIL INCOMPLETE (cap), **localization FAIL ATE 1.448127 m**; `occupied_iou=0.0012`.
+  - `Entering SAVE` 1797915126.17 -> `Run saved` 1797915187.51 (61.3 s wall; cuVSLAM save reply eventually succeeded with 180 sim s / 120 s wall timeouts).
+  - 11 `TRACKING -> LOST` episodes in `PAUSE_RECOVERY`; goal seq5 `(-9.95,7.55)` failed status 6 and was blacklisted; `collision_monitor` logged slowdown/failed TF lookups.
+- **Evidence:** `runs/gpu-run/smoke-smoke10/run/acceptance-20261222T044049Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv}`, `runs/gpu-run/smoke-smoke10/gpu.log`.
+- **Cause / diagnosis:** The save-map timeout fix is confirmed (`cuvslam: true`). Accuracy degraded because the 30 Hz live stream exposed the pending-RGB matching bug: in `_drain_pending` an RGB frame was discarded whenever its stamp was older than the newest buffered depth stamp, before trying `take_frame.match`, so a large fraction of RGB frames were dropped / paired poorly. Added input counters in 2fe8f10 to measure it (TEST-0021).
+- **Next step / retest ID:** TEST-0021 diagnostics, fix in 68eb8ad, retest TEST-0022.
+
+### TEST-0021 — Adapter input diagnostics run (FAIL: 240/540 RGB frames dropped by pairing logic; run aborted after diagnosis)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (diagnostic run, aborted with `qdel 22069`; no full-run summary)
+- **Commit:** 2fe8f10
+- **Host:** `jiit-gpu01` PBS job 22069, 4 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 cuVSLAM adapter input diagnostics (90 s cap smoke)
+- **Retest of:** TEST-0020 diagnosis
+- **Command / check:** `qsub -v RUN_TAG=smoke11,TIME_LIMIT=90 runs/gpu-run/smoke.pbs`; inspected first 300-pair diagnostic line, then `qdel 22069`.
+- **Expected:** `rgb_drop` near zero (at most a few frames) and IMU samples delivered between camera frames.
+- **Actual:** `cuVSLAM input: pairs=300 rgb_rx=540 depth_rx=538 rgb_drop=240 depth_drop=0 imu_rx=1762 imu_sent=1668 imu_late=73 track_none=0 max_img_gap=0.396s max_imu_gap=0.021s`. 44% of received RGB frames were dropped by the pairing loop. No summary/report was produced because the diagnostic job was killed after confirming the bug.
+- **Evidence:** `runs/gpu-run/smoke-smoke11/run/acceptance-20261222T045526Z-seed11/launch.log`, `runs/gpu-run/smoke-smoke11/gpu.log`.
+- **Cause / diagnosis:** `_drain_pending` checked `stamp_s < self._last_depth_stamp_s - tol` and dropped the RGB entry before calling `take_match`; when RGB arrived a few frames ahead of depth, the buffered matching depth frame was ignored. Fixed in 68eb8ad by always trying `take_match` first and only dropping when the depth stream has moved past the RGB stamp and no match exists in the buffer.
+- **Next step / retest ID:** TEST-0022.
+
+### TEST-0022 — 60 s smoke after RGB/depth pairing fix (FAIL: ATE 0.786 m from uninitialized async SLAM origin; save maps now PASS)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 68eb8ad
+- **Host:** `jiit-gpu01` PBS job 22070, 4 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100, 30 Hz camera.
+- **Plan area / phase:** Tasks 2, 3, 4, 6 capped full mission smoke (60 s cap)
+- **Retest of:** TEST-0020 / TEST-0021
+- **Command / check:** `qsub -v RUN_TAG=smoke12,TIME_LIMIT=60 runs/gpu-run/smoke.pbs` -> `run_acceptance.py --seeds 11 --time-limit-s 60`.
+- **Expected:** Pairing drops eliminated, zero tracking losses, save reply success, and localization ATE <= 0.25 m.
+- **Actual:**
+  - `report.json`: **maps_saved PASS** (`{cuvslam:true, occupancy:true}`), **collisions PASS (0)**, coverage FAIL 0.480297 (60 s cap), termination FAIL INCOMPLETE (cap), **localization FAIL ATE 0.785729 m**.
+  - `summary.json`: `exit_reason=INCOMPLETE`, `sim_duration_s=65.301`, `path_length_m=17.242`, `tracking_losses=0`, `maps_saved={occupancy:true, cuvslam:true}`, blacklisted `[-7.95,8.05]`.
+  - Adapter counters: `pairs=1800 rgb_rx=1809 depth_rx=1834 rgb_drop=9 depth_drop=0 imu_rx=6037 imu_sent=5497 imu_late=73 track_none=0 max_img_gap=0.294s max_imu_gap=0.090s`. `Entering SAVE` 1797915798.24 -> `Run saved` 1797915816.90 (18.7 s wall, cuVSLAM reply success).
+  - Trajectory analysis: the estimate was exactly `(0,0,0)` from t_sim 4.62 to 7.13 while ground truth moved 0.477 m (yaw -0.048 rad); subsequent velocity matched GT (per-3s displacement ratios ~0.97-1.01) with a constant ~0.47 m offset plus ~3.46 deg yaw offset. Similarity fit (scale 0.997, rotation 3.457 deg, translation -0.449/-0.046 m) leaves post-fit RMSE 0.072 m over the 17 m path.
+- **Evidence:** `runs/gpu-run/smoke-smoke12/run/acceptance-20261222T045822Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke12/gpu.log`.
+- **Cause / diagnosis:**
+  1. The RGB/depth pairing fix worked (9 dropped of 1809, no tracking losses) and map save now succeeds in the mission (`cuvslam: true`).
+  2. Root cause of the ATE error: PyCuVSLAM v17 `Tracker.track()` returns `slam_pose = Slam.GetPose()`, and `AsyncSlam::GetSlamPose()` returns the exact identity while its background thread has not yet processed the first keyframe. The first keyframe then defines the SLAM world origin at the robot's current pose; because the mission started driving ~1.3 s after tracker init, the first keyframe was processed only after the robot had moved 0.477 m and yawed 0.048 rad. Those initial 1.1 s were absent from `slam_pose` (though cuVSLAM odometry tracked the motion), shifting/rotating the whole map frame.
+  3. Fix 1a970af: new `SlamOriginAligner` in `localization_core.py`. Until the raw SLAM pose first becomes non-identity, the adapter publishes the cuVSLAM odometry pose (same tracker, tracker-start base frame); on the first non-identity SLAM pose it latches the rigid transform aligning it with odometry and applies that fixed transform to all later SLAM poses (preserving SLAM corrections/loop closures). Unit tests added (67 pure-logic tests pass).
+- **Next step / retest ID:** TEST-0023 (180 s smoke with 1a970af).
