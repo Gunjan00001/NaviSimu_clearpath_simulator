@@ -124,3 +124,13 @@ def test_build_planning_grid_conservative_and_origin():
     np.testing.assert_array_equal(pg.occupancy, expected)
     assert pg.world_to_cell(1.0, 2.0) == (0, 0)
     assert pg.cell_to_world(0, 0) == pytest.approx((1.05, 2.05))
+
+
+def test_choose_goal_can_escape_from_nearby_passable_start():
+    grid, p = _open_room(), PlannerParams()
+    # One cell inside the room edge (clearance 0.2 m < 0.6 m min clearance).
+    assert choose_goal(grid, (0.65, 1.55), p) is None
+    assert choose_goal(grid, (0.65, 1.55), p, nearest_start_max_m=0.1) is None
+    goal = choose_goal(grid, (0.65, 1.55), p, nearest_start_max_m=1.0)
+    assert goal is not None
+    assert goal.viewpoint.clearance_m >= p.min_clearance_m

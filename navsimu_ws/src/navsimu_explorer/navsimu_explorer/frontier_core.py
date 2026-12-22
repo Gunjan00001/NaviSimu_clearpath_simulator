@@ -440,19 +440,42 @@ def choose_goal(
     blacklist: tuple[tuple[float, float], ...] | list[tuple[float, float]] = (),
     *,
     cleanup: bool = False,
+    nearest_start_max_m: float = 0.0,
 ) -> GoalDecision | None:
-    """Return the highest-utility valid goal, or None when none exists."""
+    """Return the highest-utility valid goal, or None when none exists.
+
+    With ``nearest_start_max_m > 0``, if the robot's current cell is not
+    passable (e.g. it was pushed slightly inside the safety margin by the
+    Nav2 controller, or the new map shrank clearance where it stopped), plan
+    from the nearest passable cell within that distance instead of returning
+    no plan forever.
+    """
     clearance = compute_clearance(grid)
     passable = passable_mask(grid, clearance, params.min_clearance_m)
-    distances = shortest_paths(grid, passable, robot_xy)
+    start_xy = (float(robot_xy[0]), float(robot_xy[1]))
+    sr, sc = grid.world_to_cell(start_xy[0], start_xy[1])
+    h, w = passable.shape
+    start_passable = 0 <= sr < h and 0 <= sc < w and bool(passable[sr, sc])
+    if not start_passable and nearest_start_max_m > 0.0:
+        cells = np.argwhere(passable)
+        if cells.size == 0:
+            return None
+        xs = grid.origin_xy[0] + (cells[:, 1] + 0.5) * grid.resolution_m
+        ys = grid.origin_xy[1] + (cells[:, 0] + 0.5) * grid.resolution_m
+        d = np.hypot(xs - start_xy[0], ys - start_xy[1])
+        k = int(np.argmin(d))
+        if float(d[k]) > float(nearest_start_max_m) + _EPS:
+            return None
+        start_xy = (float(xs[k]), float(ys[k]))
+        sr, sc = int(cells[k, 0]), int(cells[k, 1])
+    distances = shortest_paths(grid, passable, start_xy)
     min_cells = min_cluster_cells(params, cleanup)
     min_gain = gain_threshold(params, cleanup)
     best: GoalDecision | None = None
     best_key: tuple[float, int, int, int] | None = None
     gain_cache: dict[tuple[int, int], float] = {}
     free_labels, _ = ndimage.label(grid.occupancy == FREE, structure=_FOUR_CONN)
-    sr, sc = grid.world_to_cell(robot_xy[0], robot_xy[1])
-    component_label = int(free_labels[sr, sc]) if (0 <= sr < grid.occupancy.shape[0] and 0 <= sc < grid.occupancy.shape[1]) else 0
+    component_label = int(free_labels[sr, sc]) if (0 <= sr < h and 0 <= sc < w) else 0
     for cluster in detect_frontiers(grid):
         if len(cluster.cells) < min_cells:
             continue

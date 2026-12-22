@@ -271,15 +271,18 @@ class MissionNode(Node):
             return None
         if now - self.robot_pose[3] > self.loc_pose_max_age_s:
             return None
-        if not self._robot_cell_passable(grid, xy):
-            return None
         return grid, xy
 
     def _choose(self, grid, xy: tuple[float, float], cleanup: bool) -> GoalDecision | None:
         blocked = list(self.blacklist)
         if cleanup:
             blocked.extend(self.cleanup_attempted)
-        return choose_goal(grid, xy, self.planner_params, blocked, cleanup=cleanup)
+        # If the robot is transiently inside the 0.60 m planning clearance
+        # (Nav2 path corner, fresh map update), plan from the nearest passable
+        # cell within 1.5 m instead of stalling exploration forever.
+        return choose_goal(
+            grid, xy, self.planner_params, blocked, cleanup=cleanup, nearest_start_max_m=1.5
+        )
 
     def _viewpoint_passable(self, grid, viewpoint) -> bool:
         clearance = compute_clearance(grid)

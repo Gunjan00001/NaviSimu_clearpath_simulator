@@ -15,6 +15,7 @@ import collections
 import math
 import os
 import threading
+import time
 
 import numpy as np
 import rclpy
@@ -166,12 +167,16 @@ class CuVSLAMAdapter(Node):
             # Wall-clock wait for cuVSLAM's async save_map callback; saving the
             # SLAM DB can take >10 s on a loaded node. Tracking continues on
             # another executor thread while this service callback waits.
-            'save_map_timeout_s': 120.0,
+            'save_map_timeout_s': 600.0,
             'min_imu_samples_before_first_frame': 0,
+            # Wall-clock grace period to wait for IMU samples covering a camera
+            # frame before processing it anyway (protects against a stalled IMU).
+            'imu_ready_timeout_s': 1.0,
             # Refresh map->odom->base_link at the current sim time between camera
             # frames so scan-time TF lookups (mapper, costmaps, collision monitor)
             # are bracketed and never extrapolate past the latest camera pose.
             'tf_refresh_period_s': 0.02,
+            'tf_refresh_max_age_s': 0.40,
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
@@ -193,6 +198,8 @@ class CuVSLAMAdapter(Node):
         self.slam_max_map_size = int(p('slam_max_map_size'))
         self.save_map_timeout_s = float(p('save_map_timeout_s'))
         self.tf_refresh_period_s = float(p('tf_refresh_period_s'))
+        self.tf_refresh_max_age_s = float(p('tf_refresh_max_age_s'))
+        self.imu_ready_timeout_s = float(p('imu_ready_timeout_s'))
         self._noise = (
             float(p('gyro_noise_density')),
             float(p('gyro_random_walk')),
@@ -217,12 +224,13 @@ class CuVSLAMAdapter(Node):
         self._slam_aligner = SlamOriginAligner()
         self._T_base_from_cam: np.ndarray | None = None
         self._camera_info: CameraInfo | None = None
-        self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=16)
-        self._pending_rgb: list[tuple[int, float, object, np.ndarray]] = []
+        self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=64)
+        self._pending_rgb: list[tuple[int, float, object, np.ndarray, float]] = []
         self._last_depth_stamp_s: float | None = None
-        self._imu_queue: collections.deque = collections.deque(maxlen=4096)
+        self._imu_queue: collections.deque = collections.deque(maxlen=8192)
         self._last_image_stamp_ns: int | None = None
-        self._last_imu_stamp_ns: int | None = None
+        self._last_imu_rx_stamp_ns: int | None = None
+        self._imu_latest_stamp_ns: int | None = None
         self._warned_depth = False
         self._warned_imu = False
         self._warned_rgb = False
@@ -233,6 +241,7 @@ class CuVSLAMAdapter(Node):
         self._diag = {
             'rgb_rx': 0, 'depth_rx': 0, 'depth_drop': 0, 'pairs': 0, 'rgb_drop': 0,
             'imu_rx': 0, 'imu_sent': 0, 'imu_late': 0, 'track_none': 0,
+            'imu_wait_timeouts': 0,
             'last_pair_ns': None, 'last_imu_ns': None,
             'max_img_gap_s': 0.0, 'max_imu_gap_s': 0.0,
         }
@@ -243,7 +252,7 @@ class CuVSLAMAdapter(Node):
         # bridges publish reliable.
         sensor_qos = QoSProfile(
             history=QoSHistoryPolicy.KEEP_LAST,
-            depth=5,
+            depth=10,
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.VOLATILE,
         )
@@ -267,6 +276,11 @@ class CuVSLAMAdapter(Node):
         )
         self.create_timer(0.05, self._on_health_timer)
         self.create_timer(self.tf_refresh_period_s, self._on_tf_refresh)
+        # Tracking runs from a timer in the default callback group (never inside
+        # the image subscription callbacks), so queued IMU messages are delivered
+        # between frames; a timer tick only processes frames whose IMU coverage
+        # has already been received.
+        self.create_timer(0.02, self._on_track_timer)
         self.get_logger().info(
             f'cuVSLAM adapter ready: camera_frame={self.camera_frame}, imu_frame={self.imu_frame}, '
             f'map_save_dir={self.map_save_dir}'
@@ -289,19 +303,17 @@ class CuVSLAMAdapter(Node):
         self._diag['depth_rx'] += 1
         if self._depth_frames.add(stamp_s, depth_m_to_mm(arr)):
             self._last_depth_stamp_s = stamp_s
-            self._drain_pending()
         else:
             self._diag['depth_drop'] += 1
 
     def _on_imu(self, msg: Imu) -> None:
         stamp = _stamp_ns(msg.header.stamp)
-        if self._last_image_stamp_ns is not None and stamp < self._last_image_stamp_ns:
+        self._diag['imu_rx'] += 1
+        if self._last_imu_rx_stamp_ns is not None and stamp <= self._last_imu_rx_stamp_ns:
             self._diag['imu_late'] += 1
             return
-        if self._last_imu_stamp_ns is not None and stamp < self._last_imu_stamp_ns:
-            self._diag['imu_late'] += 1
-            return
-        self._last_imu_stamp_ns = stamp
+        self._last_imu_rx_stamp_ns = stamp
+        self._imu_latest_stamp_ns = stamp
         a = msg.linear_acceleration
         g = msg.angular_velocity
         values = (a.x, a.y, a.z, g.x, g.y, g.z)
@@ -311,7 +323,6 @@ class CuVSLAMAdapter(Node):
                 self._warned_imu = True
             return
         self._imu_queue.append((stamp, a.x, a.y, a.z, g.x, g.y, g.z))
-        self._diag['imu_rx'] += 1
 
     # -------------------------------------------------------------- tracker init
     def _latest_tf(self, target: str, source: str) -> np.ndarray | None:
@@ -404,7 +415,10 @@ class CuVSLAMAdapter(Node):
     # ---------------------------------------------------------------- RGB frames
     def _flush_imu(self, image_stamp_ns: int) -> None:
         assert self._tracker is not None and self._vslam is not None
-        while self._imu_queue and self._imu_queue[0][0] < image_stamp_ns:
+        # Feed every IMU sample up to and including this camera timestamp. The
+        # tracking timer waits for IMU coverage past the frame stamp before
+        # calling this, so no sample between frames is skipped.
+        while self._imu_queue and self._imu_queue[0][0] <= image_stamp_ns:
             stamp, ax, ay, az, gx, gy, gz = self._imu_queue.popleft()
             if self._last_image_stamp_ns is not None and stamp < self._last_image_stamp_ns:
                 self._diag['imu_late'] += 1
@@ -422,9 +436,6 @@ class CuVSLAMAdapter(Node):
                 if gap_imu_s > d['max_imu_gap_s']:
                     d['max_imu_gap_s'] = gap_imu_s
             d['last_imu_ns'] = int(stamp)
-        # Drop anything at or before this image stamp so it cannot be reused later.
-        while self._imu_queue and self._imu_queue[0][0] <= image_stamp_ns:
-            self._imu_queue.popleft()
 
     def _on_rgb(self, msg: Image) -> None:
         stamp_ns = _stamp_ns(msg.header.stamp)
@@ -438,9 +449,13 @@ class CuVSLAMAdapter(Node):
                     f'RGB image must be rgb8/bgr8, got {msg.encoding!r}; dropping frame')
             return
         self._diag['rgb_rx'] += 1
-        self._pending_rgb.append((stamp_ns, _stamp_seconds(msg.header.stamp), msg.header.stamp, rgb))
-        if len(self._pending_rgb) > 8:
-            self._pending_rgb = self._pending_rgb[-8:]
+        self._pending_rgb.append(
+            (stamp_ns, _stamp_seconds(msg.header.stamp), msg.header.stamp, rgb, time.monotonic())
+        )
+        if len(self._pending_rgb) > 64:
+            self._pending_rgb = self._pending_rgb[-64:]
+
+    def _on_track_timer(self) -> None:
         self._drain_pending()
 
     def _drain_pending(self) -> None:
@@ -449,13 +464,24 @@ class CuVSLAMAdapter(Node):
             return
         assert self._tracker is not None and self._T_base_from_cam is not None
         self._pending_rgb.sort(key=lambda entry: entry[0])
-        remaining: list[tuple[int, float, object, np.ndarray]] = []
+        remaining: list[tuple[int, float, object, np.ndarray, float]] = []
         tol = self.depth_sync_tolerance_s
-        for entry in self._pending_rgb:
-            stamp_ns, stamp_s, stamp_msg, rgb = entry
+        for index, entry in enumerate(self._pending_rgb):
+            stamp_ns, stamp_s, stamp_msg, rgb, arrival_wall = entry
             if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
                 self._diag['rgb_drop'] += 1
                 continue
+            # Wait until an IMU sample at or after this frame's stamp has been
+            # received, so no queued IMU sample between frames is lost.
+            imu_ready = (
+                self._imu_latest_stamp_ns is not None and self._imu_latest_stamp_ns >= stamp_ns
+            )
+            if not imu_ready:
+                if time.monotonic() - arrival_wall < self.imu_ready_timeout_s:
+                    remaining.append(entry)
+                    remaining.extend(self._pending_rgb[index + 1:])
+                    break
+                self._diag['imu_wait_timeouts'] += 1
             depth_mm = self._depth_frames.take_match(stamp_s)
             if depth_mm is None:
                 if self._last_depth_stamp_s is not None and stamp_s < self._last_depth_stamp_s - tol:
@@ -464,6 +490,8 @@ class CuVSLAMAdapter(Node):
                     self._diag['rgb_drop'] += 1
                 else:
                     remaining.append(entry)
+                    remaining.extend(self._pending_rgb[index + 1:])
+                    break
                 continue
             if depth_mm.shape[:2] != rgb.shape[:2]:
                 self.get_logger().warn(
@@ -486,10 +514,11 @@ class CuVSLAMAdapter(Node):
                     f"cuVSLAM input: pairs={d['pairs']} rgb_rx={d['rgb_rx']} depth_rx={d['depth_rx']} "
                     f"rgb_drop={d['rgb_drop']} depth_drop={d['depth_drop']} imu_rx={d['imu_rx']} "
                     f"imu_sent={d['imu_sent']} imu_late={d['imu_late']} "
+                    f"imu_wait_timeouts={d['imu_wait_timeouts']} "
                     f"track_none={d['track_none']} max_img_gap={d['max_img_gap_s']:.3f}s "
                     f"max_imu_gap={d['max_imu_gap_s']:.3f}s"
                 )
-        self._pending_rgb = remaining[-8:]
+        self._pending_rgb = remaining[-64:]
 
     def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
         assert self._tracker is not None and self._T_base_from_cam is not None
@@ -572,7 +601,7 @@ class CuVSLAMAdapter(Node):
             return
         now = self.get_clock().now()
         now_s = now.nanoseconds * 1e-9
-        if now_s - self._last_pose_stamp_s > 0.25:
+        if now_s - self._last_pose_stamp_s > self.tf_refresh_max_age_s:
             return
         if now.nanoseconds <= self._last_tf_stamp_ns:
             return

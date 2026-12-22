@@ -107,7 +107,9 @@ local_costmap:
       width: 6
       height: 6
       resolution: 0.05
-      robot_radius: 0.35
+      # 0.40 m local inscribed footprint (actual robot radius 0.35 m plus
+      # margin; inside the 0.45 m collision-monitor stop zone).
+      robot_radius: 0.40
       transform_tolerance: 0.3
       plugins:
       - obstacle_layer
@@ -140,7 +142,11 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      robot_radius: 0.35
+      # Keep global plans at least 0.50 m from mapped obstacles/unknown cells
+      # (SmacPlanner2D treats the inscribed radius as lethal). 0.35 m let paths
+      # hug shelf corners at ~0.41 m, inside the collision-monitor SlowdownZone
+      # and near the 0.45 m StopZone (TEST-0023).
+      robot_radius: 0.50
       resolution: 0.05
       track_unknown_space: true
       transform_tolerance: 0.5
