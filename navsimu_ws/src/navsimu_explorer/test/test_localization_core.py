@@ -95,3 +95,54 @@ def test_anchor_base_pose_is_identity_at_start_and_conjugates_rig_motion():
     # Motion expressed in base axes: +1.0 m along base x, -0.5 m along base y, no yaw change.
     np.testing.assert_allclose(got[:3, 3], [1.0, -0.5, 0.0], atol=1e-9)
     np.testing.assert_allclose(got[:3, :3], np.eye(3), atol=1e-9)
+
+
+def _pose_xy_yaw(x, y, yaw):
+    import math
+
+    c, s = math.cos(yaw), math.sin(yaw)
+    t = np.eye(4)
+    t[:3, :3] = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    t[:3, 3] = [x, y, 0.0]
+    return t
+
+
+def test_slam_origin_aligner_uses_odom_until_slam_pose_moves_and_latches():
+    from navsimu_explorer.localization_core import SlamOriginAligner
+
+    aligner = SlamOriginAligner()
+    # Robot moves 0.5 m and yaws 0.05 rad while cuVSLAM's async SLAM pose is
+    # still the identity placeholder.
+    odom_keyframe = _pose_xy_yaw(0.5, 0.0, 0.05)
+    for frac in (0.0, 0.4, 1.0):
+        odom = _pose_xy_yaw(0.5 * frac, 0.0, 0.05 * frac)
+        got = aligner.update(odom, np.eye(4))
+        np.testing.assert_allclose(got, odom, atol=1e-12)
+        assert not aligner.initialized
+
+    # First keyframe becomes the raw SLAM origin; the next frame reports the
+    # odometry delta relative to that keyframe, so the aligner must recover the
+    # full pose relative to the tracker start, not lose the first 0.5 m.
+    odom_after = _pose_xy_yaw(0.6, 0.02, 0.07)
+    raw_after = np.linalg.inv(odom_keyframe) @ odom_after
+    got = aligner.update(odom_after, raw_after)
+    np.testing.assert_allclose(got, odom_after, atol=1e-9)
+    assert aligner.initialized
+
+    # Once latched, SLAM corrections are preserved: a later pose shifted by the
+    # aligner's offset is not overwritten by odometry.
+    raw_later = np.linalg.inv(odom_keyframe) @ _pose_xy_yaw(1.0, 0.1, 0.10)
+    got_later = aligner.update(_pose_xy_yaw(1.1, 0.1, 0.10), raw_later)
+    np.testing.assert_allclose(got_later, _pose_xy_yaw(1.0, 0.1, 0.10), atol=1e-9)
+
+
+def test_slam_origin_aligner_latches_identity_when_slam_starts_at_origin():
+    from navsimu_explorer.localization_core import SlamOriginAligner
+
+    aligner = SlamOriginAligner()
+    assert not aligner.initialized
+    first = _pose_xy_yaw(0.03, 0.0, 0.01)
+    got = aligner.update(first, first)
+    np.testing.assert_allclose(got, first, atol=1e-12)
+    assert aligner.initialized
+    np.testing.assert_allclose(aligner.offset, np.eye(4), atol=1e-12)

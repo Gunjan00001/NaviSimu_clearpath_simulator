@@ -129,6 +129,55 @@ def anchor_base_pose(world_from_rig: np.ndarray, base_from_cam: np.ndarray) -> n
     return base_from_cam @ world_from_rig @ np.linalg.inv(base_from_cam)
 
 
+class SlamOriginAligner:
+    """Align cuVSLAM's asynchronously initialized SLAM world to the odometry start frame.
+
+    PyCuVSLAM v17's ``Tracker.track`` returns ``slam_pose`` from
+    ``Slam.GetPose``, which is exactly identity while the background SLAM
+    thread has not yet processed its first keyframe. The first processed
+    keyframe then defines the SLAM world origin at the robot's *current* pose.
+    If the robot moved after tracker initialization but before that keyframe
+    was processed (observed live: 0.48 m and 2.8 deg in the first 1.1 s), the
+    SLAM pose silently loses that initial motion.
+
+    Until the SLAM pose first becomes non-identity, return the cuVSLAM
+    odometry pose expressed in the tracker-start base frame (same localizer,
+    no jump). On the first non-identity SLAM pose, latch the rigid transform
+    that aligns it with the odometry pose; apply that fixed transform to all
+    subsequent SLAM poses so SLAM corrections and loop closures still show up
+    in the map frame.
+    """
+
+    def __init__(self, identity_eps: float = 1e-6) -> None:
+        self.identity_eps = float(identity_eps)
+        self.offset: np.ndarray | None = None
+
+    @property
+    def initialized(self) -> bool:
+        return self.offset is not None
+
+    def _is_identity(self, t: np.ndarray) -> bool:
+        t = np.asarray(t, dtype=np.float64)
+        return bool(
+            np.isfinite(t).all()
+            and np.linalg.norm(t[:3, 3]) <= self.identity_eps
+            and np.linalg.norm(t[:3, :3] - np.eye(3)) <= self.identity_eps
+        )
+
+    def update(self, odom_base: np.ndarray, slam_base: np.ndarray) -> np.ndarray:
+        """Return the map-frame base pose for one cuVSLAM frame."""
+        odom_base = np.asarray(odom_base, dtype=np.float64)
+        slam_base = np.asarray(slam_base, dtype=np.float64)
+        if self.offset is None:
+            if self._is_identity(slam_base):
+                return odom_base.copy()
+            offset = np.eye(4, dtype=np.float64)
+            offset[:3, :3] = odom_base[:3, :3] @ slam_base[:3, :3].T
+            offset[:3, 3] = odom_base[:3, 3] - offset[:3, :3] @ slam_base[:3, 3]
+            self.offset = offset
+        return self.offset @ slam_base
+
+
 def depth_m_to_mm(depth_m: np.ndarray) -> np.ndarray:
     """Convert float32 depth in metres to cuVSLAM uint16 millimetres.
 

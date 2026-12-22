@@ -40,6 +40,7 @@ from .localization_core import (
     INITIALIZING,
     DepthFrameBuffer,
     LocalizationHealth,
+    SlamOriginAligner,
     anchor_base_pose,
     depth_m_to_mm,
 )
@@ -213,6 +214,7 @@ class CuVSLAMAdapter(Node):
 
         self._tracker = None
         self._vslam = None
+        self._slam_aligner = SlamOriginAligner()
         self._T_base_from_cam: np.ndarray | None = None
         self._camera_info: CameraInfo | None = None
         self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=16)
@@ -509,7 +511,15 @@ class CuVSLAMAdapter(Node):
         # Express both poses in the base_link start frame so map/odom are
         # identity at the robot's initial pose (required by mapper/evaluator).
         t_odom_base = anchor_base_pose(t_odom_rig, self._T_base_from_cam)
-        t_map_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
+        t_slam_raw_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
+        was_initialized = self._slam_aligner.initialized
+        t_map_base = self._slam_aligner.update(t_odom_base, t_slam_raw_base)
+        if not was_initialized and self._slam_aligner.initialized:
+            off = self._slam_aligner.offset
+            self.get_logger().info(
+                'cuVSLAM SLAM pose initialized; aligned its origin to odometry start frame '
+                f'(offset t=({off[0, 3]:+.3f}, {off[1, 3]:+.3f}, {off[2, 3]:+.3f}))'
+            )
         t_map_odom = t_map_base @ _invert(t_odom_base)
 
         stamp = stamp_msg
