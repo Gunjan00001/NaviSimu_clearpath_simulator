@@ -2,7 +2,7 @@
 
 A wheeled Clearpath robot starts at the centre of a simulated warehouse with no map, explores every reachable area using only its sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
 
-**Status (branch `build/foundation`):** foundation code is written for all three packages: mapper/frontier/mission/evaluator logic, ROS nodes, Nav2/safety configs, launch files, a provisional J100 overlay (10 Hz 360° LiDAR, 100 Hz IMU, contact sensors), the aligned reference map from `clearpath_nav2_demos`, and the acceptance harness. **Verified on this cluster so far** (`failure.md` TEST-0007–TEST-0010): project-local RoboStack/pixi (ROS 2 Jazzy, Gazebo Harmonic, Nav2) build, simulation bring-up and 7-check sensor contract on the login node, stamped `/cmd_vel` driving with evaluation ground-truth/contact recording, and real cuVSLAM 17.0.1 Multisensor (RGB-D + IMU) localization on the GPU node replayed from a recorded warehouse sensor bag (739 poses over 25.4 s simulated, ATE RMSE 0.0099 m, 100% `TRACKING` samples after acquisition, native map saved). **Still pending:** live Phase 0 gate, live mapper/Nav2/mission stack, and the three full warehouse acceptance runs (TEST-0006/TEST-0011). Do not tag `v0.1.0` until those pass.
+**Status (branch `build/foundation`):** foundation code is implemented for the mapper/frontier/mission/evaluator logic, ROS nodes, Nav2/safety configs, launch files, provisional J100 overlay (10 Hz 360° LiDAR, 100 Hz IMU, 30 Hz RGB-D + 100 Hz IMU, contact sensors), aligned reference map from `clearpath_nav2_demos`, and acceptance harness. **Verified on this cluster so far:** login-node RoboStack/pixi (ROS 2 Jazzy, Gazebo Harmonic, Nav2) build, simulation bring-up and 7-check sensor contract, stamped `/cmd_vel` driving with evaluation ground-truth/contact recording; GPU-node cuVSLAM 17.0.1 Multisensor (RGB-D + IMU) on a recorded bag (ATE 0.0099 m), the live Phase 0 gate (TEST-0012), and live full-stack smoke runs with clean input streams, collision-free navigation, both maps saved and cuVSLAM gravity initialization at rest (latest smoke results in `failure.md`). **Still pending:** three full 1800 s acceptance runs passing every gate; do not tag `v0.1.0` until those pass (see `docs/acceptance-v0.1.0.md` once recorded).
 
 ## Start here
 
@@ -26,7 +26,7 @@ cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A cu
 ## Local checks (no ROS/Gazebo needed)
 
 ```bash
-pixi run python -m pytest -q             # 65 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
+pixi run python -m pytest -q             # 68 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
 pixi run python -m compileall -q navsimu_ws/src scripts
 python -m compileall -q navsimu_ws/src scripts
 python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
@@ -78,12 +78,33 @@ Pinned external repositories are already imported read-only under `navsimu_ws/sr
 
 **cuVSLAM on the GPU node.** On `jiit-gpu01` the cuVSLAM wheel is imported inside an Ubuntu 24.04
 rootfs (Bubblewrap) because the wheel needs glibc ≥ 2.39. The runtime artifacts under `runs/`
-(`ubuntu-base-24.04.5` rootfs, `wheels/cuvslam-17.0.1+cu12…whl`, NVIDIA `cu12` library wheels) are
-git-ignored; helper PBS scripts and logs live under `runs/gpu-run/` and `runs/phase0/`. Inside the
-chroot set `PYTHONPATH`/`LD_LIBRARY_PATH` to the `.pixi` environment plus the wheel and CUDA 12
-directories, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`,
-and mount `runs/wheels/cuvslam_site` as `PYTHONPATH`. See `failure.md` TEST-0008/0010 for the
-exact commands and environment used for the GPU smoke test and recorded-bag replay.
+(`ubuntu-base-24.04.5` rootfs + Mesa, unpacked `cuvslam-17.0.1+cu12…whl`, NVIDIA `cu12` library
+wheels) are git-ignored and prepared by the tracked setup script on the login node (needs network):
+
+```bash
+bash scripts/cluster/setup_runtime.sh     # fills runs/ubuntu2404, runs/wheels/{cuvslam_site,cuda_site}
+```
+
+Reusable cluster wrappers live in `scripts/cluster/`: `bwrap_exec.sh` runs a command inside the
+Ubuntu rootfs on the GPU node (mounting the host NVIDIA driver libs, CUDA 12 wheels, project tree,
+and `cyclonedds.xml`), and PBS submission scripts use it for Phase 0, smokes, and acceptance:
+
+```bash
+# From the repository root; outputs land under runs/phase0/, runs/smoke/, runs/acceptance-<tag>/
+qsub -v RUN_TAG=live-gpu-1 scripts/cluster/run_phase0_gpu.pbs
+qsub -v RUN_TAG=smoke1,TIME_LIMIT=180 scripts/cluster/run_smoke_gpu.pbs
+qsub -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
+```
+
+The GPU-node chroot sets `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `CYCLONEDDS_URI` to
+`cyclonedds.xml` (`MaxAutoParticipantIndex=200`), and `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`.
+`bwrap_exec.sh` uses `scripts/cluster/cyclonedds.xml` (override with `NAVSIMU_CYCLONEDDS_XML`)
+and supports `NAVSIMU_RUNTIME_DIR`/`NAVSIMU_UBUNTU_ROOT`/`NAVSIMU_WHEEL_SITE`/`NAVSIMU_CUDA_SITE`
+overrides if the runtime artifacts live elsewhere.
+If the GPU node has fewer free CPUs than a PBS script requests, override the select on `qsub`,
+e.g. `qsub -l select=1:ncpus=3:ngpus=1:mem=16gb ...` (or edit the script's `#PBS -l` line).
+See `failure.md` TEST-0008/0010/0012 for the Phase 0 GPU smoke, recorded-bag replay and live
+evidence; debug scripts and logs stay under `runs/gpu-run/` and `runs/phase0/` (git-ignored).
 
 ### Alternative: native Ubuntu 24.04 host (design target)
 
@@ -141,7 +162,12 @@ Wheel contact sensors report continuous contact with `ground_plane`; `eval_recor
 runs `navsimu_eval contacts_filter` to drop ground-plane pairs, so `/navsimu/contacts` and
 `collisions.csv` contain obstacle contacts only. The canonical camera/LiDAR/IMU bridges publish
 reliable QoS; the cuVSLAM adapter and contract checker subscribe reliably (best-effort sensor QoS
-dropped large image frames on the 1-CPU GPU-node chroot, see `failure.md` TEST-0009/0010).
+dropped large image frames on the 1-CPU GPU-node chroot, see `failure.md` TEST-0009/0010). The
+camera overlay keeps the pinned 30 Hz RGB-D rate; the adapter buffers RGB and depth and pairs
+exact stamps (`depth_sync_tolerance_s: 0.01` sim s), processes frames from a 50 Hz timer after the
+IMU stream covers the frame stamp, forces startup keyframes only in cuVSLAM Odometry until
+`get_last_gravity()` succeeds at rest, and withholds `/navsimu/localization/status == TRACKING`
+until then so the mission/Nav2 do not move during IMU gravity/bias initialization.
 
 ### Task 2 — cuVSLAM Phase 0 gate (must pass before trusting later phases)
 
