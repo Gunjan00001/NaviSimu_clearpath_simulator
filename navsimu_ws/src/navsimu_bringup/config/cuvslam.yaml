@@ -28,6 +28,9 @@ cuvslam_adapter:
     # 0 = keep every SLAM keyframe (no pruning during a 30 minute run).
     slam_max_map_size: 0
     async_sba: true
+    use_motion_model: true
+    use_slam: true
+    slam_sync_mode: false
     use_imu: true
     imu_lever_arm: true
     cuvslam_verbosity: 3  # TEST diag

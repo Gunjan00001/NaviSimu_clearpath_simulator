@@ -169,6 +169,9 @@ class CuVSLAMAdapter(Node):
             # Experimental/diagnostic toggle for odometry bundle adjustment;
             # default matches the pinned Tracker wrapper (async_sba=True).
             'async_sba': True,
+            'use_motion_model': True,
+            'use_slam': True,
+            'slam_sync_mode': False,
             # Diagnostic toggle: attach the IMU to the cuVSLAM rig (contract
             # requires true in production).
             'use_imu': True,
@@ -216,6 +219,9 @@ class CuVSLAMAdapter(Node):
         self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
         self.slam_max_map_size = int(p('slam_max_map_size'))
         self.async_sba = bool(p('async_sba'))
+        self.use_motion_model = bool(p('use_motion_model'))
+        self.use_slam = bool(p('use_slam'))
+        self.slam_sync_mode = bool(p('slam_sync_mode'))
         self.use_imu = bool(p('use_imu'))
         self.imu_lever_arm = bool(p('imu_lever_arm'))
         self.startup_force_enabled = bool(p('startup_force_enabled'))
@@ -460,6 +466,7 @@ class CuVSLAMAdapter(Node):
                 enable_final_landmarks_export=False,
                 rectified_stereo_camera=False,
                 async_sba=self.async_sba,
+                use_motion_model=self.use_motion_model,
             )
             self.get_logger().info(
                 'cuVSLAM rig_from_imu translation=({:+.3f}, {:+.3f}, {:+.3f})'.format(
@@ -469,11 +476,13 @@ class CuVSLAMAdapter(Node):
             # Match Tracker.__init__: SLAM needs odometry observations/landmarks.
             odom_cfg.enable_observations_export = True
             odom_cfg.enable_landmarks_export = True
-            slam_cfg = vslam.Tracker.SlamConfig(sync_mode=False, max_map_size=self.slam_max_map_size)
+            slam_cfg = vslam.Tracker.SlamConfig(
+                sync_mode=self.slam_sync_mode, max_map_size=self.slam_max_map_size
+            )
             # The release wheel's top-level package re-exports Tracker and
             # calibration types; Odometry/Slam live in cuvslam.core (pycuvslam).
             odom = vslam.core.Odometry(rig, odom_cfg)
-            slam = vslam.core.Slam(rig, odom.get_primary_cameras(), slam_cfg)
+            slam = vslam.core.Slam(rig, odom.get_primary_cameras(), slam_cfg) if self.use_slam else None
             self._odom = odom
             self._slam = slam
             self._vslam = vslam
