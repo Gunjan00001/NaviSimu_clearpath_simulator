@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 8 |
-| FAIL | 4 |
+| FAIL | 5 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -53,6 +53,7 @@ _Last updated: 2026-12-22_
 | TEST-0014 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS jobs 22004–22006, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 runtime smoke attempts | Full mission smoke on GPU chroot: CycloneDDS participants, Nav2 costmap params, Nav2 startup gate | FAIL |
 | TEST-0015 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS job 22008, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 full mission smoke (45 s cap) | End-to-end sim + cuVSLAM + mapper + Nav2 + mission + eval recording + save + evaluator | FAIL |
 | TEST-0016 | 2026-12-22 | f74fea8 | `jiit-gpu01` PBS job 22010, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 6 smoke retest (120 s cap) | Full mission smoke after save_map concurrency fix; save/maps_saved + evaluator | PASS |
+| TEST-0017 | 2026-12-22 | 8d4c063 | `jiit-gpu01` PBS job 22012, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 smoke with TF refresh + faster planner (180 s cap) | Exploration recovery after TF refresh; collision-monitor zone shape | FAIL |
 
 ## Entry template
 
@@ -412,4 +413,24 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke6/run/acceptance-20261222T035542Z-seed11/{launch.log,summary.json,report.json,map.pgm,map.yaml,trajectory.csv,ground_truth.csv,collisions.csv,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke6/gpu.log`.
 - **Cause / fix:** none for save (f74fea8 verified). Follow-up performance/TF fixes in 8d4c063 (frontier planner component filtering, distance-ordered candidate LOS with early stop, gain cache, vectorized-candidate rewrite; cuVSLAM adapter re-stamps latest map→odom→base_link every 0.02 sim s for up to 0.25 s after the last pose so scan-time TF lookups are bracketed).
 - **Next step / retest ID:** TEST-0017 (smoke with 8d4c063) then TEST-0018 (acceptance).
+
+
+### TEST-0017 — 180 s smoke with TF refresh + optimized planner (FAIL: square StopZone corner deadlock)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (robot deadlocked against a mapped obstacle by the all-around square StopZone; TF invalid-source drops and planner stalls gone)
+- **Commit:** 8d4c063 (tested), polygon fix in 9370df4
+- **Host:** `jiit-gpu01` PBS job 22012 (4 cpus/1 gpu/16 GB, 1 h), Ubuntu 24.04 rootfs + Bubblewrap, A100, headless Mesa EGL, CycloneDDS config.
+- **Plan area / phase:** Tasks 3, 4, 6 smoke (180 s cap) after planner optimization and TF refresh
+- **Retest of:** TEST-0016
+- **Command / check:** `qsub -v RUN_TAG=smoke7,TIME_LIMIT=180 runs/gpu-run/smoke.pbs` -> `run_acceptance.py --seeds 11 --time-limit-s 180`.
+- **Expected:** Robot continues exploring across several goals without collision-monitor deadlock; both maps saved; collisions 0; improved coverage at 180 s cap.
+- **Actual:**
+  - Planner became much faster: EXPLORE at 1797912591.8 → first goal sent at 1797912592.97 (~1.1 s wall), versus ~6–10 s before; Nav2 gate active before mission start; TF refresh removed the `collision_monitor` "extrapolation into future/invalid source" stops (none logged).
+  - Goal seq=1 `(-2.95,-1.45)` reached (1797912646) and completed; seq=2 `(-10.95,-0.95)` replaced by seq=3 `(-1.45,-10.95)` (score 36.82 vs 24.80); robot drove to `(-3.667,-3.866)` at sim 48, then at wall 1797912714 `collision_monitor: Robot to stop due to StopZone polygon`; ground truth stayed frozen at that pose for the rest of the observed run (sim 48→55+, ~7 sim s / 25 s wall) with no `Robot to continue normal operation`.
+  - Why: StopZone was a square with vertices `(±0.45, ±0.45)` (corner radius 0.636 m) while the planner's reported clearance is radial 0.5 m (`robot_radius 0.35 + safety_margin 0.15`) on a 0.1 m conservative grid. Passing an obstacle diagonally at 0.50–0.63 m keeps the planner happy but places scan points inside the square's corner; collision_monitor then zeros every commanded velocity, including any rotation/recovery, because the all-around polygon still contains the obstacle → permanent deadlock with zero contacts.
+  - Mapper still logs occasional `Mapper waiting for map -> scan TF at scan stamps` (skipped scans are required by the no-extrapolation rule; map still grows). Sim factor ≈ 0.27–0.34× on 4 CPUs. Job was stopped once the deadlock was diagnosed; no summary.json in `smoke7`.
+- **Evidence:** `runs/gpu-run/smoke-smoke7/run/acceptance-20261222T040903Z-seed11/{launch.log,ground_truth.csv,collisions.csv}`; `runs/gpu-run/smoke-smoke7/gpu.log`; planner benchmark `choose_goal(0,0)` on smoke5 map: 29.39 s → 3.46 s with identical `(2.05, 6.05, gain 30.92, score 29.554)`; test added in `test_safety_config.py` for polygon radii.
+- **Cause / fix:** 9370df4: replaced the square stop/slowdown polygons with 32-gons of radius 0.45 m and 0.65 m (same ±0.45/±0.65 axis extents, so `test_nav2` extents still pass: stop span 0.9 m, slowdown span 1.3 m; every vertex radius ≤ 0.4501/0.6501 m). This makes the stop zone consistent with the planner's radial 0.5 m clearance instead of reaching 0.636 m at corners. Planner optimization (exact same result) and TF refresh committed in 8d4c063.
+- **Next step / retest ID:** TEST-0018 (180 s smoke with circular polygons, job 22016), then acceptance.
 
