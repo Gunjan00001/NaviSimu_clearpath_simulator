@@ -55,6 +55,10 @@ eval_only:
   contacts: /navsimu/contacts
 overlay:
   # Sensors appended to <setup_path>/robot.urdf.xacro after Clearpath generation.
+  camera:
+    # Intel RealSense rgbd_camera update rate (contract: 640x480 RGB-D, 15-30 Hz).
+    # 15 Hz halves software-render load vs the pinned 30 Hz on the GPU chroot.
+    update_rate_hz: 15.0
   lidar:
     link: lidar2d_0_laser
     frame_id: lidar2d_0_laser

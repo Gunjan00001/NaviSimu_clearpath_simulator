@@ -153,7 +153,7 @@ class CuVSLAMAdapter(Node):
             'map_frame': 'map',
             'depth_scale_factor': 1000.0,
             'map_save_dir': '',
-            'depth_sync_tolerance_s': 0.05,
+            'depth_sync_tolerance_s': 0.01,
             'gyro_noise_density': 0.000244,
             'gyro_random_walk': 0.000019393,
             'accel_noise_density': 0.001862,
@@ -215,7 +215,9 @@ class CuVSLAMAdapter(Node):
         self._vslam = None
         self._T_base_from_cam: np.ndarray | None = None
         self._camera_info: CameraInfo | None = None
-        self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=8)
+        self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=16)
+        self._pending_rgb: list[tuple[int, float, object, np.ndarray]] = []
+        self._last_depth_stamp_s: float | None = None
         self._imu_queue: collections.deque = collections.deque(maxlen=4096)
         self._last_image_stamp_ns: int | None = None
         self._last_imu_stamp_ns: int | None = None
@@ -275,7 +277,10 @@ class CuVSLAMAdapter(Node):
             return
         # Kept in a timestamp buffer: RGB and depth arrive from separate bridges
         # and may be delivered in either order for the same frame.
-        self._depth_frames.add(_stamp_seconds(msg.header.stamp), depth_m_to_mm(arr))
+        stamp_s = _stamp_seconds(msg.header.stamp)
+        if self._depth_frames.add(stamp_s, depth_m_to_mm(arr)):
+            self._last_depth_stamp_s = stamp_s
+            self._drain_pending()
 
     def _on_imu(self, msg: Imu) -> None:
         stamp = _stamp_ns(msg.header.stamp)
@@ -402,9 +407,6 @@ class CuVSLAMAdapter(Node):
         stamp_ns = _stamp_ns(msg.header.stamp)
         if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
             return
-        if not self._try_init_tracker():
-            return
-        assert self._tracker is not None and self._T_base_from_cam is not None
         rgb = _image_array(msg, channels=3)
         if rgb is None:
             if not self._warned_rgb:
@@ -412,16 +414,41 @@ class CuVSLAMAdapter(Node):
                 self.get_logger().error(
                     f'RGB image must be rgb8/bgr8, got {msg.encoding!r}; dropping frame')
             return
-        depth_mm = self._depth_frames.take_match(_stamp_seconds(msg.header.stamp))
-        if depth_mm is None:
-            return
-        if depth_mm.shape[:2] != rgb.shape[:2]:
-            self.get_logger().warn(
-                f'RGB/depth size mismatch {rgb.shape[:2]} vs {depth_mm.shape[:2]}; dropping frame',
-                throttle_duration_sec=5.0,
-            )
-            return
+        self._pending_rgb.append((stamp_ns, _stamp_seconds(msg.header.stamp), msg.header.stamp, rgb))
+        if len(self._pending_rgb) > 8:
+            self._pending_rgb = self._pending_rgb[-8:]
+        self._drain_pending()
 
+    def _drain_pending(self) -> None:
+        """Pair pending RGB frames with same-stamp depth and track in order."""
+        if not self._pending_rgb or not self._try_init_tracker():
+            return
+        assert self._tracker is not None and self._T_base_from_cam is not None
+        self._pending_rgb.sort(key=lambda entry: entry[0])
+        remaining: list[tuple[int, float, object, np.ndarray]] = []
+        tol = self.depth_sync_tolerance_s
+        for entry in self._pending_rgb:
+            stamp_ns, stamp_s, stamp_msg, rgb = entry
+            if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
+                continue
+            if self._last_depth_stamp_s is not None and stamp_s < self._last_depth_stamp_s - tol:
+                # Its depth frame is already past; it will never be matched.
+                continue
+            depth_mm = self._depth_frames.take_match(stamp_s)
+            if depth_mm is None:
+                remaining.append(entry)
+                continue
+            if depth_mm.shape[:2] != rgb.shape[:2]:
+                self.get_logger().warn(
+                    f'RGB/depth size mismatch {rgb.shape[:2]} vs {depth_mm.shape[:2]}; dropping frame',
+                    throttle_duration_sec=5.0,
+                )
+                continue
+            self._process_frame(stamp_ns, stamp_msg, rgb, depth_mm)
+        self._pending_rgb = remaining[-8:]
+
+    def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
+        assert self._tracker is not None and self._T_base_from_cam is not None
         self._flush_imu(stamp_ns)
         self._last_image_stamp_ns = stamp_ns
         try:
@@ -442,14 +469,15 @@ class CuVSLAMAdapter(Node):
         t_map_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
         t_map_odom = t_map_base @ _invert(t_odom_base)
 
-        stamp = msg.header.stamp
+        stamp = stamp_msg
+        stamp_s = _stamp_seconds(stamp)
         tf_map_odom = TransformStamped()
         _fill_transform(tf_map_odom, self.map_frame, self.odom_frame, t_map_odom, stamp)
         tf_odom_base = TransformStamped()
         _fill_transform(tf_odom_base, self.odom_frame, self.base_frame, t_odom_base, stamp)
         self.tf_broadcaster.sendTransform([tf_map_odom, tf_odom_base])
         self._tf_pair = (tf_map_odom, tf_odom_base)
-        self._last_pose_stamp_s = _stamp_seconds(stamp)
+        self._last_pose_stamp_s = stamp_s
         self._last_tf_stamp_ns = _stamp_ns(stamp)
 
         slam_msg = PoseStamped()
@@ -477,7 +505,7 @@ class CuVSLAMAdapter(Node):
             odom_msg.twist.covariance[i] = 0.05
         self.odom_pub.publish(odom_msg)
 
-        self.health.mark_pose(_stamp_seconds(stamp))
+        self.health.mark_pose(stamp_s)
 
     def _on_tf_refresh(self) -> None:
         """Re-stamp the latest pose transforms at the current sim time.

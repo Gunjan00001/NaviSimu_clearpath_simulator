@@ -11,6 +11,9 @@ inserts one marker-delimited block of ``<gazebo>`` extensions before the closing
     at the contract rate (upstream clearpath_generator_gz hard-codes 40 Hz);
   * a 100 Hz IMU on the IMU link (upstream J100 IMU runs at 50 Hz), published on
     ``/navsimu/imu_gz``;
+  * lowers the generated RealSense rgbd_camera xacro rate to the contract
+    camera rate (default 15 Hz instead of the pinned 30 Hz; the contract allows
+    15-30 Hz) to cut software-render CPU load on the GPU chroot;
   * contact sensors on the SDF links that carry the robot's collision bodies
     (base_link after fixed-joint lumping, plus the four wheel links), published
     on ``/navsimu/contacts_gz`` for evaluation collision counting.  The Gazebo
@@ -21,6 +24,7 @@ Running the script again replaces the previous block, so it is idempotent.
 """
 import argparse
 import os
+import re
 import sys
 
 import yaml
@@ -137,6 +141,14 @@ def strip_existing(text):
 def apply_overlay(xacro_text, cfg):
     """Return xacro_text with the NaviSimu overlay inserted before </robot>."""
     cleaned = strip_existing(xacro_text)
+    overlay = cfg.get('overlay', cfg.get('sensors', {}))
+    camera_rate = overlay.get('camera', {}).get('update_rate_hz')
+    if camera_rate is not None:
+        cleaned = re.sub(
+            r'(<xacro:intel_realsense\b[^>]*\bupdate_rate=")[^"]*(")',
+            lambda m: m.group(1) + _fmt(camera_rate) + m.group(2),
+            cleaned,
+        )
     closing = cleaned.rfind('</robot>')
     if closing < 0:
         raise ValueError('no closing </robot> tag in generated description')

@@ -13,7 +13,10 @@ cuvslam_adapter:
     odom_frame: odom
     map_frame: map
     depth_scale_factor: 1000.0
-    depth_sync_tolerance_s: 0.05
+    # Tight RGB/depth stamp pairing (sim seconds): Gazebo rgbd_camera emits
+    # image and depth_image with identical stamps; 10 ms accepts exact pairs
+    # and rejects the adjacent 30 Hz frame (33 ms away).
+    depth_sync_tolerance_s: 0.01
     # map_save_dir is required and is passed by localization.launch.py / full_mission.launch.py.
     gyro_noise_density: 0.000244
     gyro_random_walk: 0.000019393

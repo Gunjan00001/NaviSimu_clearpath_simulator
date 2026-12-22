@@ -18,6 +18,9 @@ BASE_XACRO = (
     '<?xml version="1.0"?>\n'
     '<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="j100">\n'
     '  <xacro:include filename="$(find clearpath_platform_description)/urdf/j100/j100.urdf.xacro"/>\n'
+    '  <xacro:intel_realsense name="camera_0" parent_link="front_0_mount" update_rate="30" image_height="480" image_width="640" model="d435">\n'
+    '    <xacro:insert_block name="origin"/>\n'
+    '  </xacro:intel_realsense>\n'
     '  <gazebo reference="imu_0_link">\n'
     '    <sensor type="imu" name="imu_0">\n'
     '      <topic>/sensors/imu_0/data_raw</topic>\n'
@@ -37,6 +40,8 @@ def test_overlay_adds_contract_sensors_and_is_idempotent():
     assert once == twice
     assert once.count(attach_overlay.BEGIN) == 1
     assert "imu_0" in once  # upstream sensor block preserved
+    # Camera xacro update_rate is lowered from the pinned 30 Hz to the configured 15 Hz.
+    assert 'name="camera_0"' in once and 'update_rate="15"' in once
 
     root = ET.fromstring(once)
     by_ref = {}
