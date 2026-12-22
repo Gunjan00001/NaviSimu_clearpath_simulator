@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 13 |
-| FAIL | 33 |
+| FAIL | 34 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -88,6 +88,7 @@ _Last updated: 2026-12-22_
 | TEST-0049 | 2026-12-22 | e787ff1 | `jiit-gpu01` PBS jobs 22318/22319, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 4 seeds 11/22 | Two concurrent full-stack runs with 30 s bond timeout | FAIL (aborted after ~11 min stuck at launch: 30/2 log lines, no advance; per-run `setup_path` isolation added in 5db0f3c) |
 | TEST-0050 | 2026-12-22 | e787ff1 | `jiit-gpu01` PBS job 22321, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 5 seed 22 | Full-stack startup under load | FAIL (spawner FATAL: could not contact /controller_manager/list_controllers within 60 s; controller_manager loaded 19 s later; robot never moved; fallback spawner added fefe36b) |
 | TEST-0051 | 2026-12-22 | e787ff1 | `jiit-gpu01` PBS jobs 22320/22323, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 5 seed 11 solo + concurrent seed 22b | Validate startup-keyframe fix live and run seed 11 | FAIL (aborted: localization fix verified live on seed 11 — startup keyframe after 2 pairs, goal 1 reached within 0.18 m — then launching second stack at 20:48:30 starved seed 11: max_img_gap 0.264 s, 3 LOST recoveries, goals 2–4 aborted, 1 viewpoint blacklisted; both canceled at 20:52) |
+| TEST-0052 | 2026-12-22 | e787ff1/5db0f3c/aee205d (aborted) | `jiit-gpu01` PBS jobs 22324/22325/22326, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 6 seeds 11/22/33 simultaneous | All three concurrent full warehouse runs with isolated setup, 30 s bond, controller fallback, startup-keyframe gate | FAIL (aborted at sim ~200 s: seed 22 and 33 moving with accurate localization and 0 collisions; seed 11 DWB deadlocked at ±0.042 rad/s due to GoalAlign vs PathAlign conflict near 180°, GoalAlign removed in fd4a955; all killed and restarted as TEST-0053) |
 
 ## Entry template
 
@@ -1072,4 +1073,19 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/acceptance-accept5-s11/runs/acceptance-20261222T202201Z-seed11/{launch.log,ground_truth.csv,collisions.csv}`, `runs/acceptance-accept5-s22b/runs/.../launch.log`, `runs/acceptance-accept5-s22b/gpu.log`.
 - **Cause / diagnosis:** The RGB-D-only startup keyframe gate fixed the live yaw-frame bug: with the origin keyframe committed at rest, frame alignment matched ground truth (goal 1 reached within 0.18 m, no 0.134 rad offset). However, starting a second full stack while one was exploring starved the running stack on the shared node: camera rendering gaps up to 0.264 s sim caused localization health LOST and Nav2 goal aborts; this is independent of localization math. Running full stacks concurrently on this node is unreliable even with 30 s lifecycle bond timeout; acceptance must run seeds with minimal concurrent startup interference.
 - **Next step / retest ID:** TEST-0052 — launch all three acceptance seeds together with isolated `setup_path` (5db0f3c), 30 s bond timeout (e787ff1), and `ensure_controllers` fallback (fefe36b) so all startup storms happen before any mission is moving, and leave them undisturbed.
+
+### TEST-0052 — Acceptance attempt 6 seeds 11/22/33 simultaneous: DWB GoalAlign/PathAlign deadlock on seed 11 (FAIL: aborted)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (aborted mid-run after fixing a DWB critic deadlock)
+- **Commit:** e787ff1 + 5db0f3c + fefe36b/aee205d (runs started 20:52:20 UTC; jobs 22324/22325/22326, domains 91/92/93)
+- **Host:** `jiit-gpu01` PBS jobs 22324 (seed 11), 22325 (seed 22), 22326 (seed 33), 1 cpu / 1 gpu / 16 GB each, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 attempt 6
+- **Retest of:** TEST-0048/0049/0050/0051
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept6-s<S>,SEEDS=<S>,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=9<S>,NAVSIMU_GZ_PARTITION=navsimu_gpu_acc6s<S> ... scripts/cluster/run_acceptance_gpu.pbs` for S=11/22/33.
+- **Expected:** All three stacks boot (simultaneously so boot load overlaps), establish rest origin keyframes, activate controllers, explore to FINISHED with all gates.
+- **Actual:** All three booted concurrently (~37 min wall under node load) and each logged `cuVSLAM visual startup keyframe established after 2 pairs: obs=450 ...` and accurate localization (s22 `pairs=300 vo=(-1.788,-1.115)` vs GT around (-1.7,-1.05), 0 pose jumps, max_img_gap 0.042 s; s33 max_img_gap 2.13 s only during boot gap, then pairs=600 vo=(-2.72,-1.35) matching GT; 0 collisions in all three). Controller fallback rescue was needed for seed 33 (its upstream 60 s spawner timed out 8 s before controller_manager became ready; ran `ensure_controllers.py`/spawner via ssh helper pinned to CPU62 at 21:30:57, activating both controllers; seeds 11 and 22 upstream spawners succeeded normally). Missions: seed 22 reached goal 1 at 21:34:06, then headed to goal 2/3, GT sim >230; seed 33 reached goal 1 and headed to goal 2/3, GT sim >384; **seed 11 never moved**: mission goal 1 (-2.95,-1.45) stayed EXECUTE_GOAL, GT pose remained (0,0) for 15 min wall, `/navsimu/cmd_vel_nav` alternated only between the two smallest nonzero DWB angular samples ±0.042 rad/s (max_vel_theta 0.8 / 19 intervals), local plan was in-place rotation with near-zero translation. `controller_server` repeatedly aborted `follow_path` with `Failed to make progress` every ~20 sim s. All three jobs were canceled at 21:45 UTC (no summaries/reports).
+- **Evidence:** `runs/acceptance-accept6-s{11,22,33}/runs/acceptance-20261222T2052*/launch.log`, `ground_truth.csv`, `collisions.csv`; `runs/acceptance-accept6-s*/gpu.log`; probes under `runs/probe_*.py` and `/tmp/opencode_ensure_93.log` on GPU node.
+- **Cause / diagnosis:** Verify with probes: global plan from origin to goal starts with heading −2.839 rad (southwest) while mission goal orientation is +0.022 rad (faces frontier centroid east, opposite the approach direction). Seed 11's local costmap had free space around the robot (nearest lethal 0.85 m, footprint radius 0.45 m) but DWB's `GoalAlign` critic (weight 24) pulled heading toward the final goal yaw (+0.022) while `PathAlign` (weight 32) could not overcome it near the 180°-opposed path heading, trapping the planner at the two angular samples nearest zero (±0.042 rad/s); a tiny numeric difference let seeds 22/33 escape while seed 11 deadlocked. Also confirmed `/odom` has no publisher (controller_server subscribes it; adapter odometry twist is zero) but DWB still drives to 0.5 m/s in the healthy runs, so that was not the blocker. Fix (fd4a955): removed `GoalAlign` critic and `GoalAlign.*` entries from `nav2_params.yaml`; `RotateToGoal` still aligns final goal heading. Updated `test_safety_config.py` to assert critics {RotateToGoal, Oscillation, BaseObstacle, PathAlign, PathDist, GoalDist} and no GoalAlign.scale; 68 tests pass.
+- **Next step / retest ID:** TEST-0053 — fresh 3-seed acceptance with commit fd4a955 (accept7 jobs 22337–22339).
 
