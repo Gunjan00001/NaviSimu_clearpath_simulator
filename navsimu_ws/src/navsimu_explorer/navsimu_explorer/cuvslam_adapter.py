@@ -166,6 +166,9 @@ class CuVSLAMAdapter(Node):
             'imu_frequency_hz': 100.0,
             # cuVSLAM Slam.Config.max_map_size: 0 keeps every keyframe (no pruning).
             'slam_max_map_size': 0,
+            # Experimental/diagnostic toggle for odometry bundle adjustment;
+            # default matches the pinned Tracker wrapper (async_sba=True).
+            'async_sba': True,
             # Wall-clock wait for cuVSLAM's async save_map callback; saving the
             # SLAM DB can take >10 s on a loaded node. Tracking continues on
             # another executor thread while this service callback waits.
@@ -198,6 +201,7 @@ class CuVSLAMAdapter(Node):
             raise RuntimeError('cuvslam_adapter requires the map_save_dir parameter')
         self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
         self.slam_max_map_size = int(p('slam_max_map_size'))
+        self.async_sba = bool(p('async_sba'))
         self.save_map_timeout_s = float(p('save_map_timeout_s'))
         self.tf_refresh_period_s = float(p('tf_refresh_period_s'))
         self.tf_refresh_max_age_s = float(p('tf_refresh_max_age_s'))
@@ -409,7 +413,7 @@ class CuVSLAMAdapter(Node):
                 multisensor_settings=settings,
                 enable_final_landmarks_export=False,
                 rectified_stereo_camera=False,
-                async_sba=True,
+                async_sba=self.async_sba,
             )
             # Match Tracker.__init__: SLAM needs odometry observations/landmarks.
             odom_cfg.enable_observations_export = True
