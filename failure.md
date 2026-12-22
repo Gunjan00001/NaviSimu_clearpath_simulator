@@ -28,8 +28,8 @@ _Last updated: 2026-12-22_
 
 | Result | Count |
 |---|---|
-| PASS | 6 |
-| FAIL | 2 |
+| PASS | 7 |
+| FAIL | 3 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -49,6 +49,8 @@ _Last updated: 2026-12-22_
 | TEST-0010 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS job 21994, Ubuntu 24.04 rootfs, A100 | Task 2 adapter replay retest | Recorded warehouse bag through adapter: TRACKING, pose accuracy, save_map | PASS |
 | TEST-0011 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS jobs 21995–21999, Ubuntu 24.04 rootfs, A100 | Task 1 simulation bring-up in chroot | Headless OGRE2 rendering, sim launch, live sensor contract on GPU node | FAIL |
 | TEST-0012 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS jobs 22001–22002, Ubuntu 24.04 rootfs, A100 | Task 2 / Phase 0 gate (live) | Live sim + cuVSLAM adapter, out-and-back teleop loop, tracking, TF, save_map | PASS |
+| TEST-0013 | 2026-12-22 | 56acdba | `jiit-gpu01` PBS job 22003 (contract phase), Ubuntu 24.04 rootfs, A100 | Task 1 contract retest in chroot | Live simulation sensor contract on GPU node with reliable QoS | PASS |
+| TEST-0014 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS jobs 22004–22006, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 runtime smoke attempts | Full mission smoke on GPU chroot: CycloneDDS participants, Nav2 costmap params, Nav2 startup gate | FAIL |
 
 ## Entry template
 
@@ -335,3 +337,38 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / fix:** none (PASS); harness criterion fixed as noted.
 - **Not covered:** mapper node, Nav2/safety chain, mission node, full mission smoke and acceptance.
 - **Next step / retest ID:** TEST-0013 (full stack smoke on GPU chroot) and TEST-0014 (acceptance).
+
+### TEST-0013 — Task 1 sensor contract retest inside the GPU-node chroot (PASS)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS
+- **Commit:** 56acdba
+- **Host:** `jiit-gpu01` PBS job 22003 (contract phase), 1 cpu/1 gpu/8 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100, headless Mesa EGL software rendering, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `ROS_DOMAIN_ID=84`, `GZ_PARTITION=navsimu_gpu_smoke`, `LIBGL_ALWAYS_SOFTWARE=1`, `/dev/dri` hidden.
+- **Plan area / phase:** Task 1 (simulation bring-up and sensor contract) on the GPU-node runtime used for cuVSLAM/acceptance
+- **Retest of:** TEST-0011
+- **Command / check:** `runs/gpu-run/bwrap_exec.sh bash runs/gpu-run/contract_inside.sh` inside PBS job 22003: `ros2 launch navsimu_bringup sim.launch.py headless:=true seed:=11`, wait for platform controller, `python navsimu_ws/src/navsimu_bringup/scripts/check_contract.py` (reliable subscriptions).
+- **Expected:** Sim spawns, controllers activate, 7 PASS lines, exit code 0.
+- **Actual:** `READY after 42s`; `PASS clock: advanced 0.50 s`, `PASS rgb: encoding=rgb8`, `PASS depth: encoding=32FC1`, `PASS camera_info: fx=443.5300081599877`, `PASS imu: finite angular velocity/acceleration`, `PASS scan: span=360.0 deg range_max=25.00`, `PASS wheel_odom: present`; `CONTRACT_RC=0`, `CONTRACT_INSIDE_DONE rc=0`, `CONTRACT_WRAPPER_RC=0`.
+- **Evidence:** `runs/gpu-run/contract-gpu/contract.txt`, `runs/gpu-run/contract-gpu/launch.log`, `runs/gpu-run/smoke-smoke1/gpu.log` (contract phase).
+- **Cause / fix:** `check_contract.py` changed from BEST_EFFORT to RELIABLE subscriptions (commit 56acdba); no other change needed.
+- **Next step / retest ID:** TEST-0014 (full mission smoke) / TEST-0015 (acceptance).
+
+### TEST-0014 — Full-stack mission smoke attempts on the GPU-node chroot (FAIL; fixed in a6a6802 + uncommitted gate tweak)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (three startup defects found and fixed; smoke run still incomplete when job was cut for the 4-CPU retest)
+- **Commit:** a6a6802 (gates and fixes); working tree also contains the simplified gate (no /map wait)
+- **Host:** `jiit-gpu01` PBS jobs 22003 (smoke1), 22004 (smoke2), 22005 (smoke3), 22006 (smoke4), Ubuntu 24.04 rootfs + Bubblewrap, A100, 1 cpu / 1 gpu / 8 GB, headless Mesa EGL, CycloneDDS.
+- **Plan area / phase:** Task 3 mapper, Task 4 Nav2/safety chain, Task 6 mission smoke (capped 45 s)
+- **Retest of:** none (first full-stack attempts)
+- **Command / check:** `qsub -v RUN_TAG=smokeN runs/gpu-run/smoke.pbs` -> `scripts/run_acceptance.py --seeds 11 --time-limit-s 45.0 --timeout-s 1500 --out-root runs/gpu-run/smoke-smokeN/run` inside `bwrap_exec.sh`.
+- **Expected:** Full mission starts, cuVSLAM TRACKING, mapper publishes /map, Nav2 activates, mission sends a goal accepted by Nav2, robot drives, 45 s cap saves maps + summary, evaluator runs.
+- **Actual:**
+  - smoke1 (job 22003): contract phase passed 7/7 (TEST-0013), but full mission aborted at startup with `Failed to find a free participant index for domain 84` from CycloneDDS (`MaxAutoParticipantIndex` default too small for the ~30-node full stack) — joy_node respawned in a loop, bridges/create/spawner died, robot not spawned.
+  - smoke2 (job 22004, after adding `runs/gpu-run/cyclonedds.xml` with `MaxAutoParticipantIndex=200`): all nodes started, but `controller_server` aborted with `InvalidParameterTypeException: parameter 'height' has invalid type: Wrong parameter type, parameter {height} is of type {integer}, setting it to {double} is not allowed` (Nav2 Jazzy `costmap_2d_ros` declares `width`/`height` as integers; our YAML had `6.0` floats). `planner_server` would hit the same. Fixed `nav2_params.yaml` to `width: 6`, `height: 6` and added a type assertion to `test_safety_config.py`.
+  - smoke3 (job 22005): cuVSLAM TRACKING, mapper initialized `1200x1200` grid, mission entered EXPLORE, sent goal `(-2.95,-1.45)` (score 44.24), but Nav2's bt_navigator rejected with `Action server is inactive`; lifecycle_manager was stuck at `Activating controller_server` because local_costmap activation waited for `map->odom->base_link` TF that only appeared when cuVSLAM started tracking ~70 s after launch; mission blacklisted rejected viewpoints in a loop (replan every ~18 s wall at sim factor ~0.055 on 1 CPU). Local experiments (with and without delayed TF) showed lifecycle bringup works when activation does not start before TF, so `navigation.launch.py` now starts `nav2_startup_gate.py` (waits for `/navsimu/localization/status == TRACKING` and `map->base_link` TF, then calls `/lifecycle_manager_navigation/manage_nodes` STARTUP) and `lifecycle_manager_navigation.autostart` is `false`; gate verified locally (managed nodes active in ~1.6 s after conditions).
+  - smoke4 (job 22006): gate requested STARTUP at 1797911286.8, `Managed nodes are active`, `cuVSLAM tracker initialized`, `Occupancy grid initialized`, mission state EXPLORE, `Sending goal seq=1 at (-2.95,-1.45)`, `controller_server: Passing new path to controller`, controller bridge forwarding `TwistStamped` — first successful full-stack startup; job was stopped after validation to rerun with 4 CPUs (sim factor at 1 CPU ~0.055 made the 45 s capped run take ~14 min).
+- **Evidence:** `runs/gpu-run/smoke-smoke1/run/*/launch.log` (CycloneDDS participant errors), `runs/gpu-run/smoke-smoke2/run/*/launch.log` (height param), `runs/gpu-run/smoke-smoke3/run/*/launch.log` (lifecycle stuck + rejected goals), `runs/gpu-run/smoke-smoke4/run/*/launch.log` (gate + goal accepted/path), local tests `/tmp/nav_local.log`, `/tmp/nav_gate.log`.
+- **Cause / fix:** a6a6802 + gate simplification: add `runs/gpu-run/cyclonedds.xml` (`MaxAutoParticipantIndex=200`) via `CYCLONEDDS_URI` in `bwrap_exec.sh`; integer `width`/`height` in `nav2_params.yaml`; Nav2 startup gate + `autostart: false`; gate only requires TRACKING + TF (Nav2 static layer tolerates a map arriving later). `test_nav2` updated.
+- **Next step / retest ID:** TEST-0015 (4-CPU smoke run, job 22008).
+

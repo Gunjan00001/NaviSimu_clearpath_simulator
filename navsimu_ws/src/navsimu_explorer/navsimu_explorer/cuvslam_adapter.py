@@ -18,7 +18,8 @@ import threading
 
 import numpy as np
 import rclpy
-from rclpy.executors import ExternalShutdownException
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
@@ -161,7 +162,10 @@ class CuVSLAMAdapter(Node):
             'imu_frequency_hz': 100.0,
             # cuVSLAM Slam.Config.max_map_size: 0 keeps every keyframe (no pruning).
             'slam_max_map_size': 0,
-            'save_map_timeout_s': 10.0,
+            # Wall-clock wait for cuVSLAM's async save_map callback; saving the
+            # SLAM DB can take >10 s on a loaded node. Tracking continues on
+            # another executor thread while this service callback waits.
+            'save_map_timeout_s': 30.0,
             'min_imu_samples_before_first_frame': 0,
         }
         for name, value in defaults.items():
@@ -235,7 +239,14 @@ class CuVSLAMAdapter(Node):
         self.create_subscription(Image, self.depth_topic, self._on_depth, sensor_qos)
         self.create_subscription(Image, self.rgb_topic, self._on_rgb, sensor_qos)
         self.create_subscription(Imu, self.imu_topic, self._on_imu, imu_qos)
-        self.create_service(Trigger, '/navsimu/localization/save_map', self._on_save_map)
+        # Keep the potentially blocking save_map service callback off the
+        # subscription/timer callback group so camera/IMU tracking continues
+        # while the map is being written (MultiThreadedExecutor below).
+        self._save_cb_group = MutuallyExclusiveCallbackGroup()
+        self.create_service(
+            Trigger, '/navsimu/localization/save_map', self._on_save_map,
+            callback_group=self._save_cb_group,
+        )
         self.create_timer(0.05, self._on_health_timer)
         self.get_logger().info(
             f'cuVSLAM adapter ready: camera_frame={self.camera_frame}, imu_frame={self.imu_frame}, '
@@ -510,15 +521,20 @@ class CuVSLAMAdapter(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = None
+    executor = None
     try:
         node = CuVSLAMAdapter()
-        rclpy.spin(node)
+        executor = MultiThreadedExecutor(num_threads=4)
+        executor.add_node(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     except Exception as exc:
         rclpy.logging.get_logger('cuvslam_adapter').fatal(f'Adapter failed to start: {exc}')
         raise
     finally:
+        if executor is not None:
+            executor.shutdown()
         if node is not None:
             node.destroy_node()
         if rclpy.ok():

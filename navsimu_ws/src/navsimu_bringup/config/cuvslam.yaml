@@ -24,4 +24,4 @@ cuvslam_adapter:
     imu_frequency_hz: 100.0
     # 0 = keep every SLAM keyframe (no pruning during a 30 minute run).
     slam_max_map_size: 0
-    save_map_timeout_s: 10.0
+    save_map_timeout_s: 30.0
