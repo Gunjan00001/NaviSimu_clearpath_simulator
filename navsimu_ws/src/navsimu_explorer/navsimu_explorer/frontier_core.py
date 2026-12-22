@@ -18,6 +18,7 @@ from scipy import ndimage
 from .mapper_core import FREE, OCCUPIED, UNKNOWN, coarsen_occupancy
 
 _EPS = 1e-9
+_FOUR_CONN = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
 
 
 @dataclass(frozen=True)
@@ -343,9 +344,15 @@ def generate_viewpoints(
     distances: np.ndarray,
     params: PlannerParams,
     blacklist: tuple[tuple[float, float], ...] | list[tuple[float, float]] = (),
+    gain_cache: dict[tuple[int, int], float] | None = None,
+    free_labels: np.ndarray | None = None,
+    component_label: int | None = None,
 ) -> list[Viewpoint]:
     """Generate safe, reachable, non-blacklisted viewpoints for one cluster."""
     if not cluster.cells:
+        return []
+    max_candidates = max(0, int(params.max_candidates))
+    if max_candidates == 0:
         return []
     h, w = grid.occupancy.shape
     rows = [r for r, _ in cluster.cells]
@@ -358,28 +365,54 @@ def generate_viewpoints(
     step = max(1, int(round(params.candidate_lattice_m / grid.resolution_m)))
     r_start = ((r_lo + step - 1) // step) * step
     c_start = ((c_lo + step - 1) // step) * step
-
-    raw: list[tuple[float, int, int]] = []
+    origin_x, origin_y = grid.origin_xy
+    res = grid.resolution_m
+    bl = list(blacklist)
+    candidates: list[tuple[float, int, int]] = []
     for r in range(r_start, r_hi + 1, step):
+        y = origin_y + (r + 0.5) * res
         for c in range(c_start, c_hi + 1, step):
             if not passable[r, c]:
                 continue
             d = float(distances[r, c])
             if not math.isfinite(d):
                 continue
-            x, y = grid.cell_to_world(r, c)
-            if any(math.hypot(x - bx, y - by) < params.blacklist_radius_m - _EPS for bx, by in blacklist):
+            x = origin_x + (c + 0.5) * res
+            if any(math.hypot(x - bx, y - by) < params.blacklist_radius_m - _EPS for bx, by in bl):
                 continue
-            if not any(_line_of_sight(grid, (r, c), cell) for cell in cluster.cells):
-                continue
+            candidates.append((d, r, c))
+    if not candidates:
+        return []
+    if free_labels is None:
+        free_labels, _ = ndimage.label(grid.occupancy == FREE, structure=_FOUR_CONN)
+        component_label = int(free_labels[candidates[0][1], candidates[0][2]])
+    # A line of sight through FREE cells (with the corner rule) implies the two
+    # endpoints are in the same 4-connected FREE component. Every reachable
+    # candidate is in the robot's component, so cells in other components can
+    # never be visible and are skipped.
+    cells = [cell for cell in cluster.cells if int(free_labels[cell]) == int(component_label)]
+    if not cells:
+        return []
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    raw: list[tuple[float, int, int]] = []
+    for d, r, c in candidates:
+        ordered = sorted(cells, key=lambda cell: (cell[0] - r) ** 2 + (cell[1] - c) ** 2)
+        if any(_line_of_sight(grid, (r, c), cell) for cell in ordered):
             raw.append((d, r, c))
-    raw.sort(key=lambda item: (item[0], item[1], item[2]))
-    raw = raw[: max(0, int(params.max_candidates))]
+            if len(raw) >= max_candidates:
+                break
 
     viewpoints: list[Viewpoint] = []
     for d, r, c in raw:
         x, y = grid.cell_to_world(r, c)
-        gain = information_gain_m2(grid, r, c, params)
+        if gain_cache is not None:
+            key = (r, c)
+            gain = gain_cache.get(key)
+            if gain is None:
+                gain = information_gain_m2(grid, r, c, params)
+                gain_cache[key] = gain
+        else:
+            gain = information_gain_m2(grid, r, c, params)
         clr = float(clearance[r, c])
         score = score_viewpoint(gain, d, clr, params)
         yaw = math.atan2(cluster.centroid_xy[1] - y, cluster.centroid_xy[0] - x)
@@ -416,10 +449,17 @@ def choose_goal(
     min_gain = gain_threshold(params, cleanup)
     best: GoalDecision | None = None
     best_key: tuple[float, int, int, int] | None = None
+    gain_cache: dict[tuple[int, int], float] = {}
+    free_labels, _ = ndimage.label(grid.occupancy == FREE, structure=_FOUR_CONN)
+    sr, sc = grid.world_to_cell(robot_xy[0], robot_xy[1])
+    component_label = int(free_labels[sr, sc]) if (0 <= sr < grid.occupancy.shape[0] and 0 <= sc < grid.occupancy.shape[1]) else 0
     for cluster in detect_frontiers(grid):
         if len(cluster.cells) < min_cells:
             continue
-        viewpoints = generate_viewpoints(cluster, grid, passable, clearance, distances, params, blacklist)
+        viewpoints = generate_viewpoints(
+            cluster, grid, passable, clearance, distances, params, blacklist, gain_cache,
+            free_labels=free_labels, component_label=component_label,
+        )
         for vp in viewpoints:
             if vp.gain_m2 + _EPS < min_gain:
                 continue

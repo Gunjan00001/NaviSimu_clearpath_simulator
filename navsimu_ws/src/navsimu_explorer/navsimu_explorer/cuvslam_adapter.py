@@ -167,6 +167,10 @@ class CuVSLAMAdapter(Node):
             # another executor thread while this service callback waits.
             'save_map_timeout_s': 30.0,
             'min_imu_samples_before_first_frame': 0,
+            # Refresh map->odom->base_link at the current sim time between camera
+            # frames so scan-time TF lookups (mapper, costmaps, collision monitor)
+            # are bracketed and never extrapolate past the latest camera pose.
+            'tf_refresh_period_s': 0.02,
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
@@ -187,6 +191,7 @@ class CuVSLAMAdapter(Node):
         self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
         self.slam_max_map_size = int(p('slam_max_map_size'))
         self.save_map_timeout_s = float(p('save_map_timeout_s'))
+        self.tf_refresh_period_s = float(p('tf_refresh_period_s'))
         self._noise = (
             float(p('gyro_noise_density')),
             float(p('gyro_random_walk')),
@@ -218,6 +223,9 @@ class CuVSLAMAdapter(Node):
         self._warned_imu = False
         self._warned_rgb = False
         self._init_fail_logged = False
+        self._tf_pair = None
+        self._last_pose_stamp_s: float | None = None
+        self._last_tf_stamp_ns: int = 0
 
         # Reliable subscriptions: the canonical image topics are ~1 MB per
         # frame (640x480 rgb8/32FC1); best-effort sensor QoS drops most of them
@@ -248,6 +256,7 @@ class CuVSLAMAdapter(Node):
             callback_group=self._save_cb_group,
         )
         self.create_timer(0.05, self._on_health_timer)
+        self.create_timer(self.tf_refresh_period_s, self._on_tf_refresh)
         self.get_logger().info(
             f'cuVSLAM adapter ready: camera_frame={self.camera_frame}, imu_frame={self.imu_frame}, '
             f'map_save_dir={self.map_save_dir}'
@@ -439,6 +448,9 @@ class CuVSLAMAdapter(Node):
         tf_odom_base = TransformStamped()
         _fill_transform(tf_odom_base, self.odom_frame, self.base_frame, t_odom_base, stamp)
         self.tf_broadcaster.sendTransform([tf_map_odom, tf_odom_base])
+        self._tf_pair = (tf_map_odom, tf_odom_base)
+        self._last_pose_stamp_s = _stamp_seconds(stamp)
+        self._last_tf_stamp_ns = _stamp_ns(stamp)
 
         slam_msg = PoseStamped()
         _fill_pose_stamped(slam_msg, t_map_base, self.map_frame, stamp)
@@ -466,6 +478,28 @@ class CuVSLAMAdapter(Node):
         self.odom_pub.publish(odom_msg)
 
         self.health.mark_pose(_stamp_seconds(stamp))
+
+    def _on_tf_refresh(self) -> None:
+        """Re-stamp the latest pose transforms at the current sim time.
+
+        LiDAR scans and costmaps query TF at scan stamps that can fall between
+        camera frames. Refreshing the latest pose for a short window (< 0.25 s
+        simulated, well below the 0.5 s localization loss threshold) provides
+        bracketing transforms; after that window the stale pose is not repeated.
+        """
+        if self._tf_pair is None or self._last_pose_stamp_s is None:
+            return
+        now = self.get_clock().now()
+        now_s = now.nanoseconds * 1e-9
+        if now_s - self._last_pose_stamp_s > 0.25:
+            return
+        if now.nanoseconds <= self._last_tf_stamp_ns:
+            return
+        stamp_msg = now.to_msg()
+        for tf in self._tf_pair:
+            tf.header.stamp = stamp_msg
+        self.tf_broadcaster.sendTransform(list(self._tf_pair))
+        self._last_tf_stamp_ns = now.nanoseconds
 
     # ------------------------------------------------------------------- status
     def _on_health_timer(self) -> None:
