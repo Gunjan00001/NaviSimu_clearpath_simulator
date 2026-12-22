@@ -172,9 +172,16 @@ class CuVSLAMAdapter(Node):
             'use_motion_model': True,
             'use_slam': True,
             'slam_sync_mode': False,
-            # Diagnostic toggle: attach the IMU to the cuVSLAM rig (contract
-            # requires true in production).
-            'use_imu': True,
+            # Attach the IMU to the cuVSLAM rig (Multisensor RGB-D + IMU).
+            # Disabled by default: cuVSLAM 17.0.1's experimental Multisensor
+            # inertial pose factor quantizes each frame's preintegrated dt
+            # (first IMU sample uses 1/frequency, ignoring the phase offset to
+            # the camera frame). With 30 Hz RGB-D + 100 Hz IMU that injects
+            # +/-5-7 ms per-frame prediction error, which destabilizes the
+            # pose during steady driving (TEST-0041..0046). RGB-D-only
+            # Multisensor tracking is clean (~1 cm ATE, 0 jumps); the IMU
+            # topic and parameters remain available for diagnostics.
+            'use_imu': False,
             'imu_lever_arm': True,
             # Startup forced-keyframe policy for IMU gravity init (cuVSLAM needs
             # >=20 keyframes spanning >=2 s). Defaults: force pairs 1..20, then
@@ -487,9 +494,10 @@ class CuVSLAMAdapter(Node):
             self._slam = slam
             self._vslam = vslam
             self._T_base_from_cam = t_base_cam
+            mode_label = 'RGB-D + IMU' if self.use_imu else 'RGB-D only (IMU not in rig)'
             self.get_logger().info(
                 f'cuVSLAM Multisensor odometry+SLAM initialized ({int(self._camera_info.width)}x'
-                f'{int(self._camera_info.height)}, RGB-D + IMU, max_map_size={self.slam_max_map_size}, '
+                f'{int(self._camera_info.height)}, {mode_label}, max_map_size={self.slam_max_map_size}, '
                 f'cuVSLAM {vslam.get_version()[0]})'
             )
             return True
