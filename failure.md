@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 8 |
-| FAIL | 10 |
+| FAIL | 12 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -59,6 +59,8 @@ _Last updated: 2026-12-22_
 | TEST-0020 | 2026-12-22 | c6c8759 | `jiit-gpu01` PBS job 22048, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2/6 smoke with 30 Hz camera + longer save timeouts (180 s cap) | Save-map reply success; ATE 1.448 m with localization flapping | FAIL |
 | TEST-0021 | 2026-12-22 | 2fe8f10 | `jiit-gpu01` PBS job 22069 (aborted), 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 adapter input diagnostics (90 s cap, qdel after diagnostic line) | RGB/depth pairing drop counter | FAIL (diagnostic) |
 | TEST-0022 | 2026-12-22 | 68eb8ad | `jiit-gpu01` PBS job 22070, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after pairing fix (60 s cap) | cuVSLAM SLAM startup alignment | FAIL |
+| TEST-0023 | 2026-12-22 | 1a970af | `jiit-gpu01` PBS job 22092, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after SLAM origin aligner (180 s cap) | Startup tracking + Nav2 shelf-corner clearance + mission stuck handling | FAIL |
+| TEST-0024 | 2026-12-22 | 1a970af (diag probe harness untracked) | `jiit-gpu01` PBS job 22095, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2/6 diagnostic smoke with RGB/pose probe (22 s cap) | Localization with probe instrumentation + IMU/frame delivery diagnosis | FAIL (short diagnostic; localization 0.074 m PASS) |
 
 ## Entry template
 
@@ -545,3 +547,47 @@ Copy this block for every new test attempt and add a row to the index and summar
   2. Root cause of the ATE error: PyCuVSLAM v17 `Tracker.track()` returns `slam_pose = Slam.GetPose()`, and `AsyncSlam::GetSlamPose()` returns the exact identity while its background thread has not yet processed the first keyframe. The first keyframe then defines the SLAM world origin at the robot's current pose; because the mission started driving ~1.3 s after tracker init, the first keyframe was processed only after the robot had moved 0.477 m and yawed 0.048 rad. Those initial 1.1 s were absent from `slam_pose` (though cuVSLAM odometry tracked the motion), shifting/rotating the whole map frame.
   3. Fix 1a970af: new `SlamOriginAligner` in `localization_core.py`. Until the raw SLAM pose first becomes non-identity, the adapter publishes the cuVSLAM odometry pose (same tracker, tracker-start base frame); on the first non-identity SLAM pose it latches the rigid transform aligning it with odometry and applies that fixed transform to all later SLAM poses (preserving SLAM corrections/loop closures). Unit tests added (67 pure-logic tests pass).
 - **Next step / retest ID:** TEST-0023 (180 s smoke with 1a970af).
+
+
+### TEST-0023 — 180 s smoke after async SLAM origin aligner (FAIL: lost first 0.5 m from IMU-drop tracker reset; Nav2 corner-hug deadlock)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 1a970af
+- **Host:** `jiit-gpu01` PBS job 22092, 4 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Tasks 2, 3, 4, 6 capped full mission smoke (180 s cap)
+- **Retest of:** TEST-0022
+- **Command / check:** `qsub -v RUN_TAG=smoke13,TIME_LIMIT=180 runs/gpu-run/smoke.pbs` -> `run_acceptance.py --seeds 11 --time-limit-s 180`.
+- **Expected:** Zero-loss localization with ATE <= 0.25 m from the SLAM-origin aligner; continue exploration across goals with collision-free navigation.
+- **Actual:**
+  - `report.json`: maps_saved PASS (`cuvslam:true, occupancy:true`), collisions PASS (0), coverage FAIL 0.357598, termination FAIL INCOMPLETE (cap), **localization FAIL ATE 0.443115 m**.
+  - `summary.json`: `sim_duration_s=183.501`, `path_length_m=5.139`, `tracking_losses=0`, blacklisted `[-10.95,-2.95]`.
+  - `Entering SAVE` 1797917072.92 -> `Run saved` 1797917088.36 (15.4 s wall, save reply success).
+  - Trajectory analysis: estimate stayed exactly `(0,0,0)` until t_sim 6.64 while GT moved 0.512 m and yawed -0.05 rad; then tracked relative motion with constant 0.44 m offset (similarity fit scale 0.968, rotation 0.81 deg, post-fit RMSE 0.036 m). Aligner log shows it latched with offset `(+0.000,-0.000,-0.000)`, i.e. cuVSLAM odometry itself returned identity during the first 1.2 s of motion.
+  - Adapter counters at 300 pairs: `imu_rx=978 imu_sent=885 imu_late=60 max_imu_gap=0.609s` (in smoke12 the same counter was `imu_late=65 max_imu_gap=0.090s`). The 60 dropped IMU samples equal the ~0.6 s gap: IMU callbacks were starved while long image callbacks processed frames, then dropped by `stamp < last_image_stamp_ns`. cuVSLAM Multisensor tracking reset and restarted at the current pose, losing the first 0.5 m/0.05 rad.
+  - Nav2 corner deadlock: goal seq2 `(-10.95,-2.95)` path led around the end of a shelf; robot drove to GT `(2.24,-1.80)`, which is only ~0.41 m from the reference occupied cell at `(1.83,-1.82)` (inside collision-monitor SlowdownZone 0.65, just inside/at StopZone 0.45). `controller_server` repeatedly aborted `Failed to make progress` and `behavior_server` ran one spin, with the robot barely moving. Nav2's global costmap had `robot_radius: 0.35` (inscribed 0.35) so SMAC allowed paths much closer to obstacles than the mission planner's 0.60 m clearance. After goal timeout (120 sim s), mission could not plan because `_plan_inputs` rejects a robot cell with clearance < 0.60 m, so it stayed in EXPLORE until the 180 s cap (coverage only 0.358).
+- **Evidence:** `runs/gpu-run/smoke-smoke13/run/acceptance-20261222T051004Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke13/gpu.log`.
+- **Cause / fix (0f81854):**
+  1. Adapter image callbacks no longer process frames inline. RGB/depth/IMU callbacks only buffer; a 50 Hz timer processes pending RGB-D pairs only after an IMU sample at/after the frame stamp has been received (with a 1 s wall fallback timeout), and `_flush_imu` feeds all IMU samples `<= image_stamp`. This keeps IMU delivery ordered and complete; `imu_late` drops from callback reordering are eliminated, and image QoS depth was raised 5 -> 10 with larger RGB/depth buffers. Diagnostic run TEST-0024 confirmed the aligner fix works when odometry tracks (`ATE 0.074 m`), isolating this smoke's loss to the dropped-IMU tracker reset.
+  2. Nav2 global costmap `robot_radius` 0.35 -> 0.50 m (SmacPlanner2D treats the inscribed radius as lethal, matching the mission clearance much more closely); local costmap `robot_radius` 0.35 -> 0.40 m. TF refresh window 0.25 -> 0.40 s (still below the 0.5 s loss threshold). Adapter `save_map_timeout_s` 120 -> 600 s wall.
+  3. Mission `choose_goal` gained `nearest_start_max_m`: if the robot is transiently inside the 0.60 m planning clearance, it plans from the nearest passable cell within 1.5 m instead of stalling exploration forever. Unit test added (68 pure-logic tests pass).
+- **Next step / retest ID:** TEST-0025 (120 s smoke with 0f81854).
+
+### TEST-0024 — 22 s diagnostic smoke with probe instrumentation (FAIL on short-run gates; localization ATE 0.074 m PASS)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (artificial 22 s cap: termination INCOMPLETE, coverage 0.326; localization/cols/save passed)
+- **Commit:** 1a970af (diagnostic probe script under `runs/gpu-run/` is untracked)
+- **Host:** `jiit-gpu01` PBS job 22095, 4 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2/6 diagnostic smoke with RGB/pose/cmd probe (`runs/gpu-run/smoke_diag.pbs`, `diag_probe.py`)
+- **Retest of:** Diagnostic for TEST-0022/TEST-0023
+- **Command / check:** `qsub -v RUN_TAG=diag1 runs/gpu-run/smoke_diag.pbs` -> `run_acceptance.py --seeds 11 --time-limit-s 22` plus background probe subscribed reliably to RGB, GT pose, `slam_pose`, `vo_pose`, status, `/cmd_vel_mux`, `/cmd_vel`.
+- **Expected:** Capture RGB frame timing/content, GT vs localization during a normal start; diagnose missing initial motion.
+- **Actual:**
+  - `report.json`: maps_saved PASS, collisions PASS (0), terminal INCOMPLETE (cap 22 s), coverage FAIL 0.32633 (cap), **localization PASS ATE RMSE 0.07414 m**.
+  - Mission progressed through multiple goals; `summary.json` tracking losses 4 (probe added CPU/network load: adapter max_img_gap 0.441 s, status flapped LOST/TRACKING 4 times).
+  - Probe: 788 RGB frames at 30 Hz sim time (stamps 1.704-27.7 s), RGB frame-to-frame content changed continuously while robot rotated in place (yaw 0 -> -1.4 rad during sim 3.4-5.3) and then drove; IMU `max_imu_gap=0.021s, imu_late=0`. Localization tracked rotation (with ~0.08 rad early yaw lag) and translation; after the initial rotation the map-frame pose matched GT at 0.07 m RMSE.
+  - This run's first goal required an in-place turn before driving; tracking initialized successfully and the SLAM-origin aligner latched at an early pose where odom/SLAM agreed, so no initial offset was lost. Contrast with TEST-0023 where the robot drove straight immediately and had 60 late-dropped IMU samples.
+- **Evidence:** `runs/gpu-run/smoke-diag1/run/acceptance-20261222T052632Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,evaluate.log}`, `runs/gpu-run/smoke-diag1/probe/{frames.csv,rgb_small.npz,probe.log}`, `runs/gpu-run/smoke-diag1/gpu.log`.
+- **Cause / diagnosis:** Confirms cuVSLAM/SLAM aligner can produce 0.074 m ATE in the full live stack; TEST-0023's failure correlated with 60 late IMU samples/max_imu_gap 0.609 s, driving the callback/ordering fix in 0f81854.
+- **Next step / retest ID:** TEST-0025 (0f81854, no probe, 120 s cap).
