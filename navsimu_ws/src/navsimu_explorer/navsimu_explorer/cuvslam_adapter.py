@@ -6,7 +6,9 @@ and the save-map service. ROS messages are converted to cuVSLAM's rig convention
 (rig = camera 0 optical frame); all published poses are for ``base_link``.
 
 Targets the PyCuVSLAM 17.0.1 release wheel API (cu12) with Multisensor RGB-D +
-IMU odometry and SLAM enabled through Tracker(rig, odom_cfg, slam_cfg).
+IMU odometry and SLAM enabled through the Odometry/Slam objects that the
+Python Tracker wrapper composes (so startup keyframe forcing for IMU gravity
+initialization stays out of the SLAM pose graph).
 """
 
 from __future__ import annotations
@@ -219,7 +221,8 @@ class CuVSLAMAdapter(Node):
         self.vo_pose_pub = self.create_publisher(PoseStamped, '/navsimu/localization/vo_pose', 20)
         self.odom_pub = self.create_publisher(Odometry, '/navsimu/localization/odometry', 20)
 
-        self._tracker = None
+        self._odom = None
+        self._slam = None
         self._vslam = None
         self._slam_aligner = SlamOriginAligner()
         self._T_base_from_cam: np.ndarray | None = None
@@ -336,7 +339,7 @@ class CuVSLAMAdapter(Node):
         return _tf_matrix(tf)
 
     def _try_init_tracker(self) -> bool:
-        if self._tracker is not None:
+        if self._odom is not None:
             return True
         if self._camera_info is None:
             return False
@@ -381,11 +384,15 @@ class CuVSLAMAdapter(Node):
         )
 
         try:
-            # PyCuVSLAM v17.0.1 Tracker API (verified against the release wheel's
+            # PyCuVSLAM v17.0.1 API (verified against the release wheel's
             # cuvslam/tracker.py + pycuvslam.pyi):
-            #   Tracker(rig, odom_config, slam_config)
-            #   Tracker.OdometryConfig / OdometryMultisensorSettings / OdometryMode
-            #   Tracker.SlamConfig(max_map_size=0 keeps every keyframe)
+            #   Odometry(rig, odom_config) + Slam(rig, primary_cameras, slam_config)
+            #   OdometryConfig / OdometryMultisensorSettings / OdometryMode
+            #   SlamConfig(max_map_size=0 keeps every keyframe)
+            # The Python Tracker wrapper calls both objects on every frame; we
+            # keep them separate so startup keyframe forcing for IMU gravity
+            # initialization is only applied to Odometry and does not seed the
+            # SLAM pose graph with 60 duplicate stationary keyframes.
             rig = vslam.Rig(cameras=[cam], imus=[imu])
             settings = vslam.Tracker.OdometryMultisensorSettings(
                 depth_camera_ids=[0],
@@ -399,12 +406,18 @@ class CuVSLAMAdapter(Node):
                 rectified_stereo_camera=False,
                 async_sba=True,
             )
+            # Match Tracker.__init__: SLAM needs odometry observations/landmarks.
+            odom_cfg.enable_observations_export = True
+            odom_cfg.enable_landmarks_export = True
             slam_cfg = vslam.Tracker.SlamConfig(sync_mode=False, max_map_size=self.slam_max_map_size)
-            self._tracker = vslam.Tracker(rig, odom_cfg, slam_cfg)
+            odom = vslam.Odometry(rig, odom_cfg)
+            slam = vslam.Slam(rig, odom.get_primary_cameras(), slam_cfg)
+            self._odom = odom
+            self._slam = slam
             self._vslam = vslam
             self._T_base_from_cam = t_base_cam
             self.get_logger().info(
-                f'cuVSLAM Multisensor tracker initialized ({int(self._camera_info.width)}x'
+                f'cuVSLAM Multisensor odometry+SLAM initialized ({int(self._camera_info.width)}x'
                 f'{int(self._camera_info.height)}, RGB-D + IMU, max_map_size={self.slam_max_map_size}, '
                 f'cuVSLAM {vslam.get_version()[0]})'
             )
@@ -417,7 +430,7 @@ class CuVSLAMAdapter(Node):
 
     # ---------------------------------------------------------------- RGB frames
     def _flush_imu(self, image_stamp_ns: int) -> None:
-        assert self._tracker is not None and self._vslam is not None
+        assert self._odom is not None and self._vslam is not None
         # Feed every IMU sample up to and including this camera timestamp. The
         # tracking timer waits for IMU coverage past the frame stamp before
         # calling this, so no sample between frames is skipped.
@@ -430,7 +443,7 @@ class CuVSLAMAdapter(Node):
             meas.timestamp_ns = int(stamp)
             meas.linear_accelerations = np.asarray([ax, ay, az], dtype=np.float64)
             meas.angular_velocities = np.asarray([gx, gy, gz], dtype=np.float64)
-            self._tracker.register_imu_measurement(0, meas)
+            self._odom.register_imu_measurement(0, meas)
             d = self._diag
             d['imu_sent'] += 1
             last_imu = d['last_imu_ns']
@@ -465,7 +478,7 @@ class CuVSLAMAdapter(Node):
         """Pair pending RGB frames with same-stamp depth and track in order."""
         if not self._pending_rgb or not self._try_init_tracker():
             return
-        assert self._tracker is not None and self._T_base_from_cam is not None
+        assert self._odom is not None and self._T_base_from_cam is not None
         self._pending_rgb.sort(key=lambda entry: entry[0])
         remaining: list[tuple[int, float, object, np.ndarray, float]] = []
         tol = self.depth_sync_tolerance_s
@@ -524,15 +537,15 @@ class CuVSLAMAdapter(Node):
         self._pending_rgb = remaining[-64:]
 
     def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
-        assert self._tracker is not None and self._T_base_from_cam is not None
+        assert self._odom is not None and self._T_base_from_cam is not None
         self._flush_imu(stamp_ns)
         self._last_image_stamp_ns = stamp_ns
         internals = None
         if not self._gravity_ready:
-            # Force every frame to be a keyframe until cuVSLAM's IMU gravity /
-            # bias initialization succeeds. Normally stationary frames almost
-            # never become keyframes (60 s fallback), so the gravity solver
-            # would first run once the robot is already moving/rotating and
+            # Force every frame to be a keyframe for cuVSLAM Odometry only, until
+            # its IMU gravity / bias initialization succeeds. Normally stationary
+            # frames almost never become keyframes (60 s fallback), so gravity
+            # init would first run once the robot is already moving/rotating and
             # snap the initial poses with a ~5 deg heading bias (TEST-0025).
             if self._kf_internals is None and self._vslam is not None:
                 try:
@@ -546,39 +559,24 @@ class CuVSLAMAdapter(Node):
             internals = self._kf_internals
         try:
             if internals is not None:
-                odom_est, slam_pose = self._tracker.track(
+                odom_est = self._odom.track(
                     stamp_ns, [rgb], depths=[depth_mm], internals=internals
                 )
             else:
-                odom_est, slam_pose = self._tracker.track(stamp_ns, [rgb], depths=[depth_mm])
+                odom_est = self._odom.track(stamp_ns, [rgb], depths=[depth_mm])
         except Exception as exc:  # pragma: no cover - runtime only
             self.get_logger().warn(f'cuVSLAM track failed: {exc}', throttle_duration_sec=2.0)
             return
-        if odom_est is None or odom_est.world_from_rig is None or slam_pose is None:
+        if odom_est is None or odom_est.world_from_rig is None:
             # No fresh pose: let LocalizationHealth decay. Never copy a stale pose.
             self._diag['track_none'] += 1
             return
 
-        t_odom_rig = _pose_matrix(odom_est.world_from_rig.pose)
-        t_map_rig = _pose_matrix(slam_pose)
-        # cuVSLAM's world frame is the camera optical frame at tracker start.
-        # Express both poses in the base_link start frame so map/odom are
-        # identity at the robot's initial pose (required by mapper/evaluator).
-        t_odom_base = anchor_base_pose(t_odom_rig, self._T_base_from_cam)
-        t_slam_raw_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
-        was_initialized = self._slam_aligner.initialized
-        t_map_base = self._slam_aligner.update(t_odom_base, t_slam_raw_base)
-        if not was_initialized and self._slam_aligner.initialized:
-            off = self._slam_aligner.offset
-            self.get_logger().info(
-                'cuVSLAM SLAM pose initialized; aligned its origin to odometry start frame '
-                f'(offset t=({off[0, 3]:+.3f}, {off[1, 3]:+.3f}, {off[2, 3]:+.3f}))'
-            )
-        t_map_odom = t_map_base @ _invert(t_odom_base)
-
+        # Update IMU gravity readiness immediately after odometry tracking, so
+        # the SLAM map is only started once initialization at rest is complete.
         if not self._gravity_ready:
             try:
-                gravity = self._tracker.get_last_gravity()
+                gravity = self._odom.get_last_gravity()
             except Exception as exc:  # noqa: BLE001
                 gravity = None
                 if not self._gravity_error_logged:
@@ -591,6 +589,39 @@ class CuVSLAMAdapter(Node):
                         self._diag['pairs'], float(gravity[0]), float(gravity[1]), float(gravity[2])
                     )
                 )
+
+        # Feed SLAM only after odometry gravity initialization, so the startup
+        # forced-keyframe burst never enters the SLAM pose graph / tail.
+        slam_pose = None
+        if self._gravity_ready and self._slam is not None:
+            try:
+                self._slam.track(self._odom.get_state(), None)
+                slam_pose = self._slam.get_pose()
+            except Exception as exc:  # pragma: no cover - runtime only
+                self.get_logger().warn(f'cuVSLAM SLAM track failed: {exc}', throttle_duration_sec=2.0)
+
+        t_odom_rig = _pose_matrix(odom_est.world_from_rig.pose)
+        # cuVSLAM's world frame is the camera optical frame at tracker start.
+        # Express poses in the base_link start frame so map/odom are identity
+        # at the robot's initial pose (required by mapper/evaluator).
+        t_odom_base = anchor_base_pose(t_odom_rig, self._T_base_from_cam)
+        if self._gravity_ready and slam_pose is not None:
+            t_map_rig = _pose_matrix(slam_pose)
+            t_slam_raw_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
+            was_initialized = self._slam_aligner.initialized
+            t_map_base = self._slam_aligner.update(t_odom_base, t_slam_raw_base)
+            if not was_initialized and self._slam_aligner.initialized:
+                off = self._slam_aligner.offset
+                self.get_logger().info(
+                    'cuVSLAM SLAM pose initialized; aligned its origin to odometry start frame '
+                    f'(offset t=({off[0, 3]:+.3f}, {off[1, 3]:+.3f}, {off[2, 3]:+.3f}))'
+                )
+        else:
+            # Until IMU gravity init and SLAM are ready, follow cuVSLAM
+            # odometry (same tracker, start-base frame). Never latch the aligner
+            # before gravity init because it snaps initial keyframe poses.
+            t_map_base = t_odom_base
+        t_map_odom = t_map_base @ _invert(t_odom_base)
 
         stamp = stamp_msg
         stamp_s = _stamp_seconds(stamp)
@@ -670,9 +701,9 @@ class CuVSLAMAdapter(Node):
         del request
         path = os.path.join(self.map_save_dir, 'cuvslam_map')
         try:
-            if self._tracker is None:
+            if self._slam is None:
                 response.success = False
-                response.message = 'cuVSLAM tracker is not initialized; no map to save'
+                response.message = 'cuVSLAM SLAM is not initialized; no map to save'
                 return response
             # PyCuVSLAM v17.0.1: save_map(folder, callback) is asynchronous; the
             # callback (invoked from the SLAM thread) receives the real success
@@ -684,7 +715,7 @@ class CuVSLAMAdapter(Node):
                 outcome['written'] = bool(success)
                 done.set()
 
-            self._tracker.save_map(path, _on_saved)
+            self._slam.save_map(path, _on_saved)
             finished = done.wait(timeout=self.save_map_timeout_s)
             written = finished and outcome['written']
             has_files = finished and any(
