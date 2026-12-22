@@ -28,8 +28,8 @@ cuvslam_adapter:
     # 0 = keep every SLAM keyframe (no pruning during a 30 minute run).
     slam_max_map_size: 0
     async_sba: true
-    use_imu: false  # TEST: visual-only baseline
-    cuvslam_verbosity: 0
+    use_imu: true
+    cuvslam_verbosity: 3  # TEST: verbose IMU/SBA diagnostics
     # Wall-clock wait for the async save_map callback (large acceptance DBs).
     save_map_timeout_s: 1200.0
     # Refresh map->odom->base_link between camera frames (sim seconds) so
