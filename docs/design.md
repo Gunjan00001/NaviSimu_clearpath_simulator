@@ -1,0 +1,224 @@
+# Warehouse Exploration and Mapping — Design
+
+**Date:** 2026-12-22
+**Status:** Approved in chat; implementation plan written (`docs/plan.md`)
+**Scope:** Autonomous exploration and mapping by a wheeled Clearpath robot spawned at the centre of a Gazebo warehouse, starting with no map.
+
+## 1. Goal and success
+
+The robot starts at the warehouse centre, consumes only simulated sensor data, explores the reachable warehouse, and stops with a saved 2D occupancy map and a saved cuVSLAM landmark map.
+
+**Runtime stopping rule:** no reachable, non-blacklisted frontier remains after one cleanup pass.
+
+**Acceptance gates for a full warehouse run**
+
+| Gate | Value |
+|---|---|
+| Termination | Frontier exhaustion plus completed cleanup (`FINISHED`), not timeout or crash |
+| Coverage | At least 95% of ground-truth reachable free area is known-free in the final map |
+| Collisions | Zero simulated contacts |
+| Saved outputs | 2D occupancy map and cuVSLAM map both exist and load |
+| Localization | cuVSLAM trajectory RMSE against ground truth at most 0.25 m |
+
+The 95% and RMSE figures are measured offline. The robot cannot see ground-truth reachable area.
+
+**Acceptance runs:** three full warehouse runs with different physics/sensor seeds; every hard gate must pass on each run.
+
+## 2. Confirmed decisions
+
+- Wheeled Clearpath robot in `clearpath_simulator` (ROS 2 Jazzy, Gazebo Harmonic); no legged robot.
+- NaVILA (`arXiv:2412.04453`) informs only the slow-planner/fast-controller split. The VLA and locomotion policy do not run.
+- Runtime host is native Ubuntu 24.04 with an NVIDIA GPU. Windows/WSL are development clients.
+- Sensors: one front RGB-D camera, one 360° 2D LiDAR, IMU, wheel odometry. Sensor topics/configuration are adjusted in bring-up; the exploration code uses canonical remapped topics.
+- cuVSLAM is the only localization authority. It runs in Multisensor mode (RGB-D + IMU) through a thin adapter. Isaac ROS 4.5's Jazzy RGB-D wrapper is the fallback only; never run two SLAM systems.
+- Our custom code is the occupancy mapper, frontier utility planner, mission state machine, and evaluator. Nav2 handles path planning, control, and ordinary recovery.
+- First version assumes shelves and people are stationary during a run. Live LiDAR still protects against unmapped obstacles.
+- Deliberately deferred: next-best-view tours, submap re-rendering, dynamic-obstacle decay, semantic labels, real-robot deployment.
+
+**External dependency assumption:** the workspace is empty and the supplied robot/environment/map repositories have not arrived. Bring-up benchmarks against upstream `clearpath_simulator` `jazzy` (`warehouse` world) and a sensor-equipped Clearpath platform. Supplied repositories replace bring-up configuration only; the topic contract below is unchanged.
+
+## 3. Architecture
+
+```text
+Gazebo Harmonic + clearpath_gz (warehouse)
+  RGB-D + IMU + 360° 2D LiDAR + wheel odom, sim time
+        │
+        ├──────────────► cuVSLAM adapter ──► map→odom→base_link, status, native map save
+        │                       │
+        └──────────────► occupancy mapper (custom)
+                                │  scan + TF at scan stamp
+                                ▼
+                         /map (5 cm log-odds grid)
+                                │
+                                ▼
+                  mission + frontier planner (custom)
+                                │  NavigateToPose
+                                ▼
+     Nav2 planner/controller → twist_mux → collision monitor → robot
+                                ▲
+                   recovery twist (localization-loss only)
+```
+
+### 3.1 Canonical interfaces
+
+Bring-up remaps actual simulator topics to these names.
+
+| Direction | Topic / action / service | Type | Owner / purpose |
+|---|---|---|---|
+| Input | `/navsimu/camera/rgb` | `sensor_msgs/Image` (`rgb8`) | Aligned RGB, at least 640×480, 15–30 Hz |
+| Input | `/navsimu/camera/depth` | `sensor_msgs/Image` (`32FC1`, metres) | Pixel-aligned depth; adapter converts to `uint16` millimetres |
+| Input | `/navsimu/camera/info` | `sensor_msgs/CameraInfo` | Pinhole intrinsics |
+| Input | `/navsimu/imu` | `sensor_msgs/Imu` | 100–200 Hz |
+| Input | `/navsimu/scan` | `sensor_msgs/LaserScan` | 360°, 10–15 Hz, finite range at least 12 m (otherwise `min(scan.range_max, 12 m)`) |
+| Input | `/navsimu/wheel_odom` | `nav_msgs/Odometry` | Recorded for diagnostics; not fused in v1 |
+| Input | `/clock` | `rosgraph_msgs/Clock` | Every node uses simulated time |
+| Output | TF `map → odom`, `odom → base_link` | TF | cuVSLAM adapter only |
+| Output | `/navsimu/localization/status` | `std_msgs/String` | `INITIALIZING`, `TRACKING`, `LOST` |
+| Output | `/navsimu/localization/slam_pose` | `geometry_msgs/PoseStamped` (`map`) | Corrected robot pose |
+| Service | `/navsimu/localization/save_map` | `std_srvs/Trigger` | Saves native cuVSLAM map to configured run directory |
+| Output | `/map` | `nav_msgs/OccupancyGrid` (`map`) | Custom occupancy mapper, published at 2 Hz with transient-local QoS |
+| Action | `/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Mission node → Nav2 |
+| Internal | `/navsimu/cmd_vel_nav` | `geometry_msgs/Twist` | Nav2 controller output |
+| Internal | `/navsimu/cmd_vel_recovery` | `geometry_msgs/Twist` | Mission node, only during localization recovery |
+| Internal | `/navsimu/cmd_vel_mux` | `geometry_msgs/Twist` | `twist_mux` output, priority recovery > navigation |
+| Output | `/cmd_vel` | `geometry_msgs/Twist` | `nav2_collision_monitor` output to robot |
+| Output | `/navsimu/exploration/status` | `std_msgs/String` | Current mission state name |
+
+**Ground-truth isolation:** Gazebo ground-truth pose and contact events go only to `/navsimu/ground_truth/pose` and `/navsimu/contacts`, consumed only by the evaluation recorder. No robot-stack node subscribes to either topic.
+
+### 3.2 Safety chain
+
+```text
+Nav2 controller → /navsimu/cmd_vel_nav ─┐
+                                        ├─ twist_mux → /navsimu/cmd_vel_mux → collision monitor → /cmd_vel
+recovery node   → /navsimu/cmd_vel_recovery ─┘
+```
+
+- `twist_mux` gives recovery priority 10 with a 0.2 s timeout, navigation priority 1 with a 0.5 s timeout.
+- `nav2_collision_monitor` uses `/navsimu/scan` in `base_link` to stop or slow the robot before contact and outputs zero on command timeout.
+- Nav2 no longer publishes `/cmd_vel` directly.
+
+## 4. Occupancy mapping
+
+- Growing grid, 0.05 m cells, row 0 at minimum y, origin at lower-left corner of cell (0,0). Unknown is not stored as a small probability; it starts neutral.
+- Scan update per beam: endpoint `+0.85`, cells traversed before endpoint `−0.40`, clip to `[−4.0, +4.0]`. Free when `log-odds <= −0.40`; occupied when `>= +0.70`; otherwise unknown. Values are initial calibration parameters.
+- Beams below `range_min` are ignored. Beams above `range_max` clear free cells only to `range_max`; no endpoint is marked.
+- The grid grows with padding of `sensor_range + 2 m` around each scan origin.
+- A 0.1 m planning grid is made by 2×2 conservative coarsening: any occupied fine cell → occupied; otherwise all four free → free; else unknown.
+- On a cuVSLAM correction of `map → odom`, compare consecutive transforms. If translation is at least half a fine cell (0.025 m) or yaw is at least 0.5°, pause insertion, rigidly shift and resample the log-odds grid by `new_correction × inverse(old_correction)`, then resume. Smaller corrections are ignored for the grid. Upgrading to submaps is deferred until smearing is observed.
+- `/map` publishes trinary values: `-1` unknown, `0` free, `100` occupied. Nav2 uses `/map` in `map`; global costmap does not plan through unknown. Local costmap uses live `/navsimu/scan`.
+
+## 5. Exploration algorithm
+
+### 5.1 Planning grid
+
+- Cells with occupancy FREE and clearance at least `min_clearance_m` are passable.
+- Clearance is Euclidean distance to the nearest cell that is not known-free. Unknown therefore blocks clearance.
+- Initial values: robot radius 0.35 m, safety margin 0.15 m, `min_clearance_m = 0.50 m`, `preferred_clearance_m = 0.80 m`. Robot radius is replaced from the actual robot model during bring-up.
+- Shortest paths use 8-connected Dijkstra on passable cells, edge cost 1 or √2 times 0.1 m, no diagonal move when either orthogonal neighbour is blocked.
+
+### 5.2 Frontier clusters
+
+- Frontier cell: FREE cell with an 8-neighbour that is UNKNOWN.
+- Clusters are 8-connected components of frontier cells.
+- Normal exploration requires at least 3 cells; cleanup lowers the minimum to 1 cell.
+- Frontier identity is ephemeral; it is never used to remember failure.
+
+### 5.3 Viewpoints
+
+For each cluster, candidate viewpoints are passable cell centres on a 0.5 m lattice inside the cluster bounding box expanded by `sensor_range_m`, with:
+
+1. finite path distance from the robot;
+2. the candidate is not within `blacklist_radius_m` of a blacklisted viewpoint (`blacklist_radius_m = 1.0 m`);
+3. line of sight to at least one cell of the cluster through known-free planning cells.
+
+If more than 64 candidates qualify, keep the 64 with smallest path distance, tie-breaking by row, then column. Goal yaw faces the cluster centroid.
+
+The viewpoint is the grid cell centre; the robot may stop up to one planning cell (0.1 m) from it.
+
+### 5.4 Information gain and utility
+
+- Virtual 360° scan: 72 rays at 5° increments up to `sensor_range_m` (default 12 m, never above LiDAR range). Rays pass through unknown cells and stop at the first known-occupied cell or at range.
+- `information_gain_m2` = number of distinct unknown cells hit × (0.1 m)². Duplicate hits from multiple rays count once.
+- Score:
+
+```text
+score = gain_m2
+        − 0.20 × path_distance_m
+        − 0.50 × max(0, 0.80 − clearance_m)
+```
+
+- Normal exploration requires `gain_m2 >= 0.5`; cleanup requires `gain_m2 >= 0.1`. Unreachable or below-threshold clusters produce no goal.
+
+### 5.5 Goal selection and hysteresis
+
+- Re-evaluate once per simulated second while a goal is active.
+- Keep the current goal until it is reached, becomes invalid, the action aborts/times out, localization pauses, or a different goal scores at least 25% higher on two consecutive evaluations.
+- On arrival, wait 1.0 simulated second of map settling before replanning.
+- Goal timeout is 120 simulated seconds; the mission cancels and treats it as a failed goal.
+
+### 5.6 Failure blacklist and retries
+
+- A failed goal: blacklist its viewpoint (`x, y`, radius 1.0 m) and return to planning. Any remaining valid viewpoint for the same cluster competes normally; when none remains, that cluster yields no goal.
+- Never retry a blacklisted viewpoint in that mission.
+- Blacklist entries are written to the run summary.
+
+### 5.7 Cleanup and stopping
+
+- Normal phase ends when no cluster yields a goal meeting the normal thresholds.
+- Cleanup runs once: minimum cluster size 1, minimum gain 0.1 m², same safety, reachability, line-of-sight, and blacklist rules. Each remaining goal is attempted at most once.
+- When cleanup yields no goal, the mission enters `SAVE`; final state is `FINISHED`.
+- If the tracking-recovery or simulated-time limit ends the run, the mission saves partial outputs and ends `FAILED_SAFE` or `INCOMPLETE` respectively.
+
+## 6. Mission state machine
+
+States: `WAIT_FOR_SENSORS`, `EXPLORE`, `EXECUTE_GOAL`, `CLEANUP`, `EXECUTE_CLEANUP_GOAL`, `PAUSE_RECOVERY`, `SAVE`, `FINISHED`, `INCOMPLETE`, `FAILED_SAFE`.
+
+Key transitions:
+
+- `WAIT_FOR_SENSORS` → `EXPLORE` when localization is `TRACKING` and the robot cell is known-free with clearance.
+- `EXPLORE` → `EXECUTE_GOAL` when a normal goal is chosen; `EXPLORE` → `CLEANUP` when none exists.
+- `CLEANUP` → `EXECUTE_CLEANUP_GOAL` when a cleanup goal is chosen; `CLEANUP` → `SAVE` (`FINISHED`) when none exists.
+- `EXECUTE_GOAL` on success or terminal failure → `EXPLORE`; `EXECUTE_CLEANUP_GOAL` on success or terminal failure → `CLEANUP`.
+- Any active state + `LOST` → `PAUSE_RECOVERY`; cancel the Nav2 goal. Inside a 10 simulated-second recovery window, recovery publishes a 0.2 rad/s in-place rotation for at most 90° (about 7.9 s) and stops immediately when status returns to `TRACKING`. Collision monitor still gates `/cmd_vel`.
+- `PAUSE_RECOVERY` + `TRACKING` → `EXPLORE`; recovery window expiry without `TRACKING` → `SAVE` (`FAILED_SAFE`).
+- Simulated-time deadline: 1800 s after entering `EXPLORE` the first time. Any active state + deadline → `SAVE` (`INCOMPLETE`).
+- `SAVE` writes occupancy map, cuVSLAM map, trajectory, and summary, then enters the terminal state matching the exit reason.
+
+## 7. Outputs and evaluation
+
+Each run directory `runs/<UTC timestamp>/` contains:
+
+- `map.pgm`, `map.yaml`: ROS map-server trinary PGM (unknown 205, free 254, occupied 0), top row = max y; `resolution: 0.05`, `mode: trinary`, `free_thresh: 0.25`, `occupied_thresh: 0.65`, `negate: 0`.
+- `cuvslam_map/`: native cuVSLAM saved map, non-empty.
+- `trajectory.csv`: `t_sim,x,y,yaw` of `/navsimu/localization/slam_pose` in `map`.
+- `summary.json`: terminal state, exit reason, simulated duration, path length, known free area, tracking losses, blacklisted viewpoints, map-save status.
+- `ground_truth.csv`, `collisions.csv`: written only by the evaluation recorder.
+
+Evaluation inputs: run directory and a reference occupancy map of the warehouse aligned to the robot's start frame. The reference is never mounted or published inside the robot stack.
+
+Metrics:
+
+- **Reachable free mask:** free cells of the reference map eroded by the robot radius, restricted to the connected component containing the spawn cell.
+- **Coverage:** fraction of reachable-mask cells whose world position is FREE in the final map.
+- **Map score:** occupied precision/recall/F1 and free/occupied IoU over the aligned evaluation extent.
+- **ATE RMSE:** estimated trajectory interpolated at ground-truth times; Euclidean position error.
+- **Collisions:** count of contact events during the run.
+- **Report:** JSON plus exit code 0 only when all hard gates pass.
+
+## 8. Workspace and versioning
+
+Own overlay packages under `navsimu_ws/src/`:
+
+- `navsimu_bringup`: launch, robot/sensor overlay, Nav2, collision monitor, twist mux, RViz.
+- `navsimu_explorer`: cuVSLAM adapter, occupancy mapper, frontier planner, mission node, pure core modules and tests.
+- `navsimu_eval`: ground-truth recorder, metrics, evaluator CLI and tests.
+
+External repositories are pinned through `navsimu.repos`; their resolved commits are recorded. Release tags are `v<major>.<minor>.<bugfix>`; first release `v0.1.0` after three passing acceptance runs, bug fixes increment the third number.
+
+## 9. References
+
+- cuVSLAM: https://github.com/nvidia-isaac/cuVSLAM (Multisensor RGB-D + IMU mode; `examples/multisensor/README.md`)
+- Clearpath simulator, Jazzy: https://github.com/clearpathrobotics/clearpath_simulator/tree/jazzy
+- NaVILA: https://arxiv.org/abs/2412.04453
+- Isaac ROS Visual SLAM 4.5 (fallback wrapper): https://nvidia-isaac-ros.github.io/v/release-4.5/repositories_and_packages/isaac_ros_visual_slam/isaac_ros_visual_slam/index.html

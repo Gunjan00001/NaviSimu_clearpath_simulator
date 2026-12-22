@@ -1,0 +1,28 @@
+# Build and ROS outputs
+build/
+install/
+log/
+navsimu_ws/build/
+navsimu_ws/install/
+navsimu_ws/log/
+
+# Pinned third-party repositories (imported through navsimu.repos)
+navsimu_ws/src/external/
+
+# Run outputs, maps, recordings, and test evidence
+runs/
+
+# Python caches and packaging
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
