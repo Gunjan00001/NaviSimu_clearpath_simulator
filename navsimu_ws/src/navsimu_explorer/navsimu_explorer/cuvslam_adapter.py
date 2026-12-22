@@ -235,7 +235,9 @@ class CuVSLAMAdapter(Node):
         self._warned_imu = False
         self._warned_rgb = False
         self._init_fail_logged = False
-        self._gravity_logged = False
+        self._gravity_ready = False
+        self._gravity_error_logged = False
+        self._kf_internals = None
         self._tf_pair = None
         self._last_pose_stamp_s: float | None = None
         self._last_tf_stamp_ns: int = 0
@@ -525,8 +527,30 @@ class CuVSLAMAdapter(Node):
         assert self._tracker is not None and self._T_base_from_cam is not None
         self._flush_imu(stamp_ns)
         self._last_image_stamp_ns = stamp_ns
+        internals = None
+        if not self._gravity_ready:
+            # Force every frame to be a keyframe until cuVSLAM's IMU gravity /
+            # bias initialization succeeds. Normally stationary frames almost
+            # never become keyframes (60 s fallback), so the gravity solver
+            # would first run once the robot is already moving/rotating and
+            # snap the initial poses with a ~5 deg heading bias (TEST-0025).
+            if self._kf_internals is None and self._vslam is not None:
+                try:
+                    ki = self._vslam.Tracker.Internals()
+                    ki.kf_override_frame_selection = True
+                    self._kf_internals = ki
+                except Exception as exc:  # noqa: BLE001
+                    if not self._gravity_error_logged:
+                        self._gravity_error_logged = True
+                        self.get_logger().warn(f'Cannot create cuVSLAM Internals for keyframe forcing: {exc}')
+            internals = self._kf_internals
         try:
-            odom_est, slam_pose = self._tracker.track(stamp_ns, [rgb], depths=[depth_mm])
+            if internals is not None:
+                odom_est, slam_pose = self._tracker.track(
+                    stamp_ns, [rgb], depths=[depth_mm], internals=internals
+                )
+            else:
+                odom_est, slam_pose = self._tracker.track(stamp_ns, [rgb], depths=[depth_mm])
         except Exception as exc:  # pragma: no cover - runtime only
             self.get_logger().warn(f'cuVSLAM track failed: {exc}', throttle_duration_sec=2.0)
             return
@@ -552,13 +576,16 @@ class CuVSLAMAdapter(Node):
             )
         t_map_odom = t_map_base @ _invert(t_odom_base)
 
-        if not self._gravity_logged:
+        if not self._gravity_ready:
             try:
                 gravity = self._tracker.get_last_gravity()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 gravity = None
+                if not self._gravity_error_logged:
+                    self._gravity_error_logged = True
+                    self.get_logger().warn(f'get_last_gravity failed: {exc}')
             if gravity is not None:
-                self._gravity_logged = True
+                self._gravity_ready = True
                 self.get_logger().info(
                     'cuVSLAM IMU gravity initialized after {} pairs: g=({:+.3f}, {:+.3f}, {:+.3f})'.format(
                         self._diag['pairs'], float(gravity[0]), float(gravity[1]), float(gravity[2])
@@ -629,6 +656,10 @@ class CuVSLAMAdapter(Node):
     def _on_health_timer(self) -> None:
         now_s = self.get_clock().now().nanoseconds * 1e-9
         status = self.health.update(now_s)
+        if not self._gravity_ready:
+            # Do not advertise TRACKING (which lets the mission/Nav2 start
+            # moving) until cuVSLAM's IMU gravity initialization is complete.
+            status = INITIALIZING
         if status != self._loc_status:
             self.get_logger().info(f'Localization status: {self._loc_status} -> {status}')
             self._loc_status = status
