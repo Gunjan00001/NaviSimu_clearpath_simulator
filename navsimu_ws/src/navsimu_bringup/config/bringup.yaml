@@ -1,0 +1,23 @@
+# Bring-up reference values for sim.launch.py. These are starting values only;
+# Task 1 on the Ubuntu runtime host must confirm them against the supplied map
+# and record the exact sensor topic mappings and Gazebo seed behavior here.
+world: warehouse
+headless: false
+seed: 11
+spawn:
+  x: 0.0          # replace with the supplied warehouse map centre
+  y: 0.0
+  z: 0.15
+  yaw: 0.0
+repo_local_setup_path: "clearpath_setup/"   # copy config/robot.yaml here; generated files stay inside the repo
+sensor_contract:
+  rgb: /navsimu/camera/rgb          # sensor_msgs/Image, rgb8
+  depth: /navsimu/camera/depth      # sensor_msgs/Image, 32FC1 metres, aligned to RGB
+  camera_info: /navsimu/camera/info # sensor_msgs/CameraInfo
+  imu: /navsimu/imu                 # sensor_msgs/Imu
+  scan: /navsimu/scan               # sensor_msgs/LaserScan, 360 deg, effective range min(range_max, 12 m)
+  wheel_odom: /navsimu/wheel_odom   # nav_msgs/Odometry, diagnostics only
+  cmd_vel: /cmd_vel                 # robot input; only collision monitor publishes it
+eval_only:
+  ground_truth_pose: /navsimu/ground_truth/pose
+  contacts: /navsimu/contacts

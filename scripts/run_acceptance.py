@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Run full warehouse acceptance seeds, evaluate each, and print a summary table.
+
+Runs on the Ubuntu runtime host only (POSIX process groups). Each seed gets its
+own run directory under --out-root; summary.json is written atomically last by
+the mission node and is what this script polls for.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _stop_process_group(proc: subprocess.Popen, sig: int, wait_s: float) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def run_seed(args, seed: int, stamp: str) -> dict:
+    out_root = Path(args.out_root)
+    if not out_root.is_absolute():
+        out_root = REPO_ROOT / out_root
+    run_dir = out_root / f'acceptance-{stamp}-seed{seed}'
+    run_dir.mkdir(parents=True, exist_ok=False)
+    log_path = run_dir / 'launch.log'
+    cmd = [
+        'ros2',
+        'launch',
+        'navsimu_bringup',
+        'full_mission.launch.py',
+        'headless:=true',
+        f'world:={args.world}',
+        f'seed:={seed}',
+        f'run_dir:={run_dir}',
+        'record_eval:=true',
+        f'time_limit_s:={args.time_limit_s}',
+    ]
+    result = {
+        'seed': seed,
+        'run_dir': str(run_dir),
+        'launched': False,
+        'summary_found': False,
+        'evaluator_ran': False,
+        'passed': False,
+        'report': None,
+        'note': '',
+    }
+    print(f'[seed {seed}] launching -> {run_dir}')
+    with open(log_path, 'w', encoding='utf-8') as log_fh:
+        proc = subprocess.Popen(
+            cmd, cwd=str(REPO_ROOT), stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True
+        )
+        start = time.monotonic()
+        summary_path = run_dir / 'summary.json'
+        launched_deadline = start + args.launch_timeout_s
+        overall_deadline = start + args.timeout_s
+        try:
+            while time.monotonic() < overall_deadline:
+                if summary_path.is_file():
+                    result['summary_found'] = True
+                    result['launched'] = True
+                    time.sleep(1.0)
+                    break
+                if proc.poll() is not None:
+                    result['note'] = f'launch exited early with code {proc.returncode} before summary.json'
+                    break
+                if not result['launched'] and time.monotonic() > launched_deadline:
+                    # The launch process stays alive; consider it launched once the startup window passes.
+                    result['launched'] = True
+                time.sleep(1.0)
+            else:
+                result['note'] = f'timeout after {args.timeout_s:.0f} s without summary.json'
+        finally:
+            _stop_process_group(proc, signal.SIGINT, 20.0)
+
+    if not result['summary_found']:
+        return result
+
+    eval_cmd = [
+        'ros2',
+        'run',
+        'navsimu_eval',
+        'evaluate',
+        str(run_dir),
+        '--reference',
+        str(args.reference),
+        '--robot-radius',
+        str(args.robot_radius),
+        '--min-coverage',
+        str(args.min_coverage),
+        '--max-ate-rmse',
+        str(args.max_ate_rmse),
+    ]
+    eval_log = run_dir / 'evaluate.log'
+    with open(eval_log, 'w', encoding='utf-8') as fh:
+        completed = subprocess.run(eval_cmd, cwd=str(REPO_ROOT), stdout=fh, stderr=subprocess.STDOUT)
+    result['evaluator_ran'] = True
+    report_path = run_dir / 'report.json'
+    if report_path.is_file():
+        try:
+            report = json.loads(report_path.read_text(encoding='utf-8'))
+            result['report'] = report
+            result['passed'] = bool(report.get('passed') is True and completed.returncode == 0)
+        except Exception as exc:  # noqa: BLE001
+            result['note'] = f'could not parse report.json: {exc}'
+    else:
+        result['note'] = f'evaluator produced no report.json (exit {completed.returncode}); see {eval_log}'
+    return result
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--seeds', type=int, nargs='+', default=[11, 22, 33])
+    parser.add_argument('--world', default='warehouse')
+    parser.add_argument('--out-root', default='runs')
+    parser.add_argument('--reference', default='navsimu_ws/src/navsimu_eval/reference/warehouse.yaml')
+    parser.add_argument('--robot-radius', type=float, default=0.35)
+    parser.add_argument('--min-coverage', type=float, default=0.95)
+    parser.add_argument('--max-ate-rmse', type=float, default=0.25)
+    parser.add_argument('--time-limit-s', type=float, default=1800.0, help='simulated-time cap passed to the mission')
+    parser.add_argument('--timeout-s', type=float, default=2400.0, help='wall-clock guard per seed')
+    parser.add_argument('--launch-timeout-s', type=float, default=120.0)
+    args = parser.parse_args(argv)
+    if not os.path.isabs(args.reference):
+        args.reference = str(REPO_ROOT / args.reference)
+    if Path(args.reference).name == 'warehouse.yaml' and not Path(args.reference).is_file():
+        print(
+            f'BLOCKED: reference map not found at {args.reference}. '
+            'Populate navsimu_ws/src/navsimu_eval/reference/ per its README before acceptance runs.',
+            file=sys.stderr,
+        )
+        return 2
+
+    stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    results = [run_seed(args, seed, stamp) for seed in args.seeds]
+    print('\nseed | passed | coverage | ate_rmse_m | collisions | terminal | run_dir')
+    for r in results:
+        report = r.get('report') or {}
+        metrics = report.get('metrics') or {}
+        print(
+            f"{r['seed']} | {r['passed']} | {metrics.get('coverage')} | {metrics.get('ate_rmse_m')} | "
+            f"{metrics.get('collisions')} | {metrics.get('terminal_state')} | {r['run_dir']}"
+            + (f" | {r['note']}" if r['note'] else '')
+        )
+    all_passed = len(results) == len(args.seeds) and all(r['passed'] for r in results)
+    print(f"ACCEPTANCE {'PASS' if all_passed else 'FAIL'} ({sum(r['passed'] for r in results)}/{len(results)} seeds)")
+    return 0 if all_passed else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

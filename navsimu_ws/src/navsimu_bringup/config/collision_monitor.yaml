@@ -1,0 +1,39 @@
+# Separate collision-monitor parameter file kept in sync with nav2_params.yaml.
+# Only the section from nav2_params.yaml is used at launch; this file is the standalone reference.
+collision_monitor:
+  ros__parameters:
+    use_sim_time: true
+    base_frame_id: base_link
+    odom_frame_id: odom
+    cmd_vel_in_topic: /navsimu/cmd_vel_mux
+    cmd_vel_out_topic: /cmd_vel
+    state_topic: collision_monitor_state
+    transform_tolerance: 0.3
+    source_timeout: 0.5
+    base_shift_correction: true
+    stop_pub_timeout: 0.5
+    polygons: [StopZone, SlowdownZone]
+    StopZone:
+      type: polygon
+      points: "[[0.45, 0.45], [0.45, -0.45], [-0.45, -0.45], [-0.45, 0.45]]"
+      action_type: stop
+      min_points: 1
+      visualize: true
+      polygon_pub_topic: stop_zone
+      enabled: true
+    SlowdownZone:
+      type: polygon
+      points: "[[0.65, 0.65], [0.65, -0.65], [-0.65, -0.65], [-0.65, 0.65]]"
+      action_type: slowdown
+      min_points: 2
+      slowdown_ratio: 0.5
+      visualize: true
+      polygon_pub_topic: slowdown_zone
+      enabled: true
+    observation_sources: [scan]
+    scan:
+      type: scan
+      topic: /navsimu/scan
+      min_height: 0.15
+      max_height: 2.0
+      enabled: true

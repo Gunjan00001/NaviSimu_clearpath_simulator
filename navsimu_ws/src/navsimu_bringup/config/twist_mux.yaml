@@ -1,0 +1,14 @@
+# Command arbitration: recovery has priority over navigation.
+# Timed-out inputs are discarded; when neither input is fresh twist_mux outputs zero velocity.
+twist_mux:
+  ros__parameters:
+    use_sim_time: true
+    topics:
+      recovery:
+        topic: /navsimu/cmd_vel_recovery
+        timeout: 0.2
+        priority: 10
+      navigation:
+        topic: /navsimu/cmd_vel_nav
+        timeout: 0.5
+        priority: 1

@@ -1,0 +1,219 @@
+import json
+import math
+
+import numpy as np
+import pytest
+
+from navsimu_eval.metrics import (
+    OccupancyMap,
+    ate_rmse,
+    coverage_fraction,
+    evaluate_run,
+    load_occupancy_map,
+    map_scores,
+    reachable_free_mask,
+    world_to_start_frame,
+)
+from navsimu_explorer.map_io import save_occupancy_map
+from navsimu_explorer.mapper_core import FREE, OCCUPIED, UNKNOWN
+
+REFERENCE_YAML = None  # real warehouse reference is supplied at runtime; tests build a temp fixture
+
+
+def _room_map():
+    ref = np.full((30, 30), OCCUPIED, dtype=np.int8)
+    ref[5:25, 5:25] = FREE
+    return OccupancyMap(ref, 0.1, (0.0, 0.0))
+
+
+def test_reachable_mask_excludes_disconnected_room_and_wall_margin():
+    ref = np.full((20, 30), UNKNOWN, dtype=np.int8)
+    ref[5:15, 2:12] = FREE
+    ref[5:15, 12] = OCCUPIED
+    ref[5:15, 14:24] = FREE
+    m = reachable_free_mask(OccupancyMap(ref, 0.1, (0.0, 0.0)), (0.75, 1.0), robot_radius_m=0.2)
+    assert bool(m[10, 7]) and not bool(m[10, 18]) and not bool(m[10, 3])
+
+
+def test_reachable_mask_rejects_start_outside_free_space():
+    ref = np.full((10, 10), OCCUPIED, dtype=np.int8)
+    with pytest.raises(ValueError):
+        reachable_free_mask(OccupancyMap(ref, 0.1, (0.0, 0.0)), (0.55, 0.55), robot_radius_m=0.2)
+
+
+def test_coverage_perfect_and_half():
+    ref = _room_map()
+    mask = reachable_free_mask(ref, (1.5, 1.5), robot_radius_m=0.2)
+    assert coverage_fraction(ref, ref, mask) == pytest.approx(1.0)
+    half = ref.data.copy()
+    rows = np.where(mask)[0]
+    for r, c in zip(rows, np.where(mask)[1]):
+        if c > 14:
+            half[r, c] = UNKNOWN
+    cov = coverage_fraction(OccupancyMap(half, 0.1, (0.0, 0.0)), ref, mask)
+    assert 0.4 < cov < 0.6
+
+
+def test_ate_rmse_interpolates_and_transform_aligns_start():
+    t = np.array([0.0, 1.0, 2.0])
+    assert ate_rmse(
+        t,
+        np.array([[0.0, 0.3]] * 3),
+        np.array([0.0, 2.0]),
+        np.array([[0.0, 0.0], [0.0, 0.0]]),
+    ) == pytest.approx(0.3)
+    assert world_to_start_frame(
+        1.0, 2.0, 1.5707963267948966, 1.0, 2.0, 1.5707963267948966
+    ) == pytest.approx((0.0, 0.0, 0.0), abs=1e-9)
+    # A robot facing +y has its forward (+x) axis along world +y, so a point one
+    # metre ahead is (1, 0) in the start frame.
+    x, y, yaw = world_to_start_frame(1.0, 3.0, 1.5707963267948966, 1.0, 2.0, 1.5707963267948966)
+    assert x == pytest.approx(1.0, abs=1e-9)
+    assert y == pytest.approx(0.0, abs=1e-9)
+    assert yaw == pytest.approx(0.0, abs=1e-9)
+
+
+def test_map_scores_perfect_and_single_false_occupied_cell():
+    ref = _room_map()
+    perfect = map_scores(ref, ref)
+    assert perfect["occupied_f1"] == pytest.approx(1.0)
+    assert perfect["occupied_iou"] == pytest.approx(1.0)
+
+    changed = ref.data.copy()
+    changed[10, 10] = OCCUPIED  # one false occupied cell inside free space
+    changed[1, 1] = FREE  # remove one true occupied wall cell
+    scores = map_scores(OccupancyMap(changed, 0.1, (0.0, 0.0)), ref)
+    assert scores["occupied_precision"] < 1.0
+    assert scores["occupied_recall"] < 1.0
+    assert scores["occupied_f1"] < 1.0
+    assert scores["occupied_iou"] < 1.0
+
+
+def _make_reference(base):
+    ref_dir = base / "ref"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    data = np.full((60, 60), OCCUPIED, dtype=np.int8)
+    data[2:58, 2:58] = FREE
+    data[28:32, 42:46] = OCCUPIED  # a pillar so occupied scores are not trivial
+    yaml_path, _ = save_occupancy_map(data, 0.1, (-3.0, -3.0), str(ref_dir))
+    return yaml_path, OccupancyMap(data, 0.1, (-3.0, -3.0))
+
+
+def _write_valid_run(
+    base,
+    name,
+    ref,
+    *,
+    collisions="t_sim,n_contacts\n0.0,0\n",
+    terminal="FINISHED",
+    map_override=None,
+    maps_saved=None,
+    gt_rows="0.0,0.0,0.0\n1.0,0.2,0.05\n2.0,0.4,0.1\n",
+    traj_rows="0.0,0.0,0.0,0.0\n1.0,0.2,0.05,0.0\n2.0,0.4,0.1,0.0\n",
+    make_cuvslam=True,
+):
+    run_dir = base / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    save_occupancy_map(ref.data if map_override is None else map_override, ref.resolution_m, ref.origin_xy, str(run_dir))
+    if make_cuvslam:
+        cdir = run_dir / "cuvslam_map"
+        cdir.mkdir()
+        (cdir / "entry.bin").write_bytes(b"map-data")
+    saved = {"occupancy": True, "cuvslam": True} if maps_saved is None else maps_saved
+    (run_dir / "summary.json").write_text(
+        json.dumps({"terminal_state": terminal, "exit_reason": terminal, "maps_saved": saved}), encoding="utf-8"
+    )
+    (run_dir / "ground_truth.csv").write_text("t_sim,x,y\n" + gt_rows, encoding="utf-8")
+    (run_dir / "trajectory.csv").write_text("t_sim,x,y,yaw\n" + traj_rows, encoding="utf-8")
+    (run_dir / "collisions.csv").write_text(collisions, encoding="utf-8")
+    return run_dir
+
+
+def _gates(report):
+    return {g["name"]: g for g in report["gates"]}
+
+
+def test_missing_or_truncated_inputs_fail_gates(tmp_path):
+    ref_yaml, _ = _make_reference(tmp_path)
+    report = evaluate_run(str(tmp_path / "empty-run"), str(ref_yaml), robot_radius_m=0.2)
+    assert report["passed"] is False
+    by_name = _gates(report)
+    assert by_name["termination"]["passed"] is False
+    assert by_name["maps_saved"]["passed"] is False
+    assert by_name["collisions"]["passed"] is False
+    assert by_name["coverage"]["passed"] is False
+    assert by_name["localization"]["passed"] is False
+
+
+def test_valid_run_passes_all_gates(tmp_path):
+    ref_yaml, ref = _make_reference(tmp_path)
+    run_dir = _write_valid_run(tmp_path, "good", ref)
+    report = evaluate_run(str(run_dir), str(ref_yaml), robot_radius_m=0.2)
+    assert report["passed"] is True, report
+    assert report["metrics"]["coverage"] >= 0.95
+    assert report["metrics"]["ate_rmse_m"] <= 0.25
+    loaded = load_occupancy_map(str(run_dir / "map.yaml"))
+    np.testing.assert_array_equal(loaded.data, ref.data)
+
+
+def test_contacts_low_coverage_terminal_and_bad_ground_truth_fail(tmp_path):
+    ref_yaml, ref = _make_reference(tmp_path)
+
+    collision_run = _write_valid_run(tmp_path, "collision", ref, collisions="t_sim,n_contacts\n0.5,1\n")
+    gates = _gates(evaluate_run(str(collision_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["collisions"]["passed"] is False
+    assert all(gates[name]["passed"] for name in ("termination", "maps_saved", "coverage", "localization"))
+
+    # A collisions file with only a header means no contact stream was observed: never a pass.
+    no_stream_run = _write_valid_run(tmp_path, "no-contact-stream", ref, collisions="t_sim,n_contacts\n")
+    gates = _gates(evaluate_run(str(no_stream_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["collisions"]["passed"] is False
+    assert "no contact rows" in gates["collisions"]["error"]
+
+    low = ref.data.copy()
+    low[:, 30:] = UNKNOWN  # erase the right half
+    low_run = _write_valid_run(tmp_path, "low-coverage", ref, map_override=low)
+    gates = _gates(evaluate_run(str(low_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["coverage"]["passed"] is False
+    assert gates["termination"]["passed"] is True
+
+    incomplete_run = _write_valid_run(tmp_path, "incomplete", ref, terminal="INCOMPLETE")
+    gates = _gates(evaluate_run(str(incomplete_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["termination"]["passed"] is False
+
+    no_gt_run = _write_valid_run(tmp_path, "no-gt", ref, gt_rows="")
+    gates = _gates(evaluate_run(str(no_gt_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["localization"]["passed"] is False
+
+    no_map_run = _write_valid_run(tmp_path, "no-cuvslam", ref, make_cuvslam=False)
+    gates = _gates(evaluate_run(str(no_map_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["maps_saved"]["passed"] is False
+
+    bad_summary_run = _write_valid_run(
+        tmp_path, "summary-lies", ref, maps_saved={"occupancy": True, "cuvslam": False}
+    )
+    gates = _gates(evaluate_run(str(bad_summary_run), str(ref_yaml), robot_radius_m=0.2))
+    assert gates["maps_saved"]["passed"] is False
+
+    assert math.isclose(ref.resolution_m, 0.1)
+
+
+def test_cli_writes_report_and_returns_gate_exit_code(tmp_path):
+    from navsimu_eval import evaluate as evaluate_cli
+
+    ref_yaml, ref = _make_reference(tmp_path)
+    good = _write_valid_run(tmp_path, "cli-good", ref)
+    rc = evaluate_cli.main(
+        [str(good), "--reference", str(ref_yaml), "--robot-radius", "0.2", "--quiet"]
+    )
+    assert rc == 0
+    report = json.loads((good / "report.json").read_text(encoding="utf-8"))
+    assert report["passed"] is True and len(report["gates"]) == 5
+
+    bad = _write_valid_run(tmp_path, "cli-bad", ref, terminal="INCOMPLETE")
+    rc = evaluate_cli.main(
+        [str(bad), "--reference", str(ref_yaml), "--robot-radius", "0.2", "--quiet"]
+    )
+    assert rc == 1
+    report = json.loads((bad / "report.json").read_text(encoding="utf-8"))
+    assert report["passed"] is False

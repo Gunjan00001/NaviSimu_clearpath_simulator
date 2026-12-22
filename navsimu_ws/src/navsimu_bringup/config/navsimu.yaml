@@ -1,0 +1,38 @@
+mission_node:
+  ros__parameters:
+    use_sim_time: true
+    run_dir: ""
+    time_limit_s: 1800.0
+    # PlannerParams (docs/design.md starting values)
+    coarse_factor: 2
+    robot_radius_m: 0.35
+    safety_margin_m: 0.15
+    preferred_clearance_m: 0.80
+    sensor_range_m: 12.0
+    candidate_lattice_m: 0.5
+    max_candidates: 64
+    rays: 72
+    main_min_cluster_cells: 3
+    cleanup_min_cluster_cells: 1
+    main_min_gain_m2: 0.5
+    cleanup_min_gain_m2: 0.1
+    travel_weight: 0.20
+    clearance_weight: 0.50
+    blacklist_radius_m: 1.0
+    switch_margin: 0.25
+    switch_confirmations: 2
+    replan_period_s: 1.0
+    arrival_settle_s: 1.0
+    goal_timeout_s: 120.0
+    # Mission, recovery, saving
+    recovery_angular_speed_rad_s: 0.2
+    recovery_window_s: 10.0
+    recovery_max_angle_rad: 1.5707963267948966
+    loc_pose_max_age_s: 0.5
+    status_publish_period_s: 1.0
+    save_map_timeout_s: 10.0
+    map_topic: /map
+    loc_status_topic: /navsimu/localization/status
+    slam_pose_topic: /navsimu/localization/slam_pose
+    navigate_to_pose_action: /navigate_to_pose
+    save_map_service: /navsimu/localization/save_map
