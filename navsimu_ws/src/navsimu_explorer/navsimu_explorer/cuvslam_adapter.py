@@ -553,21 +553,28 @@ class CuVSLAMAdapter(Node):
         self._last_image_stamp_ns = stamp_ns
         internals = None
         if not self._gravity_ready:
-            # Force every frame to be a keyframe for cuVSLAM Odometry only, until
-            # its IMU gravity / bias initialization succeeds. Normally stationary
-            # frames almost never become keyframes (60 s fallback), so gravity
-            # init would first run once the robot is already moving/rotating and
-            # snap the initial poses with a ~5 deg heading bias (TEST-0025).
-            if self._kf_internals is None and self._vslam is not None:
-                try:
-                    ki = self._vslam.Tracker.Internals()
-                    ki.kf_override_frame_selection = True
-                    self._kf_internals = ki
-                except Exception as exc:  # noqa: BLE001
-                    if not self._gravity_error_logged:
-                        self._gravity_error_logged = True
-                        self.get_logger().warn(f'Cannot create cuVSLAM Internals for keyframe forcing: {exc}')
-            internals = self._kf_internals
+            # cuVSLAM's IMU gravity/bias init needs >=20 keyframes spanning >=2 s.
+            # Stationary frames almost never become keyframes (60 s fallback),
+            # so force 20 startup keyframes for cuVSLAM Odometry only, then one
+            # more at ~2.07 s to trigger initialization at rest (and sparse
+            # retries if it fails). Forcing every frame (63 keyframes) seeded
+            # the odometry map/SBA with a dense static cluster and was followed
+            # by intermittent ~1 m odometry glitches (TEST-0030); keeping the
+            # minimum 21 keyframes avoids that backlog. SLAM is not fed until
+            # gravity init succeeds.
+            pair = int(self._diag['pairs'])
+            force_kf = (pair <= 20) or (pair >= 63 and pair % 5 == 0)
+            if force_kf:
+                if self._kf_internals is None and self._vslam is not None:
+                    try:
+                        ki = self._vslam.Tracker.Internals()
+                        ki.kf_override_frame_selection = True
+                        self._kf_internals = ki
+                    except Exception as exc:  # noqa: BLE001
+                        if not self._gravity_error_logged:
+                            self._gravity_error_logged = True
+                            self.get_logger().warn(f'Cannot create cuVSLAM Internals for keyframe forcing: {exc}')
+                internals = self._kf_internals
         try:
             if internals is not None:
                 odom_est = self._odom.track(
@@ -656,7 +663,9 @@ class CuVSLAMAdapter(Node):
                     d['vo_jumps'] += 1
                 if map_speed > 1.2:
                     d['map_jumps'] += 1
-                if (vo_speed > 1.2 or map_speed > 1.2) and d['pairs'] % 10 == 1:
+                if (vo_speed > 1.2 or map_speed > 1.2) and (
+                    d['vo_jumps'] <= 10 or d['vo_jumps'] % 20 == 0
+                ):
                     self.get_logger().warn(
                         f'pose jump at t={_stamp_seconds(stamp_msg):.2f}: '
                         f'vo_speed={vo_speed:.2f} map_speed={map_speed:.2f} '
