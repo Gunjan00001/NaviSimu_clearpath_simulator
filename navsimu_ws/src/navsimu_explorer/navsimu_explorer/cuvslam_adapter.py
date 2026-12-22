@@ -172,7 +172,10 @@ class CuVSLAMAdapter(Node):
             # Diagnostic toggle: attach the IMU to the cuVSLAM rig (contract
             # requires true in production).
             'use_imu': True,
+            'imu_lever_arm': True,
             'cuvslam_verbosity': 0,
+            # Optional per-frame diagnostic CSV (empty = disabled).
+            'diag_state_csv': '',
             # Wall-clock wait for cuVSLAM's async save_map callback; saving the
             # SLAM DB can take >10 s on a loaded node. Tracking continues on
             # another executor thread while this service callback waits.
@@ -207,7 +210,13 @@ class CuVSLAMAdapter(Node):
         self.slam_max_map_size = int(p('slam_max_map_size'))
         self.async_sba = bool(p('async_sba'))
         self.use_imu = bool(p('use_imu'))
+        self.imu_lever_arm = bool(p('imu_lever_arm'))
         self.cuvslam_verbosity = int(p('cuvslam_verbosity'))
+        self.diag_state_csv = str(p('diag_state_csv'))
+        if self.diag_state_csv and not os.path.isabs(self.diag_state_csv):
+            self.diag_state_csv = os.path.join(self.map_save_dir, self.diag_state_csv)
+        self._diag_state_handle = None
+        self._diag_state_writer = None
         self.save_map_timeout_s = float(p('save_map_timeout_s'))
         self.tf_refresh_period_s = float(p('tf_refresh_period_s'))
         self.tf_refresh_max_age_s = float(p('tf_refresh_max_age_s'))
@@ -266,6 +275,20 @@ class CuVSLAMAdapter(Node):
             'last_vo_xy': None, 'last_map_xy': None,
             'max_img_gap_s': 0.0, 'max_imu_gap_s': 0.0,
         }
+
+        if self.diag_state_csv:
+            try:
+                import csv as _csv
+                os.makedirs(os.path.dirname(os.path.abspath(self.diag_state_csv)), exist_ok=True)
+                self._diag_state_handle = open(self.diag_state_csv, 'w', newline='')
+                self._diag_state_writer = _csv.writer(self._diag_state_handle)
+                self._diag_state_writer.writerow(
+                    ['t', 'keyframe', 'n_obs', 'n_landmarks', 'grav_x', 'grav_y', 'grav_z']
+                )
+                self._diag_state_handle.flush()
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().warn(f'Cannot open diag_state_csv: {exc}')
+                self._diag_state_writer = None
 
         # Reliable subscriptions: the canonical image topics are ~1 MB per
         # frame (640x480 rgb8/32FC1); best-effort sensor QoS drops most of them
@@ -387,6 +410,10 @@ class CuVSLAMAdapter(Node):
         cam.rig_from_camera = vslam.Pose(translation=[0.0, 0.0, 0.0], rotation=[0.0, 0.0, 0.0, 1.0])
 
         t_rig_imu = _invert(t_base_cam) @ t_base_imu
+        if not self.imu_lever_arm:
+            # Diagnostic: test inertial solver without the camera-IMU lever arm.
+            t_rig_imu = t_rig_imu.copy()
+            t_rig_imu[:3, 3] = 0.0
         q_rig_imu = _xyzw(t_rig_imu)
         imu = vslam.ImuCalibration(
             rig_from_imu=vslam.Pose(
@@ -633,6 +660,24 @@ class CuVSLAMAdapter(Node):
                         self._diag['pairs'], float(gravity[0]), float(gravity[1]), float(gravity[2])
                     )
                 )
+
+        if self._diag_state_writer is not None:
+            try:
+                st = self._odom.get_state()
+                g = st.gravity
+                self._diag_state_writer.writerow([
+                    f'{_stamp_seconds(stamp_msg):.6f}',
+                    int(bool(st.keyframe)),
+                    len(st.observations),
+                    len(st.landmarks),
+                    f'{float(g[0]):+.4f}' if g is not None else '',
+                    f'{float(g[1]):+.4f}' if g is not None else '',
+                    f'{float(g[2]):+.4f}' if g is not None else '',
+                ])
+                self._diag_state_handle.flush()
+            except Exception as exc:  # noqa: BLE001
+                self._diag_state_writer = None
+                self.get_logger().warn(f'diag_state_csv disabled: {exc}')
 
         # Feed SLAM only after odometry gravity initialization, so the startup
         # forced-keyframe burst never enters the SLAM pose graph / tail.

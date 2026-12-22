@@ -29,7 +29,9 @@ cuvslam_adapter:
     slam_max_map_size: 0
     async_sba: true
     use_imu: true
-    cuvslam_verbosity: 3  # TEST: verbose IMU/SBA diagnostics
+    imu_lever_arm: true
+    cuvslam_verbosity: 3  # TEST diag
+    diag_state_csv: diag_state.csv  # TEST diag
     # Wall-clock wait for the async save_map callback (large acceptance DBs).
     save_map_timeout_s: 1200.0
     # Refresh map->odom->base_link between camera frames (sim seconds) so
