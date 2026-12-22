@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 10 |
-| FAIL | 15 |
+| FAIL | 16 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -66,6 +66,7 @@ _Last updated: 2026-12-22_
 | TEST-0027 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22107, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-first diagnostic with startup gravity gating (clockwise -0.8 rad/s) | Gravity init at rest + CW rotation ATE/yaw | PASS (diagnostic; ATE 0.0195 m, yaw RMSE 0.0058 rad) |
 | TEST-0028 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22109, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with gravity gating + replacement race fix (120 s cap) | Startup gravity init ordering vs SLAM pose graph; localization/exploration | FAIL |
 | TEST-0029 | 2026-12-22 | 9af7638 | `jiit-gpu01` PBS job 22117, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 adapter initialization after Odometry/Slam split | Adapter startup with split cuvSLAM objects | FAIL (code: `cuvslam.Odometry` attribute missing) |
+| TEST-0030 | 2026-12-22 | c5005f2 | `jiit-gpu01` PBS job 22118, 1 cpu/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with split Odometry/Slam + gravity gating (90 s cap) | Localization drift after split; Nav2/DWB shelf-corner stall | FAIL (localization PASS 0.0285 m; DWB stall) |
 
 ## Entry template
 
@@ -693,3 +694,24 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke16/run/acceptance-20261222T063417Z-seed11/launch.log`, `runs/gpu-run/smoke-smoke16/gpu.log`.
 - **Cause / fix (c5005f2):** The wheel's top-level `cuvslam` exposes `Tracker` plus calibration/pose types only; `Odometry` and `Slam` are in `cuvslam.core` (`pycuvslam`). Adapter now constructs `vslam.core.Odometry` and `vslam.core.Slam` (same objects `Tracker.__init__` uses).
 - **Next step / retest ID:** TEST-0030 (smoke17, 90 s cap, 1 cpu).
+
+
+### TEST-0030 — 90 s full-stack smoke with split Odometry/Slam + gravity-at-rest gating (FAIL overall at cap: localization PASS 0.0285 m; DWB stalls at shelf corner)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (short-run gates: INCOMPLETE and coverage 0.396 at 90 s cap; **localization PASS**, maps both saved, 0 collisions)
+- **Commit:** c5005f2 (split `vslam.core.Odometry`/`Slam`, gravity at rest before SLAM starts, aligner gated; includes 2489000)
+- **Host:** `jiit-gpu01` PBS job 22118, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100 (1-cpu due to node saturation).
+- **Plan area / phase:** Tasks 2, 3, 4, 6 full mission smoke (90 s cap)
+- **Retest of:** TEST-0028 / TEST-0029
+- **Command / check:** `qsub -v RUN_TAG=smoke17,TIME_LIMIT=90 runs/gpu-run/smoke.pbs` (script temporarily ncpus=1, walltime 2 h, timeout 6000)
+- **Expected:** Localization stays accurate past the TEST-0028 divergence times (~30-60 s); exploration continues across multiple goals; DWB navigates around shelf corners.
+- **Actual:**
+  - Startup order correct: `odometry+SLAM initialized` 1797921634.02 -> `IMU gravity initialized after 63 pairs: g=(-0.000,+9.810,+0.000)` 1797921650.50 -> `INITIALIZING -> TRACKING` 1797921650.52 -> `SLAM pose initialized ... offset (0,0,0)` 1797921650.90. Input clean: pairs 2100+, rgb_drop=0, depth_drop=0, imu_late=0, imu_wait_timeouts=0, track_none=0, max_imu_gap=0.012 s.
+  - `report.json`: **localization PASS ATE RMSE 0.028533 m** (max 0.079 m; yaw RMSE 0.0083 rad, yaw error <=0.019 rad; no pose bursts; path length 10.271 m); maps_saved PASS (`occupancy:true, cuvslam:true`, save 30.2 s wall), collisions PASS (0), termination FAIL INCOMPLETE (cap), coverage FAIL 0.396127 (cap).
+  - `summary.json`: `tracking_losses=0`, `blacklisted_viewpoints=[]`, `sim_duration_s=92.4`, `known_free_area_m2=649.98`.
+  - Navigation: reached goal seq1 `(-2.95,-1.45)` at wall 1797921934.8; switched seq2->seq3 `(-14.45,-5.95)` cleanly at 1797922063.85/1797922063.91 after cancel (no status-6 race). Then robot physically stopped at GT `(-7.15,-3.57)` from t_sim ~40 to ~73, facing yaw ~-2.28..-2.43 toward the NE corner of a wall enclosure (nearest reference obstacle `(-7.82,-3.97)` 0.787 m ahead). `controller_server` logged `Failed to make progress` at 1797922446.68 and 1797922778.31; no collision-monitor stop/slowdown. The robot later crept ~0.3 m while yaw oscillated. Localization estimate matched GT within 2-5 cm throughout the stall, so this is a DWB/local-costmap issue, not localization.
+  - Diagnosis: local costmap used `robot_radius: 0.40`, `inflation_radius: 0.85`, `cost_scaling_factor: 3.0` (inflated cost up to ~78 at 0.8 m) and `BaseObstacle.scale: 0.10`; DWB balances path/goal progress against the inflated-cost gradient and stalls before tightening around corners, even though global path clearance is 0.50 m.
+- **Evidence:** `runs/gpu-run/smoke-smoke17/run/acceptance-20261222T063806Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke17/gpu.log`.
+- **Cause / fix (782fd37):** Local costmap `robot_radius` 0.40 -> 0.45 m (matches the 0.45 m collision-monitor StopZone; DWB BaseObstacle rejects center cells within inscribed radius), local `inflation_radius` 0.85 -> 0.65 m (matches SlowdownZone; removes wide high-cost halo), `BaseObstacle.scale` 0.10 -> 0.02 (stock DWB weight). Global costmap `robot_radius: 0.50` unchanged.
+- **Next step / retest ID:** TEST-0031 (smoke18, job 22120, 1 cpu, 90 s cap); acceptance job 22121 (`runs/acceptance-accept1`) queued for 4 CPUs.
