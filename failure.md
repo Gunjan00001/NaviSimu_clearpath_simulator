@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 13 |
-| FAIL | 30 |
+| FAIL | 33 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -85,6 +85,9 @@ _Last updated: 2026-12-22_
 | TEST-0046 | 2026-12-22 | f5fad17 | `jiit-gpu01` PBS job 22304, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Tasks 2/6 full-stack smoke with production RGB-D-only default (120 s cap) | Full stack localization, mission, Nav2, collisions, maps, evaluator | FAIL (ATE 1.174 m constant 0.134 rad yaw offset; 1621 collisions; coverage 0.405; INCOMPLETE) |
 | TEST-0047 | 2026-12-22 | e787ff1 (working tree adapter fix; old bond_timeout 4 s) | `jiit-gpu01` PBS job 22309, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Tasks 2/6 smoke with startup keyframe gate while 2 seed jobs started | Validate RGB-D-only startup gate | FAIL (invalid due to shared-node CPU stall: camera gap 0.363 s, 4 localization LOST transitions, Nav2 lifecycle bond timeouts at 4 s killed collision_monitor/controller_server) |
 | TEST-0048 | 2026-12-22 | e787ff1 (old 4 s bond config loaded) | `jiit-gpu01` PBS jobs 22315/22316/22317, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance seeds 11/22/33 attempt 3 | Three full warehouse runs (1800 s cap) | FAIL (invalid: jobs 22315/22316 both lost collision_monitor heartbeat for 4 s at 20:02:47 UTC when third stack 22317 launched; runs canceled before completion) |
+| TEST-0049 | 2026-12-22 | e787ff1 | `jiit-gpu01` PBS jobs 22318/22319, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 4 seeds 11/22 | Two concurrent full-stack runs with 30 s bond timeout | FAIL (aborted after ~11 min stuck at launch: 30/2 log lines, no advance; per-run `setup_path` isolation added in 5db0f3c) |
+| TEST-0050 | 2026-12-22 | e787ff1 | `jiit-gpu01` PBS job 22321, 1 cpu / 1 gpu, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 5 seed 22 | Full-stack startup under load | FAIL (spawner FATAL: could not contact /controller_manager/list_controllers within 60 s; controller_manager loaded 19 s later; robot never moved; fallback spawner added fefe36b) |
+| TEST-0051 | 2026-12-22 | e787ff1 | `jiit-gpu01` PBS jobs 22320/22323, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 5 seed 11 solo + concurrent seed 22b | Validate startup-keyframe fix live and run seed 11 | FAIL (aborted: localization fix verified live on seed 11 — startup keyframe after 2 pairs, goal 1 reached within 0.18 m — then launching second stack at 20:48:30 starved seed 11: max_img_gap 0.264 s, 3 LOST recoveries, goals 2–4 aborted, 1 viewpoint blacklisted; both canceled at 20:52) |
 
 ## Entry template
 
@@ -1024,4 +1027,49 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/acceptance-accept3-s11/runs/acceptance-20261222T195622Z-seed11/{launch.log,ground_truth.csv,collisions.csv}`, `runs/acceptance-accept3-s22/runs/{launch.log,ground_truth.csv}`, `runs/acceptance-accept3-s33/`, `runs/acceptance-accept3-s*.stdout`.
 - **Cause / fix:** Launching a third full stack caused a >4 s wall CPU stall on the shared node, tripping the old 4 s Nav2 lifecycle bond timeout in both running stacks. `nav2_params.yaml` now has `bond_timeout: 30.0` (commit e787ff1). Rerun with the new config and no overlapping startup storm.
 - **Next step / retest ID:** TEST-0049 — acceptance attempt 4 (seed 11 and seed 22 launched together with 30 s bond timeout; seed 33 launched after one finishes so at most two stacks run).
+
+### TEST-0049 — Acceptance attempt 4: seeds 11/22 with 30 s bond timeout (FAIL: aborted; no progress past launch for 11 min)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (aborted; invalid/blocked startup conditions on shared node)
+- **Commit:** e787ff1 (before per-run setup_path isolation 5db0f3c)
+- **Host:** `jiit-gpu01` PBS jobs 22318/22319, 1 cpu / 1 gpu / 16 GB each, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22 attempt 4
+- **Retest of:** TEST-0048
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept4-s11,SEEDS=11,...` and `...accept4-s22...` (domains 91/92) via `scripts/cluster/run_acceptance_gpu.pbs`.
+- **Expected:** Both full stacks boot and enter exploration with isolated 30 s lifecycle bond timeout.
+- **Actual:** Jobs started 20:04:59 UTC, both wrote only 2 launch log lines for ~5 min, then started nodes at ~20:16 but stalled after 30 lines (`generate_launch-26` started) and did not advance for 11 min; neither created ground_truth.csv rows. Both jobs were canceled at 20:16 UTC to stop wasting time. No summary/report. Both had used the shared repo `clearpath_setup/` directory; also both started at the same time on an already 96/96-assigned node.
+- **Evidence:** `runs/acceptance-accept4-s11/runs/acceptance-20261222T200501Z-seed11/launch.log`, `runs/acceptance-accept4-s22/runs/acceptance-20261222T200501Z-seed22/launch.log`, `runs/acceptance-accept4-s*.stdout`.
+- **Cause / fix:** Startup contention and shared generated setup directory. Added per-run `setup_path:={run_dir}/clearpath_setup` support in `full_mission.launch.py` + `run_acceptance.py` (commit 5db0f3c); later accept6 runs each use isolated directories.
+- **Next step / retest ID:** TEST-0050/0051/0052.
+
+### TEST-0050 — Acceptance attempt 5 seed 22: controller spawner 60 s wall timeout (FAIL: robot never moved)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** e787ff1 + 5db0f3c
+- **Host:** `jiit-gpu01` PBS job 22321, 1 cpu / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seed 22 attempt 5
+- **Retest of:** TEST-0049
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept5-s22,SEEDS=22,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=92,NAVSIMU_GZ_PARTITION=navsimu_gpu_acc5s22 ...`
+- **Expected:** Full-stack boot, TRACKING, exploration to FINISHED and all gates.
+- **Actual:** Job started 20:21:55; adapter reached TRACKING and mission EXPLORE/sent goal 1 at 20:44 UTC, but the ground-truth pose stayed exactly (0,0,0) for >1 min sim: robot never moved. Launch log shows `spawner_joint_state_broadcaster`: `--controller-manager-timeout 60 ... waiting for service /controller_manager/list_controllers` then `[FATAL] Could not contact service /controller_manager/list_controllers` and process died; only afterwards did `gz_ros_control: Loading controller_manager` and `controller_manager: Initialize hardware` appear (20:43:41-20:43:47). `platform_velocity_controller` was never activated, so `/cmd_vel` twists were ignored. Collision count 0; no summary/report (job canceled at 20:46 UTC).
+- **Evidence:** `runs/acceptance-accept5-s22/runs/acceptance-20261222T202201Z-seed22/{launch.log,ground_truth.csv,collisions.csv}`, `runs/acceptance-accept5-s22.stdout`.
+- **Cause / fix:** Upstream `clearpath_control/launch/control.launch.py` (read-only external) hardcodes `--controller-manager-timeout 60` wall seconds for spawner; under shared-node CPU starvation controller_manager loaded ~2-4 min after launch. Added repo-local tracked helper `navsimu_bringup/scripts/ensure_controllers.py` to `sim.launch.py`: waits up to 15 min for `/controller_manager/list_controllers`, does nothing if both controllers are already active, else runs the same controller_manager spawner with `--controller-manager-timeout 300` (commit fefe36b).
+- **Next step / retest ID:** TEST-0051/0052.
+
+### TEST-0051 — Acceptance attempt 5 seed 11 solo + concurrent seed 22b: startup-keyframe fix verified live, then disturbed by second-stack startup (FAIL: aborted)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL (aborted by operator after interference; localization fix itself validated live)
+- **Commit:** e787ff1 + 5db0f3c (seed 11 job 22320, started 20:21:55); job 22323 (accept5-s22b) started later with fefe36b fallback spawner
+- **Host:** `jiit-gpu01` PBS job 22320 (seed 11), job 22323 (seed 22b), 1 cpu / 1 gpu / 16 GB each, Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seed 11 attempt 5
+- **Retest of:** TEST-0046 (startup yaw offset fix), TEST-0050
+- **Command / check:** `qsub ... RUN_TAG=accept5-s11,SEEDS=11 ...` (domain 91); after missing seed 22, `qsub ... RUN_TAG=accept5-s22b,SEEDS=22 ...` (domain 92) at 20:48:30 UTC while seed 11 was exploring.
+- **Expected:** Seed 11 runs solo to FINISHED with all gates; startup keyframe gate removes the 0.134 rad yaw offset seen in TEST-0046.
+- **Actual:** Seed 11 booted through a heavily loaded node; adapter logged `cuVSLAM visual startup keyframe established after 2 pairs: obs=450 landmarks=215`, SLAM origin offset (−0.000,−0.000,−0.000), TRACKING, mission EXPLORE at 20:44:36 and goal 1 `(-2.95, -1.45)` at 20:44:39. It drove to the goal with correct world alignment: goal 1 reached at 20:48:47 UTC when ground truth was at (−2.77,−1.44) (0.18 m from the goal, versus the 0.48 m missed goal / 7.7° frame offset of TEST-0046); 0 collisions. It then sent goal 2 at (6.05, 9.55). At 20:48:30 UTC job 22323 (second full stack) started booting on the same node. Seed 11 immediately suffered CPU/render starvation: adapter `pairs=600 ... max_img_gap=0.264s`, 3 `Localization changed TRACKING -> LOST` events (20:49:13, 20:49:59, 20:50:15), recovery pauses, goal 2/3/4 aborted/canceled (`Goal seq=3 ended with status 6`, one viewpoint blacklisted at (6.05,9.55)), collision_monitor transients (`Robot to stop due to invalid source` for a 3 ms TF extrapolation), and mission re-sent goal 5 at (4.55,10.05). Job 22323 itself had a healthy spawner this time (it was booting normally). Both jobs were canceled at 20:51–20:52 UTC (seed 11 had reached sim ~108 s, map pose was still accurate, collision count 0, no summary/report).
+- **Evidence:** `runs/acceptance-accept5-s11/runs/acceptance-20261222T202201Z-seed11/{launch.log,ground_truth.csv,collisions.csv}`, `runs/acceptance-accept5-s22b/runs/.../launch.log`, `runs/acceptance-accept5-s22b/gpu.log`.
+- **Cause / diagnosis:** The RGB-D-only startup keyframe gate fixed the live yaw-frame bug: with the origin keyframe committed at rest, frame alignment matched ground truth (goal 1 reached within 0.18 m, no 0.134 rad offset). However, starting a second full stack while one was exploring starved the running stack on the shared node: camera rendering gaps up to 0.264 s sim caused localization health LOST and Nav2 goal aborts; this is independent of localization math. Running full stacks concurrently on this node is unreliable even with 30 s lifecycle bond timeout; acceptance must run seeds with minimal concurrent startup interference.
+- **Next step / retest ID:** TEST-0052 — launch all three acceptance seeds together with isolated `setup_path` (5db0f3c), 30 s bond timeout (e787ff1), and `ensure_controllers` fallback (fefe36b) so all startup storms happen before any mission is moving, and leave them undisturbed.
 
