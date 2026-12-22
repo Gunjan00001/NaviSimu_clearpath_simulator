@@ -28,7 +28,7 @@ _Last updated: 2026-12-22_
 
 | Result | Count |
 |---|---|
-| PASS | 7 |
+| PASS | 8 |
 | FAIL | 4 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
@@ -52,6 +52,7 @@ _Last updated: 2026-12-22_
 | TEST-0013 | 2026-12-22 | 56acdba | `jiit-gpu01` PBS job 22003 (contract phase), Ubuntu 24.04 rootfs, A100 | Task 1 contract retest in chroot | Live simulation sensor contract on GPU node with reliable QoS | PASS |
 | TEST-0014 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS jobs 22004–22006, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 runtime smoke attempts | Full mission smoke on GPU chroot: CycloneDDS participants, Nav2 costmap params, Nav2 startup gate | FAIL |
 | TEST-0015 | 2026-12-22 | a6a6802 | `jiit-gpu01` PBS job 22008, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 3, 4, 6 full mission smoke (45 s cap) | End-to-end sim + cuVSLAM + mapper + Nav2 + mission + eval recording + save + evaluator | FAIL |
+| TEST-0016 | 2026-12-22 | f74fea8 | `jiit-gpu01` PBS job 22010, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 6 smoke retest (120 s cap) | Full mission smoke after save_map concurrency fix; save/maps_saved + evaluator | PASS |
 
 ## Entry template
 
@@ -394,4 +395,21 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke5/run/acceptance-20261222T034854Z-seed11/{launch.log,summary.json,report.json,map.pgm,map.yaml,trajectory.csv,ground_truth.csv,collisions.csv,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke5/gpu.log`.
 - **Cause / fix:** f74fea8: adapter service callback moved to its own `MutuallyExclusiveCallbackGroup` with `MultiThreadedExecutor(num_threads=4)` so tracking continues during save; `save_map_timeout_s` raised to 30 s wall in `cuvslam.yaml` and adapter default. Mission node shutdown fix from earlier commit handles ExternalShutdownException.
 - **Next step / retest ID:** TEST-0016 (120 s capped smoke to verify save/maps gate + exploration progress/recovery) and TEST-0017 (full acceptance seeds).
+
+
+### TEST-0016 — Capped 120 s full mission smoke after save_map fix (PASS for smoke scope)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS (smoke scope: mission ends at the 120 s cap, saves both maps and summary, evaluator executes; `termination`/`coverage` are intentionally incomplete at the cap and report `INCOMPLETE` / 0.29)
+- **Commit:** f74fea8
+- **Host:** `jiit-gpu01` PBS job 22010 (4 cpus / 1 gpu / 16 GB, 1 h), Ubuntu 24.04 rootfs + Bubblewrap, A100, headless Mesa EGL, CycloneDDS config; sim factor ≈ 0.27×.
+- **Plan area / phase:** Tasks 3, 4, 6 smoke retest; Task 7 save/eval path
+- **Retest of:** TEST-0015
+- **Command / check:** `qsub -v RUN_TAG=smoke6,TIME_LIMIT=120 runs/gpu-run/smoke.pbs` -> `scripts/run_acceptance.py --seeds 11 --time-limit-s 120 --timeout-s 1500 --out-root runs/gpu-run/smoke-smoke6/run`.
+- **Expected:** Mission reaches the simulated cap, writes occupancy map + cuVSLAM map + `summary.json` with `maps_saved.cuvslam=true`, evaluator runs; collisions 0 and localization ATE ≤ 0.25 m.
+- **Actual:** Mission started EXPLORE at 1797911815, reached deadline SAVE at 1797912294 and `Run saved: state=INCOMPLETE occupancy=True cuvslam=True` at 1797912302 (8.3 s wall save while tracking kept running on the MultiThreadedExecutor). `summary.json`: `exit_reason=INCOMPLETE`, `sim_duration_s=125.4`, `path_length_m=2.949`, `known_free_area_m2=410.623`, `tracking_losses=0`, `maps_saved={occupancy:true, cuvslam:true}`. `report.json`: `maps_saved` PASS, `collisions` PASS (0), `localization` PASS (ATE RMSE 0.016618 m); `termination` INCOMPLETE FAIL (cap) and `coverage` 0.290175 FAIL (cap). `collisions.csv` header only (0 obstacle contacts); `cuvslam_map/data.mdb` non-empty; `map.pgm`/`map.yaml`, `trajectory.csv`, `ground_truth.csv` present. `evaluate.log` written.
+  - Observation: the robot reached the vicinity of goal seq=1 then stayed at `(-2.315, -1.361)` after `collision_monitor` fired `Robot to stop due to invalid source` (TF extrapolation into the future at scan stamps) and `StopZone polygon`; mapper logged `waiting for map -> scan TF at scan stamps`; controller later reported `Failed to make progress`. Root cause addressed in 8d4c063 (TF refresh timer + planner optimization) and retested in TEST-0017.
+- **Evidence:** `runs/gpu-run/smoke-smoke6/run/acceptance-20261222T035542Z-seed11/{launch.log,summary.json,report.json,map.pgm,map.yaml,trajectory.csv,ground_truth.csv,collisions.csv,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke6/gpu.log`.
+- **Cause / fix:** none for save (f74fea8 verified). Follow-up performance/TF fixes in 8d4c063 (frontier planner component filtering, distance-ordered candidate LOS with early stop, gain cache, vectorized-candidate rewrite; cuVSLAM adapter re-stamps latest map→odom→base_link every 0.02 sim s for up to 0.25 s after the last pose so scan-time TF lookups are bracketed).
+- **Next step / retest ID:** TEST-0017 (smoke with 8d4c063) then TEST-0018 (acceptance).
 
