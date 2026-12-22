@@ -11,6 +11,7 @@ install(PROGRAMS
   scripts/check_contract.py
   scripts/attach_overlay.py
   scripts/nav2_startup_gate.py
+  scripts/ensure_controllers.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

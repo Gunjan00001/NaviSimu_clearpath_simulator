@@ -77,6 +77,9 @@ def _launch_setup(context, *args, **kwargs):
     pkg_clearpath_gz = get_package_share_directory('clearpath_gz')
     pkg_ros_gz_sim = get_package_share_directory('ros_gz_sim')
     overlay_script = os.path.join(get_package_prefix(PACKAGE), 'lib', PACKAGE, 'attach_overlay.py')
+    ensure_controllers_script = os.path.join(
+        get_package_prefix(PACKAGE), 'lib', PACKAGE, 'ensure_controllers.py'
+    )
     bringup_yaml = os.path.join(pkg_navsimu, 'config', 'bringup.yaml')
 
     # Repo-local Clearpath setup directory (generated files stay in the repo).
@@ -295,10 +298,17 @@ def _launch_setup(context, *args, **kwargs):
         parameters=[{'use_sim_time': True}],
     )
 
+    ensure_controllers = ExecuteProcess(
+        cmd=['python3', ensure_controllers_script],
+        name='ensure_controllers',
+        output='screen',
+    )
+
     return [
         set_resource_path,
         gz_sim,
         clock_bridge,
+        ensure_controllers,
         *handlers,
         # Only the first generator is a top-level action; the rest are triggered
         # through the OnProcessExit chain above (an action may be visited once).
