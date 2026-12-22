@@ -173,6 +173,13 @@ class CuVSLAMAdapter(Node):
             # requires true in production).
             'use_imu': True,
             'imu_lever_arm': True,
+            # Startup forced-keyframe policy for IMU gravity init (cuVSLAM needs
+            # >=20 keyframes spanning >=2 s). Defaults: force pairs 1..20, then
+            # sparse retries from pair 63 every 5 frames until gravity is ready.
+            'startup_force_enabled': True,
+            'startup_force_until_pairs': 20,
+            'startup_retry_from_pair': 63,
+            'startup_retry_every': 5,
             'cuvslam_verbosity': 0,
             # Optional per-frame diagnostic CSV (empty = disabled).
             'diag_state_csv': '',
@@ -211,6 +218,10 @@ class CuVSLAMAdapter(Node):
         self.async_sba = bool(p('async_sba'))
         self.use_imu = bool(p('use_imu'))
         self.imu_lever_arm = bool(p('imu_lever_arm'))
+        self.startup_force_enabled = bool(p('startup_force_enabled'))
+        self.startup_force_until_pairs = int(p('startup_force_until_pairs'))
+        self.startup_retry_from_pair = int(p('startup_retry_from_pair'))
+        self.startup_retry_every = int(p('startup_retry_every'))
         self.cuvslam_verbosity = int(p('cuvslam_verbosity'))
         self.diag_state_csv = str(p('diag_state_csv'))
         if self.diag_state_csv and not os.path.isabs(self.diag_state_csv):
@@ -616,7 +627,14 @@ class CuVSLAMAdapter(Node):
             # minimum 21 keyframes avoids that backlog. SLAM is not fed until
             # gravity init succeeds.
             pair = int(self._diag['pairs'])
-            force_kf = (pair <= 20) or (pair >= 63 and pair % 5 == 0)
+            force_kf = self.startup_force_enabled and (
+                pair <= self.startup_force_until_pairs
+                or (
+                    self.startup_retry_every > 0
+                    and pair >= self.startup_retry_from_pair
+                    and pair % self.startup_retry_every == 0
+                )
+            )
             if force_kf:
                 if self._kf_internals is None and self._vslam is not None:
                     try:
