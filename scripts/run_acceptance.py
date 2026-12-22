@@ -57,6 +57,7 @@ def run_seed(args, seed: int, stamp: str) -> dict:
         f'world:={args.world}',
         f'seed:={seed}',
         f'run_dir:={run_dir}',
+        f'setup_path:={run_dir / "clearpath_setup"}',
         'record_eval:=true',
         f'time_limit_s:={args.time_limit_s}',
     ]

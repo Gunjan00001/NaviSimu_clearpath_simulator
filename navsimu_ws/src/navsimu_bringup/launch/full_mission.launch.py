@@ -53,6 +53,7 @@ def generate_launch_description():
     run_dir = LaunchConfiguration('run_dir')
     time_limit_s = LaunchConfiguration('time_limit_s')
     record_eval = LaunchConfiguration('record_eval')
+    setup_path = LaunchConfiguration('setup_path')
 
     return LaunchDescription(
         [
@@ -69,10 +70,18 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument('time_limit_s', default_value='1800.0'),
             DeclareLaunchArgument('record_eval', default_value='false', choices=['true', 'false']),
+            DeclareLaunchArgument(
+                'setup_path',
+                default_value='',
+                description='Per-run Clearpath setup directory (default: repo-local clearpath_setup)',
+            ),
             _include(
                 'navsimu_bringup',
                 'sim.launch.py',
-                {'world': world, 'headless': headless, 'seed': seed, 'x': x, 'y': y, 'yaw': yaw},
+                {
+                    'world': world, 'headless': headless, 'seed': seed, 'x': x, 'y': y, 'yaw': yaw,
+                    'setup_path': setup_path,
+                },
             ),
             _include(
                 'navsimu_bringup',
