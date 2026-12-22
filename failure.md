@@ -28,7 +28,7 @@ _Last updated: 2026-12-22_
 
 | Result | Count |
 |---|---|
-| PASS | 8 |
+| PASS | 9 |
 | FAIL | 13 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
@@ -62,6 +62,7 @@ _Last updated: 2026-12-22_
 | TEST-0023 | 2026-12-22 | 1a970af | `jiit-gpu01` PBS job 22092, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after SLAM origin aligner (180 s cap) | Startup tracking + Nav2 shelf-corner clearance + mission stuck handling | FAIL |
 | TEST-0024 | 2026-12-22 | 1a970af (diag probe harness untracked) | `jiit-gpu01` PBS job 22095, 4 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2/6 diagnostic smoke with RGB/pose probe (22 s cap) | Localization with probe instrumentation + IMU/frame delivery diagnosis | FAIL (short diagnostic; localization 0.074 m PASS) |
 | TEST-0025 | 2026-12-22 | 0f81854 | `jiit-gpu01` PBS job 22099, 3 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after IMU-ordered timer tracking + Nav2 clearance + mission fallback (120 s cap) | Startup yaw bias and goal replacement sequencing | FAIL |
+| TEST-0026 | 2026-12-22 | 0c1f2ce | `jiit-gpu01` PBS job 22104, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live sim+adapter+teleop diagnostic with probe (no Nav2) | Live cuVSLAM accuracy with clean 30 Hz sensor stream; IMU/gravity timing | PASS (diagnostic; ATE 0.0074 m) |
 
 ## Entry template
 
@@ -613,3 +614,23 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/smoke-smoke14/run/acceptance-20261222T053506Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke14/gpu.log`.
 - **Cause / diagnosis:** The IMU/frame ordering fix removed the missing first 0.5 m of TEST-0023, but a ~5.5 deg constant heading offset remains from the initial rotate-in-place segment (both `slam_pose` and `vo_pose` identical; `rf_from_imu` and live IMU orientation still under investigation). A focused sim+adapter+teleop rotate-in-place test with probe instrumentation is running as TEST-0026 to compare live IMU/RGB/published pose against ground truth and check when cuVSLAM reports `get_last_gravity()` (IMU gravity initialization needs >=20 keyframes and >=2 s; stationary frames normally do not create keyframes until 60 s).
 - **Next step / retest ID:** TEST-0026 (minimal rotate-first live test), then full smoke after fix.
+
+
+### TEST-0026 — Minimal live sim + cuVSLAM + teleop diagnostic (PASS for diagnostic scope: ATE 0.0074 m; IMU gravity init never completed)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS (diagnostic scope only, not an acceptance/Phase 0 acceptance pass; 7.5 s drive profile, no Nav2/mapper/mission)
+- **Commit:** 0c1f2ce (adapter with gravity log; untracked `runs/gpu-run/rotate_live.py`, `diag_probe.py`)
+- **Host:** `jiit-gpu01` PBS job 22104, 2 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Task 2 localization diagnostic (isolate live cuVSLAM vs full stack)
+- **Retest of:** TEST-0025 diagnosis (untracked minimal reproducer)
+- **Command / check:** `qsub -v RUN_TAG=rot1 runs/gpu-run/rotate_test.pbs` -> bwrap `bash runs/gpu-run/run_rotate_with_probe.sh` -> `diag_probe.py` (RGB/IMU/GT/slam/vo/cmd) + `rotate_live.py` (sim.launch + eval_recording.launch + localization.launch; wait TRACKING; wait 1.0 sim s; rotate +0.8 rad/s for 2.5 sim s; drive +0.45 m/s for 3 sim s; stop 1 sim s; save_map service).
+- **Expected:** Diagnostic data on live IMU/camera/pose; if live cuVSLAM is accurate with a clean stream, ATE should be well below 0.25 m.
+- **Actual:**
+  - `SAVE_MAP {"success": true, "message": "saved cuVSLAM map ..."}`, `ROTATE_STATS`: `ate_rmse_m=0.0074`, max xy error 0.0107 m, `yaw_rmse_rad=0.00102`, `yaw_end_rad=-0.0016`, 262 poses.
+  - Probe: 342 RGB frames at exactly 30 Hz sim time (max stamp gap 0.033 s), 1129 IMU samples at 100 Hz (max gap 0.012 s). GT yaw integral vs live gyro-z integral: RMS difference 0.00043 rad, confirming the live IMU feed is correctly oriented/timed relative to GT.
+  - No `cuVSLAM IMU gravity initialized` log appeared: with automatic keyframe selection the run had <20 keyframes / no gravity initialization, so cuVSLAM used visual-only PnP (`solve_visual`) and was accurate.
+  - Conclusion: live sim+camera+IMU+adapter can deliver 0.007 m ATE; the ~0.10 rad heading bias in full-stack runs is consistent with cuVSLAM's IMU gravity/bias initialization (`gravity_estimation_callback`, which runs once after >=20 keyframes & >=2 s and snaps keyframe poses) firing while the robot is already rotating/moving.
+- **Evidence:** `runs/gpu-run/rotate-rot1/{adapter.log,sim.log,eval.log,stats.json}`, `runs/gpu-run/rotate-rot1/probe/{frames.csv,rgb_small.npz}`, `runs/gpu-run/rotate-rot1.gpu.log`.
+- **Cause / fix (1a2f2f9):** Adapter now sets per-frame `Tracker.Internals.kf_override_frame_selection=True` until `get_last_gravity()` succeeds, and keeps `/navsimu/localization/status` at `INITIALIZING` until then, so cuVSLAM gathers >=20 keyframes over >=2 s while the robot is stationary and completes gravity/bias initialization before TRACKING lets the mission/Nav2 move.
+- **Next step / retest ID:** TEST-0027 (minimal rotate test with 1a2f2f9, clockwise rotation -0.8 rad/s), then full-stack smoke.
