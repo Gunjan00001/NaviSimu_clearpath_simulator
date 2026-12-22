@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 10 |
-| FAIL | 13 |
+| FAIL | 14 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -64,6 +64,7 @@ _Last updated: 2026-12-22_
 | TEST-0025 | 2026-12-22 | 0f81854 | `jiit-gpu01` PBS job 22099, 3 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 smoke after IMU-ordered timer tracking + Nav2 clearance + mission fallback (120 s cap) | Startup yaw bias and goal replacement sequencing | FAIL |
 | TEST-0026 | 2026-12-22 | 0c1f2ce | `jiit-gpu01` PBS job 22104, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live sim+adapter+teleop diagnostic with probe (no Nav2) | Live cuVSLAM accuracy with clean 30 Hz sensor stream; IMU/gravity timing | PASS (diagnostic; ATE 0.0074 m) |
 | TEST-0027 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22107, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Task 2 minimal live rotate-first diagnostic with startup gravity gating (clockwise -0.8 rad/s) | Gravity init at rest + CW rotation ATE/yaw | PASS (diagnostic; ATE 0.0195 m, yaw RMSE 0.0058 rad) |
+| TEST-0028 | 2026-12-22 | 1a2f2f9 | `jiit-gpu01` PBS job 22109, 2 cpus/1 gpu/16 GB, Ubuntu 24.04 rootfs, A100 | Tasks 2, 3, 4, 6 full-stack smoke with gravity gating + replacement race fix (120 s cap) | Startup gravity init ordering vs SLAM pose graph; localization/exploration | FAIL |
 
 ## Entry template
 
@@ -654,3 +655,24 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/gpu-run/rotate-rot2/{adapter.log,sim.log,eval.log,stats.json}`, `runs/gpu-run/rotate-rot2/probe/{frames.csv,rgb_small.npz}`, `runs/gpu-run/rotate-rot2.gpu.log`.
 - **Cause / fix:** Confirms the prior ~0.10 rad bias came from cuVSLAM IMU gravity/bias initialization running while the robot was already rotating/moving and snapping keyframe poses; forcing startup keyframes until gravity succeeds while stationary removes it (yaw error 0.006 rad over 2 rad CW rotation + 3 s drive, 0.02 m ATE).
 - **Next step / retest ID:** TEST-0028 (full-stack 120 s smoke with 1a2f2f9 + 2489000, 2 cpus).
+
+
+### TEST-0028 — 120 s full-stack smoke with startup gravity gating (FAIL: SLAM pose bursts from forced startup keyframes fed into SLAM; ATE 3.05 m)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** 1a2f2f9 (gravity gating; includes 2489000 replacement sequencing)
+- **Host:** `jiit-gpu01` PBS job 22109, 2 cpus / 1 gpu / 16 GB, Ubuntu 24.04 rootfs + Bubblewrap, A100.
+- **Plan area / phase:** Tasks 2, 3, 4, 6 capped full mission smoke (120 s cap)
+- **Retest of:** TEST-0025 / TEST-0027
+- **Command / check:** `qsub -v RUN_TAG=smoke15,TIME_LIMIT=120 runs/gpu-run/smoke.pbs` (script temporarily `ncpus=2`) -> `run_acceptance.py --seeds 11 --time-limit-s 120`.
+- **Expected:** Gravity initialized at rest before motion; accurate full-stack localization over multiple goals; collision-free exploration.
+- **Actual:**
+  - Input stream clean: final diag `pairs=3900 rgb_rx=3901 depth_rx=3901 rgb_drop=0 depth_drop=0 imu_rx=12881 imu_sent=12871 imu_late=0 imu_wait_timeouts=0 track_none=0 max_img_gap=0.075s max_imu_gap=0.012s`; `tracking_losses=0`.
+  - Startup log order: `cuVSLAM Multisensor tracker initialized`, then `cuVSLAM SLAM pose initialized ... offset (0,0,0)` at 1797919681.77, **before** `cuVSLAM IMU gravity initialized after 63 pairs: g=(-0.002, +9.810, -0.005)` at 1797919689.60, then `INITIALIZING -> TRACKING` and mission start.
+  - `report.json`: maps_saved PASS (both; save 41.5 s wall), collisions PASS (0), coverage FAIL 0.492991, terminal INCOMPLETE (120 s cap), **localization FAIL ATE 3.050 m**.
+  - Trajectory: accurate until t_sim ~30 s (err <= 0.046 m, yaw error <= 0.002 rad, including goal1 and the start of goal2). Then **discrete pose bursts**: at t=30.1-30.6 est velocity spikes to 1.2-2.6 m/s (true max 0.5 m/s) and the pose gains ~1.0 m offset; at t=38.7-39.0 spikes up to 8.4 m/s add ~1.6 m; at t=47.0-47.2 spikes up to 8.7 m/s add another ~1.0 m; final offset 3.67 m and yaw bias +0.16 rad. Robot physically stuck at GT `(2.06,-0.785)` from sim ~57 s while its estimated pose was `(5.52,0.44)`; mission replaced goal seq4→seq5 correctly after old cancel (`Switching goal` -> old cancel -> `Replacement goal seq=5`), no status-6 race; then no motion.
+  - The 63 forced startup keyframes were fed through `Tracker.track(...)` into **both** odometry and SLAM; the SLAM aligner also latched *before* gravity init (opposite order to TEST-0027), so gravity-init keyframe snaps / SLAM pose-graph updates could inject offsets. Input frames/IMU are clean, so the spikes are pose-output events (odometry/SLAM split needs verification with a long minimal drive).
+- **Evidence:** `runs/gpu-run/smoke-smoke15/run/acceptance-20261222T060651Z-seed11/{launch.log,summary.json,report.json,trajectory.csv,ground_truth.csv,map.pgm,map.yaml,cuvslam_map/data.mdb,evaluate.log}`, `runs/gpu-run/smoke-smoke15/gpu.log`.
+- **Cause / fix (9af7638):** Adapter now drives `vslam.Odometry` and `vslam.Slam` separately (the same composition as PyCuVSLAM's Python `Tracker` wrapper): forced startup keyframes are passed only to `Odometry`; `Slam.track()` is not called until gravity is ready, so startup keyframes never enter the SLAM pose graph/tail. `SlamOriginAligner` is only updated after gravity init (odometry fallback before that), so any gravity-init snap cannot be baked into a premature SLAM origin offset.
+- **Next step / retest ID:** TEST-0029 (minimal long straight-drive diagnostic with 9af7638 comparing `slam_pose` vs `vo_pose` and ATE), then full-stack smoke.
