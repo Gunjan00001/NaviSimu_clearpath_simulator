@@ -2,7 +2,7 @@
 
 A wheeled Clearpath robot starts at the centre of a simulated warehouse with no map, explores every reachable area using only its sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
 
-**Status (branch `build/foundation`):** foundation code and bring-up hardening are written for all three packages: pure mapper/frontier/mission/evaluator logic with **63 passing local unit/config tests** (`failure.md` TEST-0005), ROS node sources, Nav2/safety configs, launch files, a provisional J100 robot overlay (10 Hz 360° LiDAR, 100 Hz IMU, contact sensors), the aligned reference map from `clearpath_nav2_demos`, and the acceptance harness. **Runtime integration, the cuVSLAM Phase 0 gate, and warehouse acceptance runs have not been run yet.** They are blocked on an Ubuntu 24.04 + NVIDIA GPU host with ROS 2 Jazzy, Gazebo Harmonic and the cuVSLAM wheel (`failure.md` TEST-0001, TEST-0006). Do not treat any local test as runtime validation.
+**Status (branch `build/foundation`):** foundation code is written for all three packages: mapper/frontier/mission/evaluator logic, ROS nodes, Nav2/safety configs, launch files, a provisional J100 overlay (10 Hz 360° LiDAR, 100 Hz IMU, contact sensors), the aligned reference map from `clearpath_nav2_demos`, and the acceptance harness. **Verified on this cluster so far** (`failure.md` TEST-0007–TEST-0010): project-local RoboStack/pixi (ROS 2 Jazzy, Gazebo Harmonic, Nav2) build, simulation bring-up and 7-check sensor contract on the login node, stamped `/cmd_vel` driving with evaluation ground-truth/contact recording, and real cuVSLAM 17.0.1 Multisensor (RGB-D + IMU) localization on the GPU node replayed from a recorded warehouse sensor bag (739 poses over 25.4 s simulated, ATE RMSE 0.0099 m, 100% `TRACKING` samples after acquisition, native map saved). **Still pending:** live Phase 0 gate, live mapper/Nav2/mission stack, and the three full warehouse acceptance runs (TEST-0006/TEST-0011). Do not tag `v0.1.0` until those pass.
 
 ## Start here
 
@@ -16,16 +16,18 @@ A wheeled Clearpath robot starts at the centre of a simulated warehouse with no 
 
 cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A custom mapper turns 2D LiDAR scans into a grid of free, blocked, and unknown cells. A custom frontier planner finds the edge between known and unknown space, scores reachable viewpoints by how much new area they could reveal minus travel cost and tightness, and sends the best one to Nav2. Nav2 drives there through a `twist_mux` and collision-monitor safety chain. When no reachable frontier remains after one cleanup pass, the mission saves both maps and stops. A separate offline evaluator compares the run with ground truth; the robot never sees ground truth.
 
-## Runtime host versus authoring host
+## Runtime environment (this deployment)
 
-- **Runtime host (required for Tasks 1–8 runtime work):** native Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, NVIDIA GPU + CUDA, `cuvslam-cu12` or `cuvslam-cu13` wheel, Nav2. Nothing in this repository has been run there yet.
-- **Authoring host (where the code and local tests were written):** no ROS 2, Gazebo, cuVSLAM, or GPU. Only pure-logic/config pytest checks and static checks run here; they are logged in `failure.md` with that host named.
+- **Cluster:** login node `jiit-master` (Rocky Linux 8.8, 32 CPU cores in this cgroup, no GPU; Mesa software OpenGL on VNC display `:16.0`) and GPU node `jiit-gpu01` (8×A100, driver 525.147.05, CUDA 12.3, reached only through PBS `gpu` batch jobs). Neither is a native Ubuntu 24.04 host; this is the documented runtime deviation in `failure.md` and `docs/design.md` §3.3.
+- **ROS 2 Jazzy, Gazebo Harmonic, Nav2:** project-local RoboStack/pixi environment (`.pixi/`, pinned by `pixi.toml`/`pixi.lock`), Python 3.12. `clearpath_generator_gz`, `clearpath_gz`, `clearpath_control`, `clearpath_description`, `clearpath_platform_description`, `clearpath_sensors_description` and the three NaviSimu packages are built from source at the pinned revisions so the generated URDF frames match the overlay. Build with `pixi run build` then `pixi run build-bringup`; tests with `pixi run test` or `colcon test --python-testing pytest`.
+- **cuVSLAM 17.0.1:** the public `cu12` wheel requires glibc ≥ 2.39 while the cluster is glibc 2.28, so the wheel (`cuvslam-17.0.1+cu12-cp312-abi3-manylinux_2_39_x86_64.whl`), CUDA 12 libraries from the NVIDIA `cu12` wheels and an Ubuntu 24.04 base rootfs (with Ubuntu 24.04 Mesa packages) are kept under `runs/` (git-ignored) and run on `jiit-gpu01` inside Bubblewrap with the host NVIDIA driver libraries mounted. Inside that rootfs ROS DDS uses `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` (FastDDS best-effort large-image and transient-local URDF delivery were unreliable there). The cuVSLAM wheel and Python API target release v17.0.1 (source pinned to tag `v17.0.1`, commit `51631ba3…`); v18.0.0 had no public wheel.
+- **Rendering:** Gazebo runs headless (`--headless-rendering`, OGRE2 Headless EGL) with Mesa llvmpipe software rendering (`LIBGL_ALWAYS_SOFTWARE=1`; `/dev/dri` hidden inside the chroot so Mesa uses surfaceless software EGL, not the A100 DRM nodes). On the login node the VNC display `:16.0` is used. Measured sim speed is ~0.26× real time on the 32-core login node and slower in 1-CPU GPU PBS jobs.
 
-## Local pure-logic checks (no ROS/Gazebo needed)
+## Local checks (no ROS/Gazebo needed)
 
 ```bash
-# Python 3.10+ with numpy, scipy, pyyaml, pytest (same packages as runtime)
-python -m pytest -q                      # 63 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
+pixi run python -m pytest -q             # 65 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
+pixi run python -m compileall -q navsimu_ws/src scripts
 python -m compileall -q navsimu_ws/src scripts
 python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
 ```
@@ -54,16 +56,43 @@ clearpath_setup/            repo-local Clearpath generated files (git-ignored)
 runs/                       run outputs, test evidence (git-ignored)
 ```
 
-## Setting up the Ubuntu 24.04 runtime host
+## Setting up the runtime environment
 
 Use a workspace path **without spaces** (upstream Clearpath's description launch builds a shell
 command from the setup path).
 
+### This cluster: RoboStack/pixi (ROS 2 Jazzy + Gazebo + Nav2)
+
+```bash
+# Project-local env (pixi comes from ~/.pixi/bin/pixi): Python 3.12, ROS 2 Jazzy,
+# ros_gz, Nav2, twist_mux, collision monitor, ClearPath packages, pytest 8.
+pixi install
+# Overlay the pinned data-only Clearpath packages + NaviSimu packages, then bringup tests
+pixi run build
+pixi run build-bringup
+source install/setup.bash
+```
+
+Pinned external repositories are already imported read-only under `navsimu_ws/src/external`
+(git-ignored; `navsimu.repos`, exact revisions in `navsimu.lock.repos`). Never edit them.
+
+**cuVSLAM on the GPU node.** On `jiit-gpu01` the cuVSLAM wheel is imported inside an Ubuntu 24.04
+rootfs (Bubblewrap) because the wheel needs glibc ≥ 2.39. The runtime artifacts under `runs/`
+(`ubuntu-base-24.04.5` rootfs, `wheels/cuvslam-17.0.1+cu12…whl`, NVIDIA `cu12` library wheels) are
+git-ignored; helper PBS scripts and logs live under `runs/gpu-run/` and `runs/phase0/`. Inside the
+chroot set `PYTHONPATH`/`LD_LIBRARY_PATH` to the `.pixi` environment plus the wheel and CUDA 12
+directories, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`,
+and mount `runs/wheels/cuvslam_site` as `PYTHONPATH`. See `failure.md` TEST-0008/0010 for the
+exact commands and environment used for the GPU smoke test and recorded-bag replay.
+
+### Alternative: native Ubuntu 24.04 host (design target)
+
 ```bash
 # 1. System prerequisites (OS-level only): ROS 2 Jazzy, ros-jazzy-ros-gz, Nav2, twist_mux,
-#    topic_tools, CUDA driver/toolkit for the GPU, then the PyCuVSLAM wheel matching the
-#    host CUDA major version (installed from the pinned cuVSLAM release):
-pip install "cuvslam-cu12[cuda]"        # or cuvslam-cu13
+#    topic_tools, CUDA Toolkit 12 for the GPU, then the pinned PyCuVSLAM 17.0.1 wheel:
+#    https://github.com/nvidia-isaac/cuVSLAM/releases/tag/v17.0.1
+pip install cuvslam-17.0.1+cu12-cp312-abi3-manylinux_2_39_x86_64.whl \
+    nvidia-cublas-cu12 nvidia-cusolver-cu12 nvidia-cusparse-cu12 nvidia-nvjitlink-cu12
 python3 -c "import cuvslam; print(cuvslam.get_version())"
 
 # 2. External repositories (read-only inputs, pinned):
@@ -92,9 +121,10 @@ ros2 run navsimu_bringup check_contract.py           # waits up to 60 s; PASS li
 
 `sim.launch.py` stages `config/robot.yaml` into `clearpath_setup/`, runs the pinned Clearpath
 generators, appends the sensor overlay (`attach_overlay.py`: 10 Hz 360° 720-beam LiDAR, 100 Hz IMU,
-contact sensors on chassis + wheels), patches a repo-local copy of the warehouse world with the
-`gz-sim-contact-system` plugin, starts `gz sim --seed <seed>` and spawns the robot. It then
-bridges/relays the canonical topics: `/navsimu/camera/{rgb,depth,info}`, `/navsimu/imu`,
+contact sensors on the final SDF collision links — lumped chassis/camera/LiDAR on `base_link` plus
+the four wheel links), appends `libgz-sim-contact-system.so` after the other plugins in a
+repo-local copy of the warehouse world SDF, starts `gz sim --seed <seed>` and spawns the robot. It
+then bridges/relays the canonical topics: `/navsimu/camera/{rgb,depth,info}`, `/navsimu/imu`,
 `/navsimu/scan`, `/navsimu/wheel_odom`. Teleoperate with `ros2 topic pub` on `/cmd_vel` using
 `geometry_msgs/msg/TwistStamped` (or Gazebo's teleop GUI in non-headless mode).
 
@@ -103,8 +133,15 @@ Evaluation recording check (separate terminal, never part of `sim.launch.py`):
 ```bash
 ros2 launch navsimu_bringup eval_recording.launch.py
 ros2 topic echo /navsimu/ground_truth/pose --once       # robot base_link pose in world
-# drive into a wall: ros2 topic echo /navsimu/contacts --once
+# raw wheel/body contacts (includes resting wheel-ground contacts): /navsimu/contacts_raw
+# drive into a wall: ros2 topic echo /navsimu/contacts --once   # obstacle contacts only
 ```
+
+Wheel contact sensors report continuous contact with `ground_plane`; `eval_recording.launch.py`
+runs `navsimu_eval contacts_filter` to drop ground-plane pairs, so `/navsimu/contacts` and
+`collisions.csv` contain obstacle contacts only. The canonical camera/LiDAR/IMU bridges publish
+reliable QoS; the cuVSLAM adapter and contract checker subscribe reliably (best-effort sensor QoS
+dropped large image frames on the 1-CPU GPU-node chroot, see `failure.md` TEST-0009/0010).
 
 ### Task 2 — cuVSLAM Phase 0 gate (must pass before trusting later phases)
 
@@ -190,10 +227,16 @@ non-empty `cuvslam_map/`, summary agrees), `collisions` (sum `n_contacts` == 0, 
   (`FAILED_SAFE`).
 - No NaVILA/VLA or legged policy in the runtime loop; only the slow-planner / fast-controller split.
 - Provisional robot model is the J100 fallback until the supplied robot repository arrives;
-  the camera mount and overlay sensor rates must be re-verified on the runtime host.
-- Some runtime integration points (launch wiring, xacro overlay, contact sensor naming after
-  fixed-joint lumping, Nav2 plugin parameters, topic names, seed flag, cuVSLAM API calls)
-  are source-verified only and remain untested until TEST-0006 on the Ubuntu host.
+  the camera mount and overlay sensor rates were verified on this cluster's RoboStack runtime
+  (TEST-0007).
+- Cluster runtime is not native Ubuntu 24.04 on the login node: ROS 2 Jazzy/Gazebo/Nav2 come from
+  the project-local RoboStack/pixi env and cuVSLAM runs in an Ubuntu 24.04 rootfs on PBS GPU jobs
+  (documented in `failure.md`). Gazebo uses software rendering; expected throughput is well below
+  real time and PBS GPU jobs are limited to 1 CPU by current node load.
+- The cuVSLAM 17.0.1 wheel warns that the 525-series driver reports CUDA 12.0 while cuVSLAM asks
+  for 12.6; GPU warm-up, tracking, and map saving complete normally (TEST-0008/0010).
+- Runtime items still pending after TEST-0010: live Phase 0 gate with the adapter, mapper node,
+  Nav2/safety-chain runtime behaviour, mission node, and the three acceptance runs.
 
 ## Release and tagging
 

@@ -28,8 +28,8 @@ _Last updated: 2026-12-22_
 
 | Result | Count |
 |---|---|
-| PASS | 2 |
-| FAIL | 0 |
+| PASS | 6 |
+| FAIL | 2 |
 | BLOCKED | 1 |
 | NOT RUN | 3 |
 
@@ -43,6 +43,12 @@ _Last updated: 2026-12-22_
 | TEST-0004 | 2026-12-22 | 4b91878 (code on `build/foundation`) | Ubuntu 24.04 runtime host | Tasks 1, 2-ROS, 3-ROS, 4-runtime, 6-ROS, 7-runtime, 8 | ROS 2 build, launches, node integration, Phase 0 gate, acceptance | NOT RUN |
 | TEST-0005 | 2026-12-22 | a22a954 (commits 1ee42c3, f006858, a22a954 on `build/foundation`) | Rocky Linux 8.8 authoring host (miniconda Python 3.13; not runtime) | Tasks 1-static/overlay, 2-core, 3, 4-config, 5, 6-core, 7, 8-static | Pure-logic/config suite after bring-up hardening, aligned reference map, and collisions-gate correction | PASS |
 | TEST-0006 | 2026-12-22 | a22a954 (code on `build/foundation`) | Ubuntu 24.04 runtime host | Tasks 1, 2-ROS, 3-ROS, 4-runtime, 6-ROS, 7-runtime, 8 | ROS 2 build, launches, overlay/contact/pose bridges, stamped safety chain, Phase 0 gate, acceptance | NOT RUN |
+| TEST-0007 | 2026-12-22 | e465d36 | Rocky Linux 8.8 login node, project RoboStack/pixi env (no GPU) | Tasks 1, 2 setup, 7 recording | RoboStack build, simulation bring-up, sensor contract, stamped drive, contact/eval recording | PASS |
+| TEST-0008 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS job, Ubuntu 24.04 rootfs + Bubblewrap, A100 | Task 2 GPU smoke | PyCuVSLAM 17.0.1 import, warm-up, Tracker init, synthetic track, save_map | PASS |
+| TEST-0009 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS jobs 21990/21992, Ubuntu 24.04 rootfs | Task 2 adapter replay attempts 1–2 | Adapter startup, TF/sensor QoS, recorded-bag replay | FAIL |
+| TEST-0010 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS job 21994, Ubuntu 24.04 rootfs, A100 | Task 2 adapter replay retest | Recorded warehouse bag through adapter: TRACKING, pose accuracy, save_map | PASS |
+| TEST-0011 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS jobs 21995–21999, Ubuntu 24.04 rootfs, A100 | Task 1 simulation bring-up in chroot | Headless OGRE2 rendering, sim launch, live sensor contract on GPU node | FAIL |
+| TEST-0012 | 2026-12-22 | e465d36 | `jiit-gpu01` PBS jobs 22001–22002, Ubuntu 24.04 rootfs, A100 | Task 2 / Phase 0 gate (live) | Live sim + cuVSLAM adapter, out-and-back teleop loop, tracking, TF, save_map | PASS |
 
 ## Entry template
 
@@ -204,3 +210,128 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** Inline summary only; no runtime output exists. `runs/test-evidence/` holds authoring-host check output only.
 - **Cause / fix:** Prerequisites missing: Ubuntu 24.04 runtime host with GPU, ROS 2 Jazzy/Gazebo/Nav2, cuVSLAM wheel matching pinned commit `29de341bf59c8cfce5d6d02c854f465c1eec20e0` (v18.0.0), and (if it differs from the fallback) the supplied robot/environment repositories. Runtime verification must fix any integration defects found.
 - **Next step / retest ID:** On the Ubuntu runtime host, run the build and TEST-0006 sequence starting with the Task 1 contract check, then the Phase 0 gate, then the capped smoke run, then acceptance; append each result under a new ID.
+
+### TEST-0007 — RoboStack/pixi runtime bring-up, sensor contract, contacts and evaluation recording on the login node
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS (runtime bring-up scope only; Phase 0 / mapper / Nav2 / mission / acceptance still pending)
+- **Commit:** e465d36 (working tree content; committed during this session)
+- **Host:** `jiit-master` login node, Rocky Linux 8.8 (glibc 2.28), 32 CPUs in this cgroup, no GPU; project-local RoboStack/pixi env (Python 3.12.16, ROS 2 Jazzy, Gazebo Harmonic 8.10, Nav2, pytest 8); software OpenGL on VNC display `:16.0`; `ROS_DOMAIN_ID=42`, `GZ_PARTITION=navsimu`. Not a native Ubuntu 24.04 host (documented deviation).
+- **Plan area / phase:** Task 1 (simulation bring-up and sensor contract), Task 2 environment setup, Task 7 evaluation recording setup
+- **Retest of:** first executed runtime bring-up (TEST-0006 runtime items begin here)
+- **Command / check:**
+  - `pixi run build` and `pixi run build-bringup` (colcon build of overlaid `clearpath_generator_gz clearpath_gz clearpath_control clearpath_description clearpath_platform_description clearpath_sensors_description navsimu_explorer navsimu_eval` and `navsimu_bringup`)
+  - `pixi run python -m pytest -q`; `pixi run python -m compileall -q navsimu_ws/src scripts env_shims`
+  - `runs/run_launch.sh runs/phase0/sim-1.log navsimu_bringup sim.launch.py headless:=true seed:=11` then `source install/setup.bash && python navsimu_ws/src/navsimu_bringup/scripts/check_contract.py`
+  - `runs/run_launch.sh runs/bringup/eval_recording-8.log navsimu_bringup eval_recording.launch.py`; `ros2 run navsimu_eval ground_truth_recorder --ros-args -p run_dir:=$PWD/runs/bringup/eval_test7`; `python runs/drive_test.py` (publishes `TwistStamped` on `/cmd_vel` at 0.45 m/s into an obstacle)
+  - Inspect `/navsimu/contacts_raw` vs `/navsimu/contacts`, `runs/bringup/eval_test7/{ground_truth.csv,collisions.csv}`
+- **Expected:** Clean build; pure suite passes; `sim.launch.py` spawns the robot and activates controllers; contract checker prints 7 PASS lines; ground truth pose is recorded; obstacle contacts reach the recorder while resting wheel-ground contacts are filtered out.
+- **Actual:**
+  - Builds succeed; `pytest -q`: `65 passed`; `compileall` exit 0.
+  - `sim.launch.py` ready in 15 s; `check_contract.py`: `PASS clock`, `PASS rgb: encoding=rgb8`, `PASS depth: encoding=32FC1`, `PASS camera_info: fx=443.5300081599877`, `PASS imu: finite angular velocity/acceleration`, `PASS scan: span=360.0 deg range_max=25.00`, `PASS wheel_odom: present`.
+  - TF from the recorded `/tf_static`: `base_link -> camera_0_color_optical_frame` translation `(0.1306, 0.0325, 0.3965)`, `base_link -> imu_0_link` identity, `base_link -> lidar2d_0_laser` `(0, 0, 0.481)` (approx).
+  - 10 s wall-sample on the login node: sim time factor `0.26`; wall rates `scan 2.5 Hz`, `imu 27.0 Hz`, `rgb 7.8 Hz`, `depth 7.9 Hz` (≈ 9.6 / 104 / 30 / 30 Hz of simulated time).
+  - Contact sensors: raw `/navsimu/contacts_raw` continuously reports wheel-ground contacts (`ground_plane`); `contacts_filter` drops them and `/navsimu/contacts` contains only obstacle contacts. `runs/bringup/eval_test7/collisions.csv` has 5470 rows (`n_contacts=1`, simulated t 49.269–125.145) beginning at the wall impact; `ground_truth.csv` has 3974 rows and ends at `(-0.040524, -1.471001, yaw -1.570794)` (the robot pushed into the obstacle).
+  - Drive via `TwistStamped` on `/cmd_vel` works: robot rotated and moved to `(-0.057, -1.471)` / final `(-0.0405, -1.471)` in world coordinates.
+- **Evidence:** `runs/phase0/sim-1.log`; `runs/bringup/eval_recording-8.log`; `runs/bringup/eval_test7/{ground_truth.csv,collisions.csv}`; `runs/phase0/bag-1` (70 s wall, 25.9 s simulated, 787 RGB/depth frames, 2598 IMU samples, 259 scans); `runs/rate_probe.py`.
+- **Cause / fix:** Corrections made and committed in e465d36: appended `libgz-sim-contact-system.so` after the world's other system plugins and attached contact sensors to the final lumped SDF collision names (base_link chassis/camera/LiDAR + 4 wheels); added eval-only `contacts_filter`; recorder ignores ground-plane pairs; `Buffer(self.get_clock())` fixed to `Buffer(node=self)`; cuVSLAM adapter ported to v17.0.1 API and anchored `map`/`odom` at the `base_link` start pose.
+- **Not covered by this pass:** live cuVSLAM adapter on a live simulation, mapper/Nav2/mission nodes, live Phase 0 gate, acceptance. The login host is not powering cuVSLAM (no GPU, glibc 2.28).
+- **Next step / retest ID:** TEST-0008 (GPU smoke), TEST-0010 (adapter replay), then live Phase 0 + full mission on the GPU node.
+
+### TEST-0008 — PyCuVSLAM 17.0.1 GPU smoke inside Ubuntu 24.04 rootfs (Bubblewrap) on `jiit-gpu01`
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS (GPU/cuVSLAM runtime feasibility only; not a mission test)
+- **Commit:** e465d36 (wheel/source pin to cuVSLAM v17.0.1, commit `51631ba358ea51262342f9ae649820d639363eb9`)
+- **Host:** `jiit-gpu01` via PBS `gpu` queue, jobs 21988/21989 (1 cpu, 1 gpu, 8 GB, 20 min walltime). 8×A100-SXM4-80GB, driver 525.147.05; Ubuntu 24.04.5 base rootfs under `runs/ubuntu2404` with Bubblewrap; project `.pixi` Python 3.12; host `libcuda`/`libnvidia-ptxjitcompiler`/`libnvidia-nvvm` mounted; CUDA 12 `cublas`/`cusolver`/`cusparse`/`nvJitLink` from NVIDIA wheels under `runs/wheels/cuda_site`.
+- **Plan area / phase:** Task 2 GPU prerequisite / Phase 0 precursor
+- **Retest of:** none
+- **Command / check:** PBS job `runs/gpu-run/cuvslam-smoke.pbs` runs `runs/gpu-run/cuvslam_smoke.py` inside bwrap (GPU picked by lowest utilization, `unset CUDA_VISIBLE_DEVICES`, `CUDA_VISIBLE_DEVICES=<idx>`): `import cuvslam`, `warm_up_gpu()`, build `Rig`/`Camera`/`ImuCalibration`, `Tracker(rig, odom_cfg, slam_cfg)` in `Multisensor` mode (`depth_camera_ids=[0]`, `depth_scale_factor=1000.0`, `max_map_size=0`), register 100 Hz IMU samples, track 8 synthetic 640×480 uint8 RGB + uint16 mm depth frames, call `save_map(tmpdir, callback)`.
+- **Expected:** Import, GPU warm-up, tracker construction, `track` and `save_map` calls all succeed without exceptions; callback reports a real save.
+- **Actual:**
+  - First attempt (job 21988) failed in the **test script** with `ValueError: Timestamps are non-monotonic` because the synthetic IMU loop generated decreasing timestamps; no cuVSLAM fault. Fixed the script to emit oldest-first IMU samples.
+  - Job 21989: `cuvslam version: ('17.0.1+51631ba', 17, 0, 1)`, `warm_up_gpu OK`, `Tracker init OK`, `track frame 0..7: est=PoseEstimate pose_present=True slam_pose=True` (`tracking frames with pose: 8 / 8`), `save_map finished: True callback: True files: [('data.mdb', 45056)]`, `BWRAP_RC=0`, `SMOKE_DONE`.
+  - Warning printed by cuVSLAM: `Your NVIDIA driver supports CUDA 12.0, but cuVSLAM requires at least CUDA 12.6. Please update the driver to the most recent version.` Operations still completed successfully on driver 525.147.05.
+  - Probe job 21987 confirmed `torch 2.11.0+cu126 cuda True 8 NVIDIA A100-SXM4-80GB`, userns/bwrap available, `Xvfb: /bin/Xvfb`.
+- **Evidence:** `runs/gpu-run/cuvslam-smoke.log`, `runs/gpu-run/cuvslam_smoke.py`; `runs/gpu-probe/out.txt`.
+- **Cause / fix:** e465d36 (cuVSLAM pin switched from `main`/v18.0.0 to tag `v17.0.1` because only v17.0.1 had a compatible public wheel; adapter API ported against the wheel's `tracker.py`/`pycuvslam.pyi`).
+- **Next step / retest ID:** TEST-0009 / TEST-0010 (recorded-bag replay through the ROS adapter).
+
+### TEST-0009 — cuVSLAM adapter recorded-bag replay attempts 1–2 (FAIL)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** e465d36 (fixes included after diagnosis)
+- **Host:** `jiit-gpu01` PBS jobs 21990 (replay-1) and 21992 (replay-2), Ubuntu 24.04 rootfs + bwrap, 1 CPU/1 GPU; sensor bag recorded on the login node (`runs/phase0/bag-1`: 74.6 s wall, sim 22.9–48.9 s, 787 RGB/depth frames, 2598 IMU, 259 scans, robot drove to `(6.625, 5.839, yaw 1.684)` with 0 contacts).
+- **Plan area / phase:** Task 2 / Phase 0 adapter integration
+- **Retest of:** none
+- **Command / check:** `runs/gpu-run/replay-phase0.pbs` -> `runs/gpu-run/replay_phase0.py --bag /tmp/navsimu-bag --out-dir runs/phase0/replay-N --rate 1.0` (bag play + `ros2 run navsimu_explorer cuvslam_adapter -p use_sim_time:=true` in the chroot; monitor subscribes to status/slam_pose/TF/GT and calls `/navsimu/localization/save_map`).
+- **Expected:** TRACKING after acquisition, >10 poses, save_map success, non-empty `cuvslam_map/`, `map->base_link` TF finite.
+- **Actual (attempt 1, job 21990):** adapter exited at construction: `TypeError: duration must have sec and nanosec, or nanoseconds` from `Buffer(self.get_clock())` (RoboStack `tf2_ros.Buffer.__init__(cache_time=None, node=None)` — a clock was passed as `cache_time`). No poses, no map. Fixed to `Buffer(node=self)` in `cuvslam_adapter.py` and `occupancy_mapper.py`.
+- **Actual (attempt 2, job 21992):** adapter alive and answered the service with `cuVSLAM tracker is not initialized; no map to save`; `status_counts={"INITIALIZING":520}`, `n_poses=0`, TF `base_link->camera/imu` visible to the monitor but adapter never initialized. Diagnosis: (a) the one-shot `/tf_static` samples replayed by rosbag2 were published before DDS discovery matched the adapter; (b) a probe job (21993) showed FastDDS best-effort sensor QoS delivered almost no large image frames on the GPU node inside bwrap: `RX_COUNTS {'imu_sensor':1120,'info_sensor':343,'rgb_sensor':2,'depth_sensor':0,'rgb_default':342,'clock_default':3758}` (reliable default subscription got 342/343 RGB frames).
+- **Evidence:** `runs/phase0/replay-1/{gpu.log,adapter.log,stats.json}`, `runs/phase0/replay-2/{gpu.log,adapter.log,stats.json}`, `runs/gpu-run/bwrap-probe.log`.
+- **Cause / fix:** e465d36: `Buffer(node=self)`; adapter sensor subscriptions changed to explicit RELIABLE QoS (`rgb/depth/info` depth 5, `imu` depth 500); replay harness reads `/tf_static` from the bag and republishes it transient-local after the adapter is up (equivalent to `robot_state_publisher`'s latched topic in a live run); output poses anchored to `base_link` start frame.
+- **Next step / retest ID:** TEST-0010.
+
+### TEST-0010 — cuVSLAM adapter recorded-bag replay retest (PASS)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS
+- **Commit:** e465d36
+- **Host:** `jiit-gpu01` PBS job 21994 (`replay-3`; 1 cpu, 1 gpu, 8 GB), Ubuntu 24.04 rootfs + Bubblewrap, GPU 5 (A100-SXM4-80GB), driver 525.147.05, cuVSLAM 17.0.1+51631ba; `ROS_DOMAIN_ID=77`, `ROS_LOCALHOST_ONLY=1`, FastDDS inside chroot.
+- **Plan area / phase:** Task 2 adapter / Phase 0 precursor (recorded data, not live Phase 0 gate)
+- **Retest of:** TEST-0009
+- **Command / check:** `qsub -v RUN_TAG=replay-3 runs/gpu-run/replay-phase0.pbs` running `runs/gpu-run/replay_phase0.py --bag /tmp/navsimu-bag-21994 --out-dir $PWD/runs/phase0/replay-3 --rate 1.0` on `runs/phase0/bag-1`.
+- **Expected:** `TRACKING` after acquisition (≥90% samples), >10 poses, pose close to ground truth after base-start anchoring, `map->base_link` TF, save_map success with non-empty `cuvslam_map/`.
+- **Actual:**
+  - Adapter: `cuVSLAM Multisensor tracker initialized (640x480, RGB-D + IMU, max_map_size=0, cuVSLAM 17.0.1+51631ba)`; status `INITIALIZING -> LOST -> TRACKING`; `fraction_tracking_after_first_tracking = 1.0` (498/498 samples after first TRACKING; 4 LOST samples during acquisition).
+  - Poses: 739 `slam_pose` samples. First pose `[23.463, 0.0, 0.0, 0.0, 0.0]` (identity at start, confirming base-link anchoring). Last pose `[48.840, 6.6295, 5.8488, 0.0131, 1.6824]` vs GT final `(6.625, 5.839, yaw 1.684)`.
+  - Accuracy vs `/navsimu/ground_truth/pose`: ATE RMSE `0.0099 m` (raw, start-anchored), final XY error `0.0107 m`, max XY error `0.0153 m`, final yaw error `0.0031 rad`.
+  - TF: `map->base_link (6.6295, 5.8488, 0.0131)`, `odom->base_link (6.6296, 5.8488, 0.0131)`, `map->odom (0,0,0)`; `base_link->camera_0_color_optical_frame (0.1306, 0.0325, 0.3965)`; `base_link->imu_0_link (0,0,0)`.
+  - Save map service: `success: true`, message `saved cuVSLAM map to .../runs/phase0/replay-3/cuvslam_map`; file `cuvslam_map/data.mdb` (8,372,224 bytes). `bag_rc=0`, `REPLAY_OK` (`REPLAY_EXIT=0`).
+  - cuVSLAM printed the driver warning (driver reports CUDA 12.0 vs 12.6 requirement) but tracked normally.
+- **Evidence:** `runs/phase0/replay-3/{stats.json,gpu.log,adapter.log,bag_play.log,cuvslam_map/data.mdb}`; bag `runs/phase0/bag-1`; harness `runs/gpu-run/replay_phase0.py`; recording driver `runs/phase0/drive_phase0.py`.
+- **Cause / fix:** none (PASS); fixes from TEST-0009 validated.
+- **Not covered:** live Phase 0 gate (live sim + adapter + teleop loop + status ≥90% + tf2_echo), mapper/Nav2/mission stack, full acceptance. Replay harness uses a transient-local `/tf_static` republish of the bag's recorded static transforms; live sim has `robot_state_publisher` latched `/tf_static`.
+- **Next step / retest ID:** live Phase 0 gate and full mission stack in the GPU-node chroot (TEST-0011+).
+
+### TEST-0011 — Live simulation inside the Ubuntu 24.04 chroot on `jiit-gpu01` (rendering and contract attempts; FAIL)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** FAIL
+- **Commit:** e465d36 (fixes confirmed working in TEST-0012)
+- **Host:** `jiit-gpu01` PBS jobs 21995–21999 (1 cpu, 1 gpu, 8 GB, 20 min), Ubuntu 24.04 rootfs under Bubblewrap, A100-SXM4-80GB (driver 525.147.05); no native Ubuntu host.
+- **Plan area / phase:** Task 1 simulation bring-up on the actual GPU runtime host
+- **Retest of:** TEST-0007 (login-node bring-up) extended to the GPU-node rootfs used for acceptance
+- **Command / check:** `runs/gpu-run/sim-smoke.pbs`: `bwrap ... --bind runs/ubuntu2404 / --dev-bind /dev /dev ... ros2 launch navsimu_bringup sim.launch.py headless:=true seed:=11`, wait for `Configured and activated platform_velocity_controller`, then `check_contract.py`.
+- **Expected:** Sim spawns, controllers activate, `check_contract.py` prints 7 PASS lines and exits 0 inside the chroot.
+- **Actual:**
+  - Job 21995 (no display, no Mesa): cuVSLAM env was not involved; Gazebo `Ogre2RenderEngine` failed `Unable to load Ogre Plugin[RenderSystem_GL3Plus]` → `unable to find OpenGL 3+ Rendering Subsystem` → SIGSEGV when spawning the robot (`exit code 139`), no controller activation. Also FastDDS inside bwrap initially left `gz_ros_control` stuck on `Waiting for data on 'robot_description'`.
+  - Job 21996 (FastDDS replaced by CycloneDDS): robot description/controller manager started; with Xvfb `DISPLAY=:99` present OGRE2 failed with `Unable to load Ogre Plugin[RenderSystem_GL3Plus]` (Mesa vendor libraries missing).
+  - Job 21997 (Xvfb started): OGRE2 reached `GLXWindow::create` but failed `Invalid parentWindowHandle (wrong server or screen)`; no Mesa DRI driver inside chroot.
+  - Job 21998 (Xvfb + Ubuntu Mesa packages extracted into rootfs): OGRE2 loaded but `OpenGL 3.3 is not supported` / `failed to open /dev/dri/card*: Permission denied` (Xvfb GLX + NVIDIA DRM nodes) → SIGSEGV.
+  - Job 21999 (no Xvfb/DISPLAY, `--tmpfs /dev/dri`, `LIBGL_ALWAYS_SOFTWARE=1`, Mesa packages, headless EGL): simulation spawned and controllers activated (`READY after 39s`); `check_contract.py` output: `PASS clock: advanced 10.86 s`, `FAIL rgb: encoding=None`, `FAIL depth: encoding=None`, `PASS camera_info`, `PASS imu`, `PASS scan`, `PASS wheel_odom` (sim ran ~0.2× real time). The two FAIL lines were because `check_contract.py` subscribed BEST_EFFORT while best-effort large-image delivery is dropped on the 1-CPU chroot; the local login-host chroot test with RELIABLE subscriptions (`runs/gpu-run/local-chroot-sim-headless/launch.log`, `READY after 12s`, 7/7 PASS) confirmed headless Mesa EGL rendering works once the subscription uses the canonical reliable QoS.
+- **Evidence:** `runs/gpu-run/sim-smoke/gpu.log`, `runs/gpu-run/sim-smoke/launch.log` (job 21999), `runs/gpu-run/local-chroot-sim-headless/launch.log`, `runs/gpu-run/local-chroot-sim/launch.log`.
+- **Cause / fix:** e465d36 plus uncommitted-at-test-time fixes committed afterwards: install Ubuntu 24.04 Mesa (`runs/tools/install_ubuntu_pkgs.py`); hide `/dev/dri` from the chroot and use OGRE2 headless EGL software rendering with `LIBGL_ALWAYS_SOFTWARE=1`; use `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` with localhost discovery; change `check_contract.py` to RELIABLE subscriptions (matching the canonical bridges). Also added `ExternalShutdownException` handling and mapped scan subscription to reliable QoS.
+- **Next step / retest ID:** TEST-0013 (contract + full mission smoke) and TEST-0014 (acceptance).
+
+### TEST-0012 — Live cuVSLAM Phase 0 gate on `jiit-gpu01` (PASS)
+
+- **Date (UTC):** 2026-12-22
+- **Result:** PASS
+- **Commit:** e465d36 + uncommitted `check_contract.py`/shutdown fixes
+- **Host:** `jiit-gpu01` PBS jobs 22001 (`live-gpu-1`) and 22002 (`live-gpu-2`), Ubuntu 24.04 rootfs under Bubblewrap, A100-SXM4-80GB, cuVSLAM 17.0.1+51631ba, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `ROS_DOMAIN_ID=83`, `GZ_PARTITION=navsimu_gpu`, headless Mesa EGL; 1 cpu, 1 gpu, 8 GB.
+- **Plan area / phase:** Task 2 Phase 0 gate (live sim + cuVSLAM adapter + teleop loop + map save)
+- **Retest of:** TEST-0010 (recorded-bag replay) now executed live; TEST-0011 runtime host
+- **Command / check:** `qsub -v RUN_TAG=2 runs/gpu-run/phase0-live.pbs` runs `runs/gpu-run/live_phase0.py --out-dir runs/phase0/live-gpu-2` inside `bwrap_exec.sh`: launches `sim.launch.py headless:=true seed:=11` (ready at 154.8 s), then `localization.launch.py map_save_dir:=...`, waits for `/navsimu/localization/status == TRACKING`, drives `/cmd_vel` (`TwistStamped`) forward 3.0 sim s at 0.45 m/s, rotates ~180° at 0.65 rad/s, drives forward 3.0 sim s back, stops; samples status/slam_pose/TF `map->base_link`; calls `/navsimu/localization/save_map`.
+- **Expected:** `TRACKING` after acquisition for ≥90% of samples, TF `map->base_link` finite/updating, robot moves out and back (~2.7 m path, ≥1.3 m from start), `save_map` returns `success: true` and non-empty `cuvslam_map/`.
+- **Actual (run `live-gpu-2`, job 22002):**
+  - Adapter log: `cuVSLAM Multisensor tracker initialized (640x480, RGB-D + IMU, max_map_size=0, cuVSLAM 17.0.1+51631ba)`; `INITIALIZING -> LOST -> TRACKING` in 10.8 s after localization launch. Only 2 INITIALIZING + 5 LOST samples, then `TRACKING` for 251/251 samples after first TRACKING (`fraction_tracking_after_first_tracking = 1.0`).
+  - 383 `slam_pose` samples; first pose `[1.221, 0.0, 0.0, 0.0]`, last `[14.223, 0.0234, 0.2046, 2.9908]`; max distance from start `1.326 m`; path length `2.698 m` (out and back); TF `map->base_link` succeeded 383/383 lookups (`last (0.0234, 0.2046, 0.0002)`).
+  - `SAVE_MAP {"called": true, "success": true, "message": "saved cuVSLAM map to .../runs/phase0/live-gpu-2/cuvslam_map"}`; `cuvslam_map/data.mdb` (3,088,384 bytes); `PHASE0_LIVE_OK`, `PHASE0_EXIT=0`.
+  - Earlier run `live-gpu-1` (job 22001) also tracked (`TRACKING` 253/253 after acquisition, 380 poses, TF 379/380, save_map success, data.mdb 3,096,576 bytes) and executed the same out-and-back loop; it exited 1 only because the harness's success check required final displacement >0.8 m while the robot correctly returned near its start (measured final displacement 0.22 m, start-to-farthest 1.3 m). Harness criterion fixed to check max distance from start ≥0.8 m and path length ≥2.0 m (documentation fix, not a system gate failure).
+  - `adapter.log` prints nanobind "leaked function" notices from cuVSLAM at process teardown (`process has finished cleanly`); simulation `parameter_bridge` bridges also abort on SIGINT during teardown after the gate completed.
+- **Evidence:** `runs/phase0/live-gpu-2/{stats.json,gpu.log,sim.log,adapter.log,cuvslam_map/data.mdb}`, `runs/phase0/live-gpu-1/{stats.json,gpu.log,cuvslam_map/data.mdb}`, `runs/gpu-run/live_phase0.py`, `runs/gpu-run/phase0-live.pbs`, `runs/gpu-run/bwrap_exec.sh`.
+- **Cause / fix:** none (PASS); harness criterion fixed as noted.
+- **Not covered:** mapper node, Nav2/safety chain, mission node, full mission smoke and acceptance.
+- **Next step / retest ID:** TEST-0013 (full stack smoke on GPU chroot) and TEST-0014 (acceptance).

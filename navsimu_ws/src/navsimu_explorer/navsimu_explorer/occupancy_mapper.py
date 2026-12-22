@@ -19,7 +19,6 @@ from rclpy.qos import (
     QoSHistoryPolicy,
     QoSProfile,
     QoSReliabilityPolicy,
-    qos_profile_sensor_data,
 )
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
@@ -91,8 +90,17 @@ class OccupancyMapper(Node):
         self._stale_logged = False
         self._correction_log_counter = 0
 
+        # Reliable scan subscription (canonical bridge publishes reliable;
+        # small LiDAR frames are cheap to deliver reliably and must not be
+        # dropped between sparse sim-time scans).
+        scan_qos = QoSProfile(
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=5,
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.VOLATILE,
+        )
         self.subscription = self.create_subscription(
-            LaserScan, self.scan_topic, self._on_scan, qos_profile_sensor_data
+            LaserScan, self.scan_topic, self._on_scan, scan_qos
         )
         map_qos = QoSProfile(
             depth=1,

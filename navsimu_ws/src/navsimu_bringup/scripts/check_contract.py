@@ -19,7 +19,10 @@ from sensor_msgs.msg import CameraInfo, Image, Imu, LaserScan
 class ContractChecker(Node):
     def __init__(self) -> None:
         super().__init__('navsimu_contract_checker')
-        qos = QoSProfile(depth=10, reliability=QoSReliabilityPolicy.BEST_EFFORT)
+        # Reliable QoS matches the canonical bridges. Best-effort subscriptions
+        # silently dropped ~1 MB RGB/depth frames on the 1-CPU GPU-node chroot
+        # (CycloneDDS/FastDDS), while all small topics arrived.
+        qos = QoSProfile(depth=10, reliability=QoSReliabilityPolicy.RELIABLE)
         self.latest = {}
         self.clock_first = None
         self.clock_last = None
