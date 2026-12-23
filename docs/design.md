@@ -209,6 +209,8 @@ Each run directory `runs/<UTC timestamp>/` contains:
 - `map.pgm`, `map.yaml`: ROS map-server trinary PGM (unknown 205, free 254, occupied 0), top row = max y; `resolution: 0.05`, `mode: trinary`, `free_thresh: 0.25`, `occupied_thresh: 0.65`, `negate: 0`.
 - `cuvslam_map/`: native cuVSLAM saved map, non-empty.
 - `trajectory.csv`: `t_sim,x,y,yaw` of `/navsimu/localization/slam_pose` in `map`.
+- `map.png`: rendered final occupancy map with trajectory, start/final pose, goal viewpoints, and metrics.
+- `replay.mp4`: H.264 replay animation of the robot trajectory over the final map with live time/path HUD (rendered offline by `scripts/render_replay.py`; required output in the acceptance harness).
 - `summary.json`: terminal state, exit reason, simulated duration, path length, known free area, tracking losses, blacklisted viewpoints, map-save status.
 - `ground_truth.csv`, `collisions.csv`: written only by the evaluation recorder.
 

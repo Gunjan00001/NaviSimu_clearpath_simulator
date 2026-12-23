@@ -2,7 +2,7 @@
 
 A wheeled Clearpath robot starts at the centre of a simulated warehouse with no map, explores every reachable area using only its sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
 
-**Status (branch `build/foundation`):** foundation code is implemented for the mapper/frontier/mission/evaluator logic, ROS nodes, Nav2/safety configs, launch files, provisional J100 overlay (10 Hz 360° LiDAR, 100 Hz IMU, 30 Hz RGB-D + 100 Hz IMU, contact sensors), aligned reference map from `clearpath_nav2_demos`, and acceptance harness. **Verified on this cluster so far:** login-node RoboStack/pixi (ROS 2 Jazzy, Gazebo Harmonic, Nav2) build, simulation bring-up and 7-check sensor contract, stamped `/cmd_vel` driving with evaluation ground-truth/contact recording; GPU-node cuVSLAM 17.0.1 Multisensor (RGB-D + IMU) on a recorded bag (ATE 0.0099 m), the live Phase 0 gate (TEST-0012), and live full-stack smoke runs with clean input streams, collision-free navigation, both maps saved and cuVSLAM gravity initialization at rest (latest smoke results in `failure.md`). **Still pending:** three full 1800 s acceptance runs passing every gate; do not tag `v0.1.0` until those pass (see `docs/acceptance-v0.1.0.md` once recorded).
+**Status (branch `build/foundation`):** NaviSimu implements the full warehouse exploration stack: Gazebo Harmonic + Clearpath J100 sensor overlay, cuVSLAM 17.0.1 RGB-D-only localization with startup-keyframe gate, custom LiDAR occupancy mapper, frontier/mission planner with dead-zone/INF-boundary retirement, Nav2 RotationShim+DWB control and collision safety chain, offline evaluator, and final map/replay rendering. **Verified on this cluster:** 84 unit/config tests pass; full-stack runs exercise the real robot stack on GPU; `failure.md` records every failure and fix through TEST-0064, and `CHANGELOG.md` summarizes all engineering changes. **Pending:** final three-seed acceptance gate result; `v0.1.0` is tagged only after all three seeds pass.
 
 ## Start here
 
@@ -26,7 +26,7 @@ cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A cu
 ## Local checks (no ROS/Gazebo needed)
 
 ```bash
-pixi run python -m pytest -q             # 82 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
+pixi run python -m pytest -q             # 84 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
 pixi run python -m compileall -q navsimu_ws/src scripts
 python -m compileall -q navsimu_ws/src scripts
 python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
@@ -243,6 +243,26 @@ Evaluator gates (all must pass): `termination` (`FINISHED`), `maps_saved` (map f
 non-empty `cuvslam_map/`, summary agrees), `collisions` (sum `n_contacts` == 0, file present),
 `coverage` (>= 0.95 of reference free space reachable by a 0.35 m radius robot from `(0,0)`),
 `localization` (ATE RMSE <= 0.25 m).
+
+## Run outputs and replay visualization
+
+Every acceptance run directory contains:
+
+- `map.pgm`, `map.yaml` — final trinary occupancy map.
+- `map.png` — rendered final map with robot trajectory, start/final pose, goal viewpoints and metrics.
+- `replay.mp4` — H.264 replay animation of the robot moving along its trajectory over the final map.
+- `cuvslam_map/` — native cuVSLAM saved map.
+- `trajectory.csv`, `summary.json`, `report.json`, `ground_truth.csv`, `collisions.csv`.
+
+Render or re-render the map and replay for any run with:
+
+```bash
+pixi run python scripts/render_replay.py <run_dir> --out-dir <out_dir>
+```
+
+`scripts/run_acceptance.py` runs the renderer automatically after evaluation and marks a seed failed
+if `map.png` or `replay.mp4` is missing. Final accepted outputs are copied to
+`docs/acceptance/v0.1.0/`.
 
 ## Known limitations
 
