@@ -36,6 +36,110 @@ class MapperParams:
     free_space_margin_m: float = 0.10
 
 
+@dataclass(frozen=True)
+class WarehouseBounds:
+    """Known rectangular building envelope in the robot's map frame.
+
+    This is only the warehouse's outer dimensions (a coarse building envelope),
+    never an interior floor plan: shelves, racks, people, and open doorways
+    must still be discovered by the robot's sensors.  Cells whose centres fall
+    outside this rectangle are clipped to blocked in the published navigation
+    map and planning grid so exploration cannot chase or drive into unbounded
+    exterior space through an open doorway.
+    """
+
+    x_min_m: float
+    x_max_m: float
+    y_min_m: float
+    y_max_m: float
+
+    def __post_init__(self) -> None:
+        values = (self.x_min_m, self.x_max_m, self.y_min_m, self.y_max_m)
+        if not all(math.isfinite(float(v)) for v in values):
+            raise ValueError("warehouse bounds must be finite")
+        if not float(self.x_min_m) < float(self.x_max_m):
+            raise ValueError("warehouse x_min_m must be less than x_max_m")
+        if not float(self.y_min_m) < float(self.y_max_m):
+            raise ValueError("warehouse y_min_m must be less than y_max_m")
+
+    @property
+    def width_m(self) -> float:
+        return float(self.x_max_m) - float(self.x_min_m)
+
+    @property
+    def height_m(self) -> float:
+        return float(self.y_max_m) - float(self.y_min_m)
+
+    def contains(self, x: float, y: float, inset_m: float = 0.0) -> bool:
+        inset = float(inset_m)
+        if inset < 0.0 or 2.0 * inset > self.width_m or 2.0 * inset > self.height_m:
+            return False
+        return bool(
+            self.x_min_m + inset <= x <= self.x_max_m - inset
+            and self.y_min_m + inset <= y <= self.y_max_m - inset
+        )
+
+    def inside_cell_centers(
+        self,
+        origin_xy: tuple[float, float],
+        resolution_m: float,
+        shape: tuple[int, int],
+    ) -> np.ndarray:
+        rows, cols = int(shape[0]), int(shape[1])
+        res = float(resolution_m)
+        xs = float(origin_xy[0]) + (np.arange(cols, dtype=np.float64) + 0.5) * res
+        ys = float(origin_xy[1]) + (np.arange(rows, dtype=np.float64) + 0.5) * res
+        inside_x = (xs >= self.x_min_m) & (xs <= self.x_max_m)
+        inside_y = (ys >= self.y_min_m) & (ys <= self.y_max_m)
+        return inside_y[:, None] & inside_x[None, :]
+
+
+def clip_occupancy_to_bounds(
+    occupancy: np.ndarray,
+    origin_xy: tuple[float, float],
+    resolution_m: float,
+    bounds: WarehouseBounds,
+) -> np.ndarray:
+    """Return a copy of ``occupancy`` with everything outside ``bounds`` blocked.
+
+    Interior cells (free, occupied, or unknown) are preserved exactly.  The
+    returned array is safe to use for the published navigation map and for
+    frontier planning, where unknown cells outside the building must not count
+    as unexplored warehouse.
+    """
+    arr = np.asarray(occupancy, dtype=np.int8)
+    if arr.ndim != 2:
+        raise ValueError("occupancy must be 2D")
+    if float(resolution_m) <= 0.0:
+        raise ValueError("resolution_m must be positive")
+    inside = bounds.inside_cell_centers(origin_xy, float(resolution_m), arr.shape)
+    clipped = arr.copy()
+    clipped[~inside] = OCCUPIED
+    return clipped
+
+
+def known_area_within_bounds(
+    occupancy: np.ndarray,
+    origin_xy: tuple[float, float],
+    resolution_m: float,
+    bounds: WarehouseBounds,
+) -> float:
+    """Known (free or occupied) interior area in m^2, excluding clipped exterior.
+
+    ``clip_occupancy_to_bounds`` fills the exterior with occupied cells to
+    fence navigation. Those artificial exterior cells must not count as new
+    exploration progress, so only cells inside ``bounds`` are summed.
+    """
+    arr = np.asarray(occupancy, dtype=np.int8)
+    if arr.ndim != 2:
+        raise ValueError("occupancy must be 2D")
+    res = float(resolution_m)
+    if res <= 0.0:
+        raise ValueError("resolution_m must be positive")
+    inside = bounds.inside_cell_centers(origin_xy, res, arr.shape)
+    return float(np.count_nonzero((arr >= 0) & inside) * res * res)
+
+
 def correction_exceeds(
     dx_m: float,
     dy_m: float,

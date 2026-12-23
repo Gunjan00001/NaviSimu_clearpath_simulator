@@ -17,3 +17,11 @@ occupancy_mapper:
     log_odds_clip: 4.0
     free_space_margin_m: 0.10
     tf_max_age_s: 0.10
+    # Known warehouse outer envelope (30.2 m x 50.2 m; matches navsimu.yaml and
+    # the supplied warehouse/reference frame). Cells outside are blocked in the
+    # published /map so Nav2/global planning cannot leave through the open
+    # doorway into the unbounded exterior. Interior layout is not provided.
+    warehouse_x_min_m: -15.1
+    warehouse_x_max_m: 15.1
+    warehouse_y_min_m: -25.0
+    warehouse_y_max_m: 25.2

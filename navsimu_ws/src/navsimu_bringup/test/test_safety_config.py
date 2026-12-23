@@ -1,10 +1,34 @@
 from pathlib import Path
 import math
 
+import pytest
 import yaml
 
 PKG = Path(__file__).resolve().parents[1]
 CONFIG = PKG / "config"
+
+
+def test_warehouse_envelope_is_set_identically_for_mapper_and_mission():
+    m = yaml.safe_load((CONFIG / "mapper.yaml").read_text(encoding="utf-8"))["occupancy_mapper"][
+        "ros__parameters"
+    ]
+    n = yaml.safe_load((CONFIG / "navsimu.yaml").read_text(encoding="utf-8"))["mission_node"][
+        "ros__parameters"
+    ]
+    keys = ("warehouse_x_min_m", "warehouse_x_max_m", "warehouse_y_min_m", "warehouse_y_max_m")
+    values = {k: n[k] for k in keys}
+    for k in keys:
+        assert m[k] == n[k], k
+    # Warehouse dimensions read from the supplied warehouse/reference frame:
+    # x in [-15.1, 15.1], y in [-25.0, 25.2] => 30.2 m x 50.2 m.
+    assert values == {
+        "warehouse_x_min_m": -15.1,
+        "warehouse_x_max_m": 15.1,
+        "warehouse_y_min_m": -25.0,
+        "warehouse_y_max_m": 25.2,
+    }
+    assert values["warehouse_x_max_m"] - values["warehouse_x_min_m"] == pytest.approx(30.2)
+    assert values["warehouse_y_max_m"] - values["warehouse_y_min_m"] == pytest.approx(50.2)
 
 
 def test_nav2_uses_our_map_and_indirect_cmd_vel():

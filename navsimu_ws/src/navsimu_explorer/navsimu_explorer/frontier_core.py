@@ -15,7 +15,14 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import ndimage
 
-from .mapper_core import FREE, OCCUPIED, UNKNOWN, coarsen_occupancy
+from .mapper_core import (
+    FREE,
+    OCCUPIED,
+    UNKNOWN,
+    WarehouseBounds,
+    clip_occupancy_to_bounds,
+    coarsen_occupancy,
+)
 
 _EPS = 1e-9
 _FOUR_CONN = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
@@ -126,6 +133,17 @@ def build_planning_grid(
         occupancy=coarsen_occupancy(arr, factor),
         resolution_m=fine_resolution_m * factor,
         origin_xy=(float(fine_origin_xy[0]), float(fine_origin_xy[1])),
+    )
+
+
+def clip_planning_grid_to_bounds(grid: PlanningGrid, bounds: WarehouseBounds) -> PlanningGrid:
+    """Clip a planning grid to the building envelope without touching interior cells."""
+    return PlanningGrid(
+        occupancy=clip_occupancy_to_bounds(
+            grid.occupancy, grid.origin_xy, grid.resolution_m, bounds
+        ),
+        resolution_m=grid.resolution_m,
+        origin_xy=grid.origin_xy,
     )
 
 

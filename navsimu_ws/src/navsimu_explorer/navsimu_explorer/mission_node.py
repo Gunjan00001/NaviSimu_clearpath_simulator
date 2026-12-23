@@ -33,11 +33,12 @@ from .frontier_core import (
     PlannerParams,
     build_planning_grid,
     choose_goal,
+    clip_planning_grid_to_bounds,
     compute_clearance,
     passable_mask,
 )
 from .map_io import save_occupancy_map
-from .mapper_core import FREE
+from .mapper_core import FREE, WarehouseBounds, known_area_within_bounds
 from .mission_core import (
     GoalHysteresis,
     MissionEvent,
@@ -109,6 +110,11 @@ class MissionNode(Node):
         self.declare_parameter('save_map_service', '/navsimu/localization/save_map')
         self.declare_parameter('scan_topic', '/navsimu/scan')
         self.declare_parameter('open_boundary_beam_fraction', 0.35)
+        # Known warehouse outer envelope (building dimensions, not a floor plan).
+        self.declare_parameter('warehouse_x_min_m', -15.1)
+        self.declare_parameter('warehouse_x_max_m', 15.1)
+        self.declare_parameter('warehouse_y_min_m', -25.0)
+        self.declare_parameter('warehouse_y_max_m', 25.2)
 
         gp = self.get_parameter
         self.run_dir = str(gp('run_dir').value).strip()
@@ -126,6 +132,12 @@ class MissionNode(Node):
         self.status_publish_period_s = float(gp('status_publish_period_s').value)
         self.save_map_timeout_s = float(gp('save_map_timeout_s').value)
         self.open_boundary_beam_fraction = float(gp('open_boundary_beam_fraction').value)
+        self.warehouse_bounds = WarehouseBounds(
+            x_min_m=float(gp('warehouse_x_min_m').value),
+            x_max_m=float(gp('warehouse_x_max_m').value),
+            y_min_m=float(gp('warehouse_y_min_m').value),
+            y_max_m=float(gp('warehouse_y_max_m').value),
+        )
 
         self.fsm = MissionFSM(time_limit_s=self.time_limit_s)
         self.hysteresis = GoalHysteresis(
@@ -193,7 +205,12 @@ class MissionNode(Node):
         self.create_timer(0.1, self._tick)
         self.create_timer(0.05, self._recovery_tick)
         self.create_timer(self.status_publish_period_s, self._publish_status)
-        self.get_logger().info(f'mission_node started; run_dir={self.run_dir}')
+        self.get_logger().info(
+            f'mission_node started; run_dir={self.run_dir}; warehouse envelope '
+            f'x=[{self.warehouse_bounds.x_min_m:.2f}, {self.warehouse_bounds.x_max_m:.2f}] '
+            f'y=[{self.warehouse_bounds.y_min_m:.2f}, {self.warehouse_bounds.y_max_m:.2f}] m '
+            f'({self.warehouse_bounds.width_m:.1f} x {self.warehouse_bounds.height_m:.1f} m)'
+        )
 
     # ------------------------------------------------------------------ helpers
     def _now_s(self) -> float:
@@ -275,9 +292,15 @@ class MissionNode(Node):
         if msg is None:
             return 0.0
         try:
-            occ = np.asarray(msg.data, dtype=np.int8)
-            res = float(msg.info.resolution)
-            return float(np.count_nonzero(occ >= 0) * res * res)
+            occ = np.asarray(msg.data, dtype=np.int8).reshape(
+                (int(msg.info.height), int(msg.info.width))
+            )
+            return known_area_within_bounds(
+                occ,
+                (float(msg.info.origin.position.x), float(msg.info.origin.position.y)),
+                float(msg.info.resolution),
+                self.warehouse_bounds,
+            )
         except Exception:  # noqa: BLE001
             return 0.0
 
@@ -311,12 +334,15 @@ class MissionNode(Node):
         if msg is None:
             return None
         occ = np.asarray(msg.data, dtype=np.int8).reshape((int(msg.info.height), int(msg.info.width)))
-        return build_planning_grid(
+        grid = build_planning_grid(
             occ,
             (float(msg.info.origin.position.x), float(msg.info.origin.position.y)),
             float(msg.info.resolution),
             self.planner_params.coarse_factor,
         )
+        # Defense in depth: even if a map arrives unclipped, frontier planning
+        # never treats unknown space outside the warehouse envelope as interior.
+        return clip_planning_grid_to_bounds(grid, self.warehouse_bounds)
 
     def _robot_pose_xy(self) -> tuple[float, float] | None:
         if self.robot_pose is None:
@@ -834,6 +860,12 @@ class MissionNode(Node):
             'path_length_m': round(path_length, 3),
             'known_free_area_m2': round(known_area, 3),
             'tracking_losses': int(self.tracking_losses),
+            'warehouse_bounds_m': {
+                'x_min': self.warehouse_bounds.x_min_m,
+                'x_max': self.warehouse_bounds.x_max_m,
+                'y_min': self.warehouse_bounds.y_min_m,
+                'y_max': self.warehouse_bounds.y_max_m,
+            },
             'blacklisted_viewpoints': [[round(x, 3), round(y, 3)] for x, y in self.blacklist],
             'maps_saved': {
                 'occupancy': bool(self.occupancy_saved),

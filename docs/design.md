@@ -30,6 +30,7 @@ The 95% and RMSE figures are measured offline. The robot cannot see ground-truth
 - NaVILA (`arXiv:2412.04453`) informs only the slow-planner/fast-controller split. The VLA and locomotion policy do not run.
 - Runtime host is native Ubuntu 24.04 with an NVIDIA GPU. Windows/WSL are development clients. (This deployment runs the Ubuntu 24.04 userspace and ROS/Gazebo stack inside the project's RoboStack environment on the cluster GPU node; see §3.3.)
 - Sensors: one front RGB-D camera, one 360° 2D LiDAR, IMU, wheel odometry. Sensor topics/configuration are adjusted in bring-up; the exploration code uses canonical remapped topics.
+- Known warehouse envelope: the robot is given only the building's outer rectangular dimensions in its `map` frame — `x ∈ [-15.1, 15.1]`, `y ∈ [-25.0, 25.2]` m (30.2 m × 50.2 m, read from the supplied warehouse/reference frame; same values in `mapper.yaml` and `navsimu.yaml`). No interior layout (shelves, doorways, rooms) is given or read from the reference map; the interior remains sensor-discovered. Cells outside this envelope are clipped to blocked in `/map` and in the planning grid, so unbounded exterior space through the open doorway is neither a frontier, information gain, nor a navigable goal.
 - cuVSLAM is the only localization authority. It runs in Multisensor mode through a thin adapter. The shipped default is RGB-D-only (`use_imu: false`): cuVSLAM 17.0.1's experimental RGB-D + IMU inertial path glitches during driving on this runtime (documented deviation in §3.3 and `failure.md` TEST-0041–TEST-0045); the IMU stream remains bridged/recorded and `use_imu:=true` remains available for diagnostics. Isaac ROS 4.5's Jazzy RGB-D wrapper is the fallback only; never run two SLAM systems.
 - Our custom code is the occupancy mapper, frontier utility planner, mission state machine, and evaluator. Nav2 handles path planning, control, and ordinary recovery.
 - First version assumes shelves and people are stationary during a run. Live LiDAR still protects against unmapped obstacles.
@@ -121,14 +122,14 @@ the design was approved; the external repositories themselves stay unedited.
 - The grid grows with padding of `sensor_range + 2 m` around each scan origin.
 - A 0.1 m planning grid is made by 2×2 conservative coarsening: any occupied fine cell → occupied; otherwise all four free → free; else unknown.
 - On a cuVSLAM correction of `map → odom`, compare consecutive transforms. If translation is at least half a fine cell (0.025 m) or yaw is at least 0.5°, pause insertion, rigidly shift and resample the log-odds grid by `new_correction × inverse(old_correction)`, then resume. Smaller corrections are ignored for the grid. Upgrading to submaps is deferred until smearing is observed.
-- `/map` publishes trinary values: `-1` unknown, `0` free, `100` occupied. Nav2 uses `/map` in `map`; global costmap does not plan through unknown. Local costmap uses live `/navsimu/scan`.
+- `/map` publishes trinary values: `-1` unknown, `0` free, `100` occupied. Before publication, cells whose centres fall outside the known warehouse envelope (§2) are clipped to `100` (blocked); interior free/occupied/unknown cells are unchanged. This gives Nav2's global costmap and the planner a hard building boundary while leaving the interior unknown until observed. Nav2 uses `/map` in `map`; global costmap does not plan through unknown. Local costmap uses live `/navsimu/scan`. Mission known-area accounting counts only cells inside the envelope so artificial exterior occupancy never counts as exploration progress.
 
 ## 5. Exploration algorithm
 
 ### 5.1 Planning grid
 
-- Cells with occupancy FREE and clearance at least `min_clearance_m` are passable.
-- Clearance is Euclidean distance to the nearest cell that is not known-free. Unknown therefore blocks clearance.
+- Cells with occupancy FREE and clearance at least `min_clearance_m` are passable. Planning clips the grid to the known warehouse envelope (§2) as defense in depth: exterior cells become `OCCUPIED`, so frontier detection (free cells touching unknown) and virtual information-gain rays stop at the building boundary instead of treating exterior space as unexplored warehouse.
+- Clearance is Euclidean distance to the nearest cell that is not known-free. Unknown and clipped-exterior cells therefore block clearance and keep viewpoints at least `min_clearance_m` inside the envelope.
 - Initial values: robot radius 0.35 m, safety margin 0.15 m, `min_clearance_m = 0.50 m`, `preferred_clearance_m = 0.80 m`. Robot radius is replaced from the actual robot model during bring-up.
 - Shortest paths use 8-connected Dijkstra on passable cells, edge cost 1 or √2 times 0.1 m, no diagonal move when either orthogonal neighbour is blocked.
 

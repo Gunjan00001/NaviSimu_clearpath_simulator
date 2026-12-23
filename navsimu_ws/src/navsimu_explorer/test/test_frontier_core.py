@@ -7,6 +7,7 @@ from navsimu_explorer.frontier_core import (
     PlannerParams,
     PlanningGrid,
     choose_goal,
+    clip_planning_grid_to_bounds,
     compute_clearance,
     detect_frontiers,
     gain_threshold,
@@ -17,7 +18,26 @@ from navsimu_explorer.frontier_core import (
     score_viewpoint,
     shortest_paths,
 )
-from navsimu_explorer.mapper_core import FREE, OCCUPIED, UNKNOWN, coarsen_occupancy
+from navsimu_explorer.mapper_core import (
+    FREE,
+    OCCUPIED,
+    UNKNOWN,
+    WarehouseBounds,
+    coarsen_occupancy,
+)
+
+
+def test_clip_planning_grid_to_bounds_removes_exterior_frontiers():
+    raw = _open_room()
+    assert detect_frontiers(raw)  # all four unknown edges are frontiers without a boundary
+    # Free cell centres span exactly 0.55..2.55 m; clamping to the warehouse
+    # envelope makes the unknown exterior blocked, not unexplored interior.
+    bounds = WarehouseBounds(0.55, 2.55, 0.55, 2.55)
+    clipped = clip_planning_grid_to_bounds(raw, bounds)
+    assert detect_frontiers(clipped) == []
+    assert information_gain_m2(clipped, 15, 15, PlannerParams()) == 0.0
+    assert choose_goal(clipped, (1.55, 1.55), PlannerParams()) is None
+    assert detect_frontiers(raw)  # original planning grid is not mutated
 
 
 def _open_room():

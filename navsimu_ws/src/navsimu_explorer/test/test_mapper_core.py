@@ -10,8 +10,11 @@ from navsimu_explorer.mapper_core import (
     CorrectionTracker,
     LogOddsGrid,
     MapperParams,
+    WarehouseBounds,
+    clip_occupancy_to_bounds,
     coarsen_occupancy,
     correction_exceeds,
+    known_area_within_bounds,
 )
 
 
@@ -69,6 +72,46 @@ def test_beam_below_range_min_is_ignored():
     before = g.log_odds.copy()
     g.integrate_scan((0.525, 0.525), 0.0, [0.01, float("nan")], 0.0, 0.0, 0.05, 5.0)
     np.testing.assert_array_equal(g.log_odds, before)
+
+
+def test_warehouse_bounds_validation_and_contains():
+    b = WarehouseBounds(-15.1, 15.1, -25.0, 25.2)
+    assert b.width_m == pytest.approx(30.2)
+    assert b.height_m == pytest.approx(50.2)
+    assert b.contains(0.0, 0.0)
+    assert b.contains(-15.1, -25.0) and b.contains(15.1, 25.2)
+    assert not b.contains(15.11, 0.0) and not b.contains(0.0, -25.01)
+    assert b.contains(0.0, 0.0, inset_m=0.5)  # inside even with 0.5 m inset
+    with pytest.raises(ValueError):
+        WarehouseBounds(1.0, 1.0, 0.0, 2.0)
+    with pytest.raises(ValueError):
+        WarehouseBounds(float("nan"), 1.0, 0.0, 2.0)
+
+
+def test_clip_occupancy_to_bounds_marks_outside_occupied():
+    occ = np.full((10, 10), UNKNOWN, dtype=np.int8)
+    occ[2:8, 2:8] = FREE
+    occ[5, 5] = UNKNOWN
+    original = occ.copy()
+    b = WarehouseBounds(0.25, 0.75, 0.25, 0.75)  # cell centres 0.25..0.75 inclusive
+    out = clip_occupancy_to_bounds(occ, (0.0, 0.0), 0.1, b)
+    assert out[2, 2] == FREE and out[7, 7] == FREE
+    assert out[5, 5] == UNKNOWN  # interior observations are untouched
+    assert out[0, 0] == OCCUPIED and out[1, 5] == OCCUPIED
+    assert out[8, 8] == OCCUPIED and out[9, 9] == OCCUPIED
+    np.testing.assert_array_equal(occ, original)  # input not mutated
+
+
+def test_known_area_within_bounds_ignores_clipped_exterior():
+    occ = np.full((10, 10), UNKNOWN, dtype=np.int8)
+    occ[2:8, 2:8] = FREE
+    occ[5, 5] = OCCUPIED
+    b = WarehouseBounds(0.25, 0.75, 0.25, 0.75)
+    clipped = clip_occupancy_to_bounds(occ, (0.0, 0.0), 0.1, b)
+    # 6x6 inside cells are known (35 free + 1 occupied); artificial exterior
+    # occupied cells must not inflate goal-progress or known-area accounting.
+    assert known_area_within_bounds(clipped, (0.0, 0.0), 0.1, b) == pytest.approx(0.36)
+    assert known_area_within_bounds(occ, (0.0, 0.0), 0.1, b) == pytest.approx(0.36)
 
 
 def test_coarsen_conservative():

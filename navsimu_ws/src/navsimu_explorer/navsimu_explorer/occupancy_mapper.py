@@ -29,6 +29,8 @@ from .mapper_core import (
     CorrectionTracker,
     LogOddsGrid,
     MapperParams,
+    WarehouseBounds,
+    clip_occupancy_to_bounds,
 )
 
 
@@ -62,6 +64,11 @@ class OccupancyMapper(Node):
         self.declare_parameter('free_space_margin_m', 0.10)
         self.declare_parameter('tf_max_age_s', 0.10)
         self.declare_parameter('base_frame_required', 'base_link')
+        # Known warehouse outer envelope (buildings dimensions, not a floor plan).
+        self.declare_parameter('warehouse_x_min_m', -15.1)
+        self.declare_parameter('warehouse_x_max_m', 15.1)
+        self.declare_parameter('warehouse_y_min_m', -25.0)
+        self.declare_parameter('warehouse_y_max_m', 25.2)
 
         gp = self.get_parameter
         self.map_frame = str(gp('map_frame').value)
@@ -82,6 +89,18 @@ class OccupancyMapper(Node):
             log_odds_clip=float(gp('log_odds_clip').value),
             initial_half_extent_m=self.initial_half_extent_m,
             free_space_margin_m=float(gp('free_space_margin_m').value),
+        )
+        self.warehouse_bounds = WarehouseBounds(
+            x_min_m=float(gp('warehouse_x_min_m').value),
+            x_max_m=float(gp('warehouse_x_max_m').value),
+            y_min_m=float(gp('warehouse_y_min_m').value),
+            y_max_m=float(gp('warehouse_y_max_m').value),
+        )
+        self.get_logger().info(
+            f'Warehouse envelope: x=[{self.warehouse_bounds.x_min_m:.2f}, '
+            f'{self.warehouse_bounds.x_max_m:.2f}] '
+            f'y=[{self.warehouse_bounds.y_min_m:.2f}, {self.warehouse_bounds.y_max_m:.2f}] m '
+            f'({self.warehouse_bounds.width_m:.1f} x {self.warehouse_bounds.height_m:.1f} m)'
         )
 
         self.tf_buffer = Buffer(node=self)
@@ -193,7 +212,15 @@ class OccupancyMapper(Node):
     def _publish_map(self) -> None:
         if self.grid is None:
             return
-        occ = self.grid.occupancy()
+        # Publish an indoor-clipped map: cells outside the known building
+        # envelope are blocked so neither the global costmap nor frontier
+        # planning can see unbounded exterior space through an open doorway.
+        occ = clip_occupancy_to_bounds(
+            self.grid.occupancy(),
+            self.grid.origin_xy,
+            self.params.resolution_m,
+            self.warehouse_bounds,
+        )
         msg = OccupancyGrid()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = self.map_frame

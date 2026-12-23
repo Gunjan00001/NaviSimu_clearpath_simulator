@@ -39,6 +39,7 @@ Read this file before changing anything. `approach.md` explains the system in pl
 These come from the approved design. Change them only by updating `docs/design.md` first and getting agreement.
 
 - Wheeled Clearpath robot in `clearpath_simulator` (`jazzy`) on the `warehouse` world; robot spawns at the warehouse centre.
+- The robot may be given the warehouse's outer rectangular **envelope dimensions only** (`warehouse_x_min_m/x_max_m/y_min_m/y_max_m`, configured identically in `mapper.yaml` and `navsimu.yaml`) as a hard boundary: cells outside are clipped to blocked for navigation/frontier/gain and excluded from progress area. Do not supply interior layout, shelves, doorway locations, or the reference map to any robot-stack node; interior geometry must still be sensor-discovered.
 - Sensors: front RGB-D camera, 360° 2D LiDAR, IMU, wheel odometry. The exploration stack consumes the canonical `/navsimu/...` topics listed in `docs/design.md`.
 - cuVSLAM (Multisensor: RGB-D + IMU) is the **only** localization authority and the only publisher of `map → odom → base_link`. No `slam_toolbox`, AMCL, or wheel-odometry pose authority. The Isaac ROS 4.5 RGB-D wrapper is only a fallback inside the adapter, not a second SLAM system.
 - cuVSLAM gives camera poses and visual landmarks, not a navigation floor plan. Our custom occupancy mapper builds the 2D grid; our custom frontier planner chooses goals; Nav2 plans the path and drives; our mission state machine decides when to stop.
