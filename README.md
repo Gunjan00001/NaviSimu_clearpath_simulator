@@ -26,7 +26,7 @@ cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A cu
 ## Local checks (no ROS/Gazebo needed)
 
 ```bash
-pixi run python -m pytest -q             # 68 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
+pixi run python -m pytest -q             # 71 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
 pixi run python -m compileall -q navsimu_ws/src scripts
 python -m compileall -q navsimu_ws/src scripts
 python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
