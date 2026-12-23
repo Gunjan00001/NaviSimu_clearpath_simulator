@@ -122,15 +122,48 @@ def run_seed(args, seed: int, stamp: str) -> dict:
         completed = subprocess.run(eval_cmd, cwd=str(REPO_ROOT), stdout=fh, stderr=subprocess.STDOUT)
     result['evaluator_ran'] = True
     report_path = run_dir / 'report.json'
+    report_ok = False
     if report_path.is_file():
         try:
             report = json.loads(report_path.read_text(encoding='utf-8'))
             result['report'] = report
-            result['passed'] = bool(report.get('passed') is True and completed.returncode == 0)
+            report_ok = bool(report.get('passed') is True and completed.returncode == 0)
         except Exception as exc:  # noqa: BLE001
             result['note'] = f'could not parse report.json: {exc}'
     else:
         result['note'] = f'evaluator produced no report.json (exit {completed.returncode}); see {eval_log}'
+
+    # Required deliverables: final map PNG and MP4 replay visualization.
+    render_script = Path(__file__).with_name('render_replay.py')
+    result['renderer_ran'] = False
+    result['artifacts_ok'] = False
+    if render_script.is_file():
+        render_cmd = [
+            sys.executable,
+            str(render_script),
+            str(run_dir),
+            '--reference',
+            str(args.reference),
+            '--out-dir',
+            str(run_dir),
+        ]
+        render_log = run_dir / 'render.log'
+        with open(render_log, 'w', encoding='utf-8') as fh:
+            rendered = subprocess.run(render_cmd, cwd=str(REPO_ROOT), stdout=fh, stderr=subprocess.STDOUT)
+        result['renderer_ran'] = rendered.returncode == 0
+        if rendered.returncode != 0:
+            result['note'] = (result['note'] + '; ' if result['note'] else '') + f'renderer failed (exit {rendered.returncode}); see {render_log}'
+    map_png = run_dir / 'map.png'
+    replay_mp4 = run_dir / 'replay.mp4'
+    result['artifacts_ok'] = bool(
+        map_png.is_file() and map_png.stat().st_size > 0
+        and replay_mp4.is_file() and replay_mp4.stat().st_size > 0
+    )
+    if not result['artifacts_ok']:
+        result['note'] = (result['note'] + '; ' if result['note'] else '') + 'required outputs map.png/replay.mp4 missing'
+        result['passed'] = False
+    else:
+        result['passed'] = bool(report_ok)
     return result
 
 
