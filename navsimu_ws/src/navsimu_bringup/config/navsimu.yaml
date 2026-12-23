@@ -29,7 +29,10 @@ mission_node:
     goal_timeout_s: 120.0
     # Mission, recovery, saving
     recovery_angular_speed_rad_s: 0.2
-    recovery_window_s: 10.0
+    # 60 s simulated (not wall): under extreme shared-node load a cuVSLAM input
+    # stall can exceed 10 sim s before tracking resumes (TEST-0061); recovery
+    # still stops rotating after 90 deg and localization loss halts motion.
+    recovery_window_s: 60.0
     recovery_max_angle_rad: 1.5707963267948966
     loc_pose_max_age_s: 0.5
     status_publish_period_s: 1.0
