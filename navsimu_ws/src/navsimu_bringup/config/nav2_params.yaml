@@ -61,6 +61,11 @@ controller_server:
       forward_sampling_distance: 0.5
       rotate_to_heading_angular_vel: 0.8
       max_angular_accel: 1.0
+      # closed_loop true reads current angular velocity from controller_server's
+      # odometry input (default /odom, which has no publisher in this stack) and
+      # then clamps every rotation command to max_angular_accel*dt = 0.05 rad/s.
+      # Use the shim's own last command so in-place rotation ramps to 0.8 rad/s.
+      closed_loop: false
       max_cost_threshold: 254.0
       simulate_ahead_time: 1.0
       rotate_to_goal_heading: true

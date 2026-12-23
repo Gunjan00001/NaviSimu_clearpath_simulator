@@ -33,6 +33,7 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     assert follow["forward_sampling_distance"] == 0.5
     assert follow["rotate_to_heading_angular_vel"] == 0.8
     assert follow["max_angular_accel"] == 1.0
+    assert follow["closed_loop"] is False
     assert follow["rotate_to_goal_heading"] is True
     assert follow["use_path_orientations"] is False
     assert follow["max_vel_x"] == 0.5 and follow["max_vel_theta"] == 0.8
