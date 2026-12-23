@@ -176,6 +176,7 @@ score = gain_m2
 
 - A failed goal: blacklist its viewpoint (`x, y`, radius 1.0 m) and return to planning. Any remaining valid viewpoint for the same cluster competes normally; when none remains, that cluster yields no goal.
 - Never retry a blacklisted viewpoint in that mission.
+- Unproductive success: each goal snapshots the known map area (`FREE + OCCUPIED` cells) when dispatched; after arrival and the 1 s map settle, if the known area grew by less than `max(0.25 m², 0.02 × predicted_gain_m2)`, the goal added no useful information (typical at an open boundary where no-return `inf` LiDAR beams never clear the unknown exterior, so virtual gain stays high forever while the map does not change). The mission blacklists that viewpoint and retires every free frontier cell of its `FrontierCluster` by adding the cluster's world coordinates to the `ignored_frontier` mask passed to `choose_goal`; that cluster can never seed or gate a viewpoint again, and planning continues with the next unexhausted frontier. Productive goals are unaffected and remain available if later views create new frontiers (TEST-0057).
 - Blacklist entries are written to the run summary.
 
 ### 5.7 Cleanup and stopping
