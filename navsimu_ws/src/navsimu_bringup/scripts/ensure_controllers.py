@@ -22,6 +22,19 @@ REQUIRED = ("joint_state_broadcaster", "platform_velocity_controller")
 SERVICE = "/controller_manager/list_controllers"
 
 
+def missing_controllers(state: dict[str, bool]) -> list[str]:
+    """Return required controllers that are not active yet."""
+    return [name for name in REQUIRED if not state.get(name, False)]
+
+
+def fallback_command(controllers: list[str]) -> str:
+    """Build a spawner command for only the missing/inactive controllers."""
+    return (
+        "ros2 run controller_manager spawner --controller-manager-timeout 300 "
+        + " ".join(controllers)
+    )
+
+
 def main() -> int:
     try:
         import rclpy
@@ -54,7 +67,8 @@ def main() -> int:
                 for c in fut.result().controller:
                     if c.name in REQUIRED:
                         state[c.name] = (c.state == "active")
-            if all(state.get(name, False) for name in REQUIRED):
+            missing = missing_controllers(state)
+            if not missing:
                 return 0
             if not waited_after_ready:
                 # Let the upstream 60 s spawner (which may have started waiting
@@ -66,12 +80,15 @@ def main() -> int:
                 continue
             print(
                 "ensure_controllers: controllers not active after startup; "
-                f"running fallback spawner (state={state})",
+                f"running fallback spawner (state={state}, missing={missing})",
                 flush=True,
             )
+            # Spawn only controllers that are not active: passing an already
+            # active controller to the Jazzy spawner fails configure and aborts
+            # the whole invocation before it reaches the missing controller
+            # (TEST-0057 seed 22).
             r = subprocess.run(
-                "ros2 run controller_manager spawner --controller-manager-timeout 300 "
-                + " ".join(REQUIRED),
+                fallback_command(missing),
                 shell=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
