@@ -29,7 +29,7 @@ _Last updated: 2026-12-23_
 | Result | Count |
 |---|---|
 | PASS | 14 |
-| FAIL | 42 |
+| FAIL | 43 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -98,6 +98,7 @@ _Last updated: 2026-12-23_
 | TEST-0058 | 2026-12-23 | 361a055 (+6c96975) | `jiit-gpu01` PBS jobs 22374/22375/22378, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 12 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with unproductive cluster retirement | FAIL (aborted ~05:26 UTC: seeds moved/mapped, 0 collisions, coverage 59-65%; s11 retired one 174-cell doorway cluster then kept chasing exterior viewpoints through the open doorway; exterior strip mapping counted as productive progress while interior top half stayed unexplored; s22 also hit spawner fallback bug, fixed 6c96975; added 12 m no-frontier dead zones in cd18204 and rerun) |
 | TEST-0059 | 2026-12-23 | cd18204 | `jiit-gpu01` PBS jobs 22459/22460/22461, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 13 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with dead zones and spawner fix | FAIL (aborted ~08:30 UTC: s22/s33 reached 77.5%/82.4% coverage, s11 72.6%, 0 collisions; s11 stuck at doorway because candidate goals failed `viewpoint became invalid` before completion so zero-progress retirement never fired; invalid failures only blacklisted 1 m point; fixed d6c1a2b to retire cluster + 12 m zone on invalid too) |
 | TEST-0060 | 2026-12-23 | d6c1a2b | `jiit-gpu01` PBS jobs 22509/22510/22511, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 14 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with invalid-viewpoint zone retirement | FAIL (aborted ~10:43 UTC: s22 healthy at 68.9% coverage; s11/s33 reached the open bottom doorway, INF-beam ratio ~50% and walked onto exterior strip via productive-looking goals; s11 coverage stalled/wavered ~62–67%, s33 61.6% heading outward; fixed 5ffead2 with LiDAR INF-beam open-boundary detector adding no-frontier zone around robot) |
+| TEST-0061 | 2026-12-23 | 5ffead2 | `jiit-gpu01` PBS jobs 22565/22566/22567, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 15 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with INF-beam open-boundary zones | FAIL (s22 aborted FAILED_SAFE: LOST recovery window 10 sim s expired while cuVSLAM image gap 0.894 s sim stalled under node load; adapter recovered 1.3 sim s later; recovery_window_s 10→60 in d151832; s11 had 32 transient LOST, s33 0; 0 collisions. Attempt16 jobs 22578-80 superseded during boot by merge with origin envelope commits; rerun as TEST-0062) |
 
 ## Entry template
 
@@ -1248,3 +1249,20 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Not runtime-verified:** Cluster accept runs, mapper node `/map` behavior, Nav2 geofence enforcement, and possible interaction with the INF-beam dead-zone detector still require the Ubuntu cluster run (next acceptance attempt).
 - **Cause / fix:** none (feature requested by user after TEST-0060 open-doorway failure).
 - **Next step / retest ID:** Run on the cluster host after pulling `build/foundation`; log a new acceptance ID and check three seeds pass; if the INF dead zone suppresses legitimate interior viewpoints within 12 m of a doorway, tune/remove it now that the envelope clip bounds exterior explorations.
+
+### TEST-0061 — Acceptance attempt 15 seeds 11/22/33: localization-loss recovery window expired under load (FAIL: s22 FAILED_SAFE)
+
+- **Date (UTC):** 2026-12-23
+- **Result:** FAIL (s22 `FAILED_SAFE`; fixed recovery window to 60 simulated seconds and rerun; attempt 16 canceled during startup to merge origin commits)
+- **Commit:** 5ffead2 (+4771bf6 docs). PBS jobs 22565 (seed 11), 22566 (seed 22), 22567 (seed 33), domains 91/92/93, 1 cpu / 1 gpu / 16 GB each.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 attempt 15
+- **Retest of:** TEST-0060
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept15-s<S>,SEEDS=<S>,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=9<S>,NAVSIMU_GZ_PARTITION=navsimu_gpu_acc15s<S> ... scripts/cluster/run_acceptance_gpu.pbs` for S=11/22/33.
+- **Expected:** All three seeds survive load-induced localization gaps within the recovery window, block exterior exploration via INF-beam zones + warehouse envelope, reach ≥95% coverage, FINISHED with 0 collisions, maps saved, ATE ≤0.25 m.
+- **Actual:** GPU node load spiked to ~377 during startup/mission; missions started slowly (s11 sim 395, s22 580, s33 192 at 11:43 UTC), 0 collisions. Under the load, s11 accumulated 32 transient `TRACKING→LOST→TRACKING` events (each recovered) and s22 10 events. s22 entered `PAUSE_RECOVERY` (loss #10) at 1798026439.87 wall time; `cuvslam_adapter` logs show `max_img_gap=0.894` sim s, `track_none=0`, `rgb_drop=0`, `imu_wait_timeouts=5`, and adapter `LOST→TRACKING` finally at 1798026619.94 wall — 180 s wall / ~10.8 sim s later. The mission's 10 s simulated recovery window expired at 1798026597.36 (`Localization did not recover within the window; ending safely`), saved both maps (`occupancy=True cuvslam=True`, `sim_duration_s=95.1`, `known_free_area_m2=532.638`, `tracking_losses=10`, path 17.275 m) and entered `FAILED_SAFE`; the adapter recovered 1.3 sim s after the window. Cluster launch shut down on mission exit; job 22566 ended. While diagnosing, I committed `c76465d` (`recovery_window_s: 10.0 → 60.0`); fetch revealed origin/build/foundation had advanced with collaborator commits `8e35d19` (clip map and planning to known warehouse envelope 30.2×50.2 m, 81 tests) and `57012da` (TEST-0090 log). I rebased the recovery change onto origin as `d151832`, resolved no conflicts, confirmed 81 pytest pass, and pushed `d151832`. Attempt 16 jobs 22578–22580 were launched briefly from the pre-rebase tree and canceled during startup; attempt 17 resubmitted with the merged tree.
+- **Evidence:** `runs/acceptance-accept15-s{11,22,33}/runs/*/{launch.log,ground_truth.csv,collisions.csv,summary.json,report.json}`; `runs/acceptance-accept15-s22/runs/*/summary.json` (`exit_reason=FAILED_SAFE`, maps saved true); `git log` for rebase `d151832`; 81 pytest pass.
+- **Cause / diagnosis:** The localization adapter marks LOST when incoming pose age exceeds 0.5 sim s; extreme host contention caused cuVSLAM input stalls up to 0.894 sim s and LOST periods lasting ~10.8 sim s before frames resumed and tracking recovered. Mission `recovery_window_s=10.0` measured in simulated seconds expired just before recovery, aborting an otherwise healthy run. Increasing the window (still simulated-time, still safe in-place-only recovery capped at 90° with collision monitor gating) tolerates load stalls.
+- **Cause / fix (`d151832`, rebased onto `8e35d19`/`57012da`):** `navsimu.yaml mission_node.recovery_window_s: 10.0 → 60.0` with comment. Also merged origin warehouse envelope clipping (`WarehouseBounds`/`clip_occupancy_to_bounds`, mapper `/map`, planning grid, mission known-area within bounds, 5 new tests) and collaborator TEST-0090 log; 81 tests pass. Attempt 17 launched as jobs 22581/22582/22583 on `d151832`.
+- **Next step / retest ID:** TEST-0062 — acceptance attempt 17 with commit d151832.
+

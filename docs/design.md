@@ -197,7 +197,7 @@ Key transitions:
 - `EXPLORE` → `EXECUTE_GOAL` when a normal goal is chosen; `EXPLORE` → `CLEANUP` when none exists.
 - `CLEANUP` → `EXECUTE_CLEANUP_GOAL` when a cleanup goal is chosen; `CLEANUP` → `SAVE` (`FINISHED`) when none exists.
 - `EXECUTE_GOAL` on success or terminal failure → `EXPLORE`; `EXECUTE_CLEANUP_GOAL` on success or terminal failure → `CLEANUP`.
-- Any active state + `LOST` → `PAUSE_RECOVERY`; cancel the Nav2 goal. Inside a 10 simulated-second recovery window, recovery publishes a 0.2 rad/s in-place rotation for at most 90° (about 7.9 s) and stops immediately when status returns to `TRACKING`. Collision monitor still gates `/cmd_vel`.
+- Any active state + `LOST` → `PAUSE_RECOVERY`; cancel the Nav2 goal. Inside a 60 simulated-second recovery window (increased from 10 after shared-node stalls exceeded 10 sim s, TEST-0061; rotation still capped at 90°), recovery publishes a 0.2 rad/s in-place rotation for at most 90° (about 7.9 s) and stops immediately when status returns to `TRACKING`. Collision monitor still gates `/cmd_vel`.
 - `PAUSE_RECOVERY` + `TRACKING` → `EXPLORE`; recovery window expiry without `TRACKING` → `SAVE` (`FAILED_SAFE`).
 - Simulated-time deadline: 1800 s after entering `EXPLORE` the first time. Any active state + deadline → `SAVE` (`INCOMPLETE`).
 - `SAVE` writes occupancy map, cuVSLAM map, trajectory, and summary, then enters the terminal state matching the exit reason.

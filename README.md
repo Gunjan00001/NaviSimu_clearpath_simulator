@@ -26,7 +26,7 @@ cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A cu
 ## Local checks (no ROS/Gazebo needed)
 
 ```bash
-pixi run python -m pytest -q             # 76 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
+pixi run python -m pytest -q             # 81 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
 pixi run python -m compileall -q navsimu_ws/src scripts
 python -m compileall -q navsimu_ws/src scripts
 python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
@@ -249,7 +249,7 @@ non-empty `cuvslam_map/`, summary agrees), `collisions` (sum `n_contacts` == 0, 
 - Static warehouse assumption (shelves/people do not move); live LiDAR still stops the robot.
 - Rigid grid shift on cuVSLAM corrections (no submap re-rendering yet).
 - Greedy one-step frontier planner with simple cleanup pass; no next-best-view tours.
-- 1800 s simulated-time cap (`INCOMPLETE`), localization-loss recovery window 10 s
+- 1800 s simulated-time cap (`INCOMPLETE`), localization-loss recovery window 60 simulated s
   (`FAILED_SAFE`).
 - No NaVILA/VLA or legged policy in the runtime loop; only the slow-planner / fast-controller split.
 - Provisional robot model is the J100 fallback until the supplied robot repository arrives;
