@@ -41,3 +41,9 @@ mission_node:
     slam_pose_topic: /navsimu/localization/slam_pose
     navigate_to_pose_action: /navigate_to_pose
     save_map_service: /navsimu/localization/save_map
+    scan_topic: /navsimu/scan
+    # A horizontal 360-degree scan inside the closed warehouse has <=~25% INF
+    # beams even in a corner (25 m range < 50 m diagonal); an open doorway to
+    # the exterior produces ~50%+ INF beams. At/above this fraction the mission
+    # adds a sensor-range dead zone around the robot (TEST-0060).
+    open_boundary_beam_fraction: 0.35

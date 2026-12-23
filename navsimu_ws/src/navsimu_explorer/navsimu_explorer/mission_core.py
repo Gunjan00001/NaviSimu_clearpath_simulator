@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import math
 
 _EPS = 1e-12
 
@@ -122,6 +123,21 @@ class MissionFSM:
                 self.exit_reason = "FAILED_SAFE"
                 self.state = MissionState.SAVE
         return self.state
+
+
+def nonfinite_beam_fraction(ranges) -> float:
+    """Fraction of LiDAR beams with no finite return (INF/NaN).
+
+    Inside the closed warehouse a horizontal 360-degree scan mostly returns
+    walls (at most ~25% INF near a corner because 25 m range < 50 m diagonal).
+    At an open doorway to the exterior the open half-plane produces ~50%+ INF
+    beams and marks an open boundary (TEST-0060).
+    """
+    vals = list(ranges)
+    if not vals:
+        return 0.0
+    missing = sum(1 for value in vals if not math.isfinite(float(value)))
+    return float(missing) / float(len(vals))
 
 
 def goal_progress_sufficient(
