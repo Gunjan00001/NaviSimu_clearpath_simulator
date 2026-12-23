@@ -3,7 +3,7 @@ import sys
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from solid_visuals import add_solid_shelf_visuals  # noqa: E402
+from solid_visuals import add_solid_shelf_visuals, write_feature_texture  # noqa: E402
 
 
 def test_adds_visual_only_boxes_matching_collision_geometry():
@@ -30,3 +30,18 @@ def test_adds_visual_only_boxes_matching_collision_geometry():
     # idempotence guard: a second pass would duplicate unless stripped; the
     # function works on the upstream world text, which never contains overlays.
     assert add_solid_shelf_visuals('<sdf><world></world></sdf>') == '<sdf><world></world></sdf>'
+
+
+def test_feature_texture_png_and_pbr_map(tmp_path):
+    tex = tmp_path / "texture.png"
+    uri = write_feature_texture(str(tex), 128, 64)
+    data = tex.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert uri == "file://" + str(tex)
+    sdf = """<sdf version="1.7"><world name="warehouse">
+    <include><uri>https://fuel.gazebosim.org/1.0/MovAi/models/shelf</uri>
+      <name>shelf_7</name><pose>0.4 -2 0 0 0 0</pose></include>
+    </world></sdf>"""
+    out = add_solid_shelf_visuals(sdf, texture_uri=uri)
+    assert f"<diffuse_map>{uri}</diffuse_map>" in out
+    assert "<collision" not in out[out.index("navsimu_solid_"):]

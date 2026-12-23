@@ -14,6 +14,8 @@ also treats shelf footprints as obstacles with unknown interior.
 from __future__ import annotations
 
 import re
+import struct
+import zlib
 
 _MODEL_BOXES = (
     ('shelf_big', (('shelf', (-0.5, 0.0, 3.0), (2.1, 18.0, 6.0)),)),
@@ -28,22 +30,83 @@ _MODEL_BOXES = (
 )
 
 
-def _visual_xml(tag: str, pose: tuple[float, float, float], size: tuple[float, float, float]) -> str:
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+
+def write_feature_texture(path: str, width: int = 128, height: int = 64) -> str:
+    """Write a deterministic high-contrast RGB checker/noise PNG for visual features.
+
+    The solid rack/barrier visual boxes replace open rack meshes. A flat grey
+    box made the close-up RGB-D view almost featureless and cuVSLAM odometry
+    jumped near a shelf face (TEST-0062); a fine checker with varied colors
+    gives the camera trackable corners at every distance. Returns a file:// URI.
+    """
+    import os
+
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    rows = []
+    rng = 0x12345678
+    for y in range(height):
+        row = bytearray([0])  # PNG filter type 0
+        for x in range(width):
+            rng = (1103515245 * rng + 12345) & 0x7FFFFFFF
+            cell = ((x // 8) + (y // 8)) & 1
+            base = (210, 215, 225) if cell == 0 else (45, 50, 65)
+            jitter = (rng >> 16) % 41 - 20
+            row.extend(max(0, min(255, c + jitter)) for c in base)
+        rows.append(bytes(row))
+    raw = b''.join(rows)
+    png = (
+        b'\x89PNG\r\n\x1a\n'
+        + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+        + _png_chunk(b'IDAT', zlib.compress(raw, 9))
+        + _png_chunk(b'IEND', b'')
+    )
+    with open(path, 'wb') as fh:
+        fh.write(png)
+    return 'file://' + os.path.abspath(path)
+
+
+def _visual_xml(
+    tag: str,
+    pose: tuple[float, float, float],
+    size: tuple[float, float, float],
+    texture_uri: str | None = None,
+) -> str:
+    if texture_uri:
+        material = (
+            '              <material>\n'
+            '                <ambient>0.5 0.5 0.55 1</ambient>\n'
+            '                <diffuse>0.6 0.6 0.65 1</diffuse>\n'
+            '                <pbr>\n'
+            '                  <metal>\n'
+            f'                    <diffuse_map>{texture_uri}</diffuse_map>\n'
+            '                    <roughness>0.85</roughness>\n'
+            '                    <metalness>0.0</metalness>\n'
+            '                  </metal>\n'
+            '                </pbr>\n'
+            '              </material>\n'
+        )
+    else:
+        material = (
+            '              <material>\n'
+            '                <ambient>0.45 0.45 0.5 1</ambient>\n'
+            '                <diffuse>0.45 0.45 0.5 1</diffuse>\n'
+            '              </material>\n'
+        )
     return (
         f'            <visual name="{tag}">\n'
         f'              <pose>{pose[0]:.5f} {pose[1]:.5f} {pose[2]:.5f} 0 0 0</pose>\n'
         '              <geometry>\n'
         f'                <box><size>{size[0]:.5f} {size[1]:.5f} {size[2]:.5f}</size></box>\n'
         '              </geometry>\n'
-        '              <material>\n'
-        '                <ambient>0.45 0.45 0.5 1</ambient>\n'
-        '                <diffuse>0.45 0.45 0.5 1</diffuse>\n'
-        '              </material>\n'
+        f'{material}'
         '            </visual>\n'
     )
 
 
-def add_solid_shelf_visuals(world_sdf: str) -> str:
+def add_solid_shelf_visuals(world_sdf: str, texture_uri: str | None = None) -> str:
     """Return world_sdf with static visual-only boxes for shelf/barrier includes."""
     additions: list[str] = []
     for match in re.finditer(r'<include>(.*?)</include>', world_sdf, re.S):
@@ -79,7 +142,7 @@ def add_solid_shelf_visuals(world_sdf: str) -> str:
         pose_text = ' '.join(f'{v:.6f}' for v in pose_vals[:6])
         name = (name_m.group(1).strip() if name_m else f'obj{len(additions)}')
         safe = re.sub(r'[^A-Za-z0-9_]', '_', name)
-        visuals = ''.join(_visual_xml(tag, p, s) for tag, p, s in boxes)
+        visuals = ''.join(_visual_xml(tag, p, s, texture_uri) for tag, p, s in boxes)
         additions.append(
             f'    <model name="navsimu_solid_{safe}">\n'
             '      <static>true</static>\n'
