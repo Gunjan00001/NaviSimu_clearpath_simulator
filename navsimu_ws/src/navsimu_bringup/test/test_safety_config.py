@@ -24,7 +24,17 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     assert planner["plugin"] == "nav2_smac_planner::SmacPlanner2D"
     assert planner["max_planning_time"] == 2.0
     follow = p["controller_server"]["ros__parameters"]["FollowPath"]
-    assert follow["plugin"] == "dwb_core::DWBLocalPlanner"
+    assert follow["plugin"] == "nav2_rotation_shim_controller::RotationShimController"
+    assert follow["primary_controller"] == "dwb_core::DWBLocalPlanner"
+    # Rotation shim rotates in place to the new path heading (avoiding the
+    # DWB 180-degree PathAlign deadlock, TEST-0055) and handles the final goal
+    # yaw within XY tolerance.
+    assert follow["angular_dist_threshold"] == 0.785
+    assert follow["forward_sampling_distance"] == 0.5
+    assert follow["rotate_to_heading_angular_vel"] == 0.8
+    assert follow["max_angular_accel"] == 1.0
+    assert follow["rotate_to_goal_heading"] is True
+    assert follow["use_path_orientations"] is False
     assert follow["max_vel_x"] == 0.5 and follow["max_vel_theta"] == 0.8
     assert follow["min_vel_x"] == 0.0 and follow["max_speed_xy"] == 0.5
     assert follow["acc_lim_x"] == 0.5 and follow["decel_lim_x"] == -0.5

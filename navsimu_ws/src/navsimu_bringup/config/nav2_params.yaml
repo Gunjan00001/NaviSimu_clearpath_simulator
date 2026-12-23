@@ -49,7 +49,22 @@ controller_server:
       xy_goal_tolerance: 0.2
       yaw_goal_tolerance: 0.25
     FollowPath:
-      plugin: dwb_core::DWBLocalPlanner
+      # Rotation shim rotates in place to the rough path heading before
+      # handing off to DWB; DWB alone gets stuck at ±0.042 rad/s when the
+      # robot faces opposite a newly received path (PathAlign forward point
+      # lies on the backward path extension, TEST-0055). It also takes over
+      # the final in-place yaw alignment within XY goal tolerance, replacing
+      # GoalAlign's conflict with frontier-facing goal yaws.
+      plugin: nav2_rotation_shim_controller::RotationShimController
+      primary_controller: dwb_core::DWBLocalPlanner
+      angular_dist_threshold: 0.785
+      forward_sampling_distance: 0.5
+      rotate_to_heading_angular_vel: 0.8
+      max_angular_accel: 1.0
+      max_cost_threshold: 254.0
+      simulate_ahead_time: 1.0
+      rotate_to_goal_heading: true
+      use_path_orientations: false
       debug_trajectory_details: true
       min_vel_x: 0.0
       min_vel_y: 0.0
