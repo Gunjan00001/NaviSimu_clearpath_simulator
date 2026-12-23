@@ -29,7 +29,7 @@ _Last updated: 2026-12-23_
 | Result | Count |
 |---|---|
 | PASS | 14 |
-| FAIL | 45 |
+| FAIL | 46 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -101,6 +101,7 @@ _Last updated: 2026-12-23_
 | TEST-0061 | 2026-12-23 | 5ffead2 | `jiit-gpu01` PBS jobs 22565/22566/22567, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 15 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with INF-beam open-boundary zones | FAIL (s22 aborted FAILED_SAFE: LOST recovery window 10 sim s expired while cuVSLAM image gap 0.894 s sim stalled under node load; adapter recovered 1.3 sim s later; recovery_window_s 10→60 in d151832; s11 had 32 transient LOST, s33 0; 0 collisions. Attempt16 jobs 22578-80 superseded during boot by merge with origin envelope commits; rerun as TEST-0062) |
 | TEST-0062 | 2026-12-23 | d151832 | `jiit-gpu01` PBS jobs 22581/22582/22583, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 17 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with envelope clip + INF zones + 60 s recovery | FAIL (aborted ~14:31 UTC: s11/s33 healthy, 0 collisions/losses, coverage 68%/56%; s22 cuVSLAM RGB-D odometry glitched at sim 235–260 with 8 VO jump frames up to 4.64 m/s while facing the flat grey solid shelf box at (8.86,7.06), drifting 2.2 m from GT and stalling; fixed with textured PBR solid visuals in 8dc67c2) |
 | TEST-0063 | 2026-12-23 | 8dc67c2 | `jiit-gpu01` PBS jobs 22587/22588/22589, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 18 startup (aborted) | PBR textured solid visuals | FAIL (aborted during startup ~15:02 UTC: Gazebo warned `XML Element[diffuse_map] ... not defined` under `material/pbr/metal`; SDF metal workflow requires `albedo_map`, so boxes remained flat grey; fixed 0eae2ad) |
+| TEST-0064 | 2026-12-23 | 0eae2ad | `jiit-gpu01` PBS jobs 22591/22592/22593, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 19 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with textured shelf visuals + renderer tooling | FAIL (aborted ~17:38 UTC: 0 collisions, 0 VO jumps, 0 tracking losses initially then load losses recovered; live pose errors grew to s11 slam 0.85 m/VO 0.17 m, s22 0.35 m, s33 slam 0.37 m/VO 1.16 m by sim 360–512 — periodic checker on all boxes caused visual aliasing/drift and wrong loop closures; unique non-periodic per-box PBR textures in 02a32ad) |
 
 ## Entry template
 
@@ -1298,4 +1299,20 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/acceptance-accept18-s11/runs/*/launch.log` warning lines; `runs/.../clearpath_setup/worlds/warehouse_navsimu.sdf` line 288.
 - **Cause / fix (`0eae2ad`):** Rename `<diffuse_map>` to `<albedo_map>` under `<pbr><metal>`; test asserts `<albedo_map>` present and `<diffuse_map>` absent; 82 pytest pass. Attempt 19 launched as jobs 22591/22592/22593.
 - **Next step / retest ID:** TEST-0064 — acceptance attempt 19 with commit 0eae2ad.
+
+### TEST-0064 — Acceptance attempt 19 seeds 11/22/33: periodic checker texture causes cuVSLAM visual drift (FAIL: aborted)
+
+- **Date (UTC):** 2026-12-23
+- **Result:** FAIL (aborted to replace periodic checker textures with unique non-periodic per-box textures; rerun clean as TEST-0065)
+- **Commit:** 0eae2ad (+a8909e1 docs; renderer e28c452 added at 16:37 after jobs launched). PBS jobs 22591 (seed 11), 22592 (seed 22), 22593 (seed 33), domains 91/92/93, 1 cpu / 1 gpu / 16 GB each.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 attempt 19
+- **Retest of:** TEST-0063
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept19-s<S>,SEEDS=<S>,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=9<S>,NAVSIMU_GZ_PARTITION=navsimu_gpu_acc19s<S> ... scripts/cluster/run_acceptance_gpu.pbs` for S=11/22/33.
+- **Expected:** Textured solid boxes give cuVSLAM RGB-D enough features for accurate long-run localization (ATE ≤0.25 m), while envelope/INF zones keep exploration inside and three seeds finish with ≥95% coverage, 0 collisions, both maps saved.
+- **Actual:** All 3 seeds booted and ran with 0 collisions; generated worlds contained 21 `<albedo_map>` PBR tags and zero SDF warnings; live camera frame confirmed textured shelf faces (and periodic vertical checker stripes on the close-up rack). No VO pose jumps (`vo_jumps=0` all seeds; s11 2 and s33 3 map-only loop-closure jumps, s22 0). However live `/navsimu/localization/slam_pose` vs ground truth at sim ~360–512 s showed drifting/wrong localization: s11 at t=512.29 GT `(-8.118,-23.072)` slam `(-7.290,-22.876)` err **0.851 m** while vo `(-8.072,-22.910)` err 0.169 m (SLAM loop-closure jumps at t=466.85/503.45 with map_speed 9.79/15.76 m/s); s22 t=444.54 GT `(-13.956,-16.347)` slam=vo `(-13.848,-16.675)` err **0.345 m**; s33 t=359.54 GT `(8.640,-9.277)` slam `(8.853,-8.976)` err 0.369 m, vo `(9.095,-8.206)` err **1.164 m**. Coverage at 17:34 UTC ~57.5%/60.7%/55.9% at sim 508/441/357; under load s11 had 46 transient LOST events (all recovered within new 60 s window), s22 6, s33 2. These errors already exceed the 0.25 m ATE gate and would worsen over 1800 s, so jobs canceled ~17:38 UTC. Also committed offline renderer `scripts/render_replay.py` + harness integration (`e28c452`, 84 tests) during the run, producing required `map.png` and `replay.mp4` outputs.
+- **Evidence:** `runs/acceptance-accept19-s{11,22,33}/runs/*/{launch.log,ground_truth.csv,collisions.csv,clearpath_setup/worlds/warehouse_navsimu.sdf}`; `runs/live_camera.png` camera frame; live probes `probe_{poseerr,vopose,cov}.py` session log; cue `pose jump`/`cuVSLAM input` lines; `git show e28c452`.
+- **Cause / diagnosis:** `solid_visuals` generated one 128×64 periodic checker PNG and applied the same repeating pattern to every shelf/barrier visual box. Camera frame showed regular vertical checker stripes on the close-up rack and identical pattern on every box; periodic/identical visual structure causes ambiguous feature correspondences in cuVSLAM RGB-D tracking, giving odometry drift (~0.3–1.2 m over 360–510 s) and wrong SLAM loop-closure corrections (e.g., s11 0.85 m map error vs 0.17 m VO). Flat grey boxes avoided drift but caused catastrophic VO jumps on close-up (TEST-0062); periodic checker fixes jumps but aliases; need unique non-periodic texture per object.
+- **Cause / fix (`02a32ad`):** `solid_visuals.py`: replaced checker with `_texture_rgb(seed)` generating 128×128 unique non-periodic random colored blocks + small speckles + per-pixel noise; `write_feature_textures(directory, count=24)` writes 24 unique textures; `add_solid_shelf_visuals(..., texture_uris=...)` assigns a different texture URI per included shelf/barrier (modulo count); `sim.launch.py` generates the 24 PNGs into each run's `clearpath_setup/worlds/` and passes URIs. Test updated to require two different texture files/URIs. 84 pytest pass. Attempt 20 launched as jobs 22596/22597/22598.
+- **Next step / retest ID:** TEST-0065 — acceptance attempt 20 with commit 02a32ad.
 
