@@ -43,5 +43,6 @@ def test_feature_texture_png_and_pbr_map(tmp_path):
       <name>shelf_7</name><pose>0.4 -2 0 0 0 0</pose></include>
     </world></sdf>"""
     out = add_solid_shelf_visuals(sdf, texture_uri=uri)
-    assert f"<diffuse_map>{uri}</diffuse_map>" in out
+    assert f"<albedo_map>{uri}</albedo_map>" in out
+    assert "<diffuse_map>" not in out
     assert "<collision" not in out[out.index("navsimu_solid_"):]

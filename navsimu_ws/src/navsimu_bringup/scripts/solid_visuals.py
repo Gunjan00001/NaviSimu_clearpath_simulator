@@ -81,7 +81,7 @@ def _visual_xml(
             '                <diffuse>0.6 0.6 0.65 1</diffuse>\n'
             '                <pbr>\n'
             '                  <metal>\n'
-            f'                    <diffuse_map>{texture_uri}</diffuse_map>\n'
+            f'                    <albedo_map>{texture_uri}</albedo_map>\n'
             '                    <roughness>0.85</roughness>\n'
             '                    <metalness>0.0</metalness>\n'
             '                  </metal>\n'
