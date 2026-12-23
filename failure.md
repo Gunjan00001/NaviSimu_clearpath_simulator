@@ -24,11 +24,11 @@ This is the permanent record of every check, pass, failure, blocked test, and re
 
 ## Summary
 
-_Last updated: 2026-12-22_
+_Last updated: 2026-12-23_
 
 | Result | Count |
 |---|---|
-| PASS | 13 |
+| PASS | 14 |
 | FAIL | 42 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -37,6 +37,7 @@ _Last updated: 2026-12-22_
 
 | ID | Date (UTC) | Commit | Host | Plan area | Check | Result |
 |---|---|---|---|---|---|---|
+| TEST-0090 | 2026-12-23 | 8e35d19 | Windows authoring host (local `.venv`, not runtime) | Tasks 3, 5, 4-config | Pure-logic unit checks for known warehouse-envelope clipping | PASS |
 | TEST-0001 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Task 1 / Task 2 — Phase 0 | Simulation bring-up, sensor contract, cuVSLAM tracking gate | BLOCKED |
 | TEST-0002 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Tasks 2–7 | Pure-logic unit checks (initial empty-workspace status) | NOT RUN |
 | TEST-0003 | 2026-12-22 | 4b91878 (code on `build/foundation`) | Windows authoring host (local `.venv`, not runtime) | Tasks 2, 3, 4-config, 5, 6-core, 7 | Pure-logic unit tests and static config checks | PASS |
@@ -1225,3 +1226,25 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / fix (5ffead2):** `mission_core.nonfinite_beam_fraction(ranges)` computes the INF/NaN fraction; `mission_node` subscribes reliably to `/navsimu/scan` (`scan_topic`) and tracks the latest fraction/timestamp. If a recent scan has fraction ≥ `open_boundary_beam_fraction: 0.35` (`navsimu.yaml`), `_maybe_note_open_boundary_zone` adds a `sensor_range_m` (12 m) dead zone + blacklist at the robot pose once (not repeated if already inside a zone), logging `Open boundary at robot ... INF beams; adding ... no-frontier zone`. This runs in `_maybe_plan`, `_maybe_reconsider_active`, and `_complete_success`; an active goal whose viewpoint falls in a dead zone is failed via `viewpoint in dead zone`, so exterior goals are cancelled and all future viewpoints within 12 m are skipped. Added `test_nonfinite_beam_fraction_flags_open_boundary`; 76 pytest pass. Attempt 15 launched as jobs 22565/22566/22567 on commit 5ffead2.
 - **Next step / retest ID:** TEST-0061 — acceptance attempt 15 with commit 5ffead2.
 
+
+### TEST-0090 — Pure-logic checks for known warehouse envelope clipping
+
+- **Date (UTC):** 2026-12-23
+- **Result:** PASS (pure-logic/config checks only; not runtime-validated)
+- **Commit:** 8e35d19 (code on `build/foundation`)
+- **Host:** Windows authoring host, repo-local `.venv` Python 3.14.3 (not the runtime host; no ROS 2, Gazebo, cuVSLAM, or Nav2 executed)
+- **Plan area / phase:** User-directed boundary constraint for Tasks 3/5/4-config (known warehouse envelope)
+- **Retest of:** TEST-0003 baseline (76 tests); adds 5 tests
+- **Command / check:** `.\.venv\Scripts\python -m pytest -q`; `.\.venv\Scripts\python -m compileall -q navsimu_ws/src scripts`; YAML parse of all 8 files in `navsimu_ws/src/navsimu_bringup/config`
+- **Expected:** All pure-logic tests pass; code compiles; config YAML parses.
+- **Actual:** `81 passed in 1.33s`, exit code 0; `compileall` exit 0; `yaml OK 8 files`.
+- **Evidence:** Session output above. New/changed tests:
+  - `test_warehouse_bounds_validation_and_contains` — finite, ordered bounds; inclusive containment; 30.2 x 50.2 m dimensions.
+  - `test_clip_occupancy_to_bounds_marks_outside_occupied` — cells outside envelope become OCCUPIED, interior free/unknown preserved, input unchanged.
+  - `test_known_area_within_bounds_ignores_clipped_exterior` — artificial exterior occupancy does not inflate known-area progress accounting.
+  - `test_clip_planning_grid_to_bounds_removes_exterior_frontiers` — clipping removes exterior frontiers, gives zero exterior information gain, returns no goal, and leaves the original grid unchanged.
+  - `test_warehouse_envelope_is_set_identically_for_mapper_and_mission` — mapper.yaml and navsimu.yaml bounds match the warehouse frame (`x in [-15.1, 15.1]`, `y in [-25.0, 25.2]`).
+- **What the change does:** `WarehouseBounds` + `clip_occupancy_to_bounds` are applied to published `/map` in `occupancy_mapper` (so Nav2's global costmap cannot plan outside the building) and to the mission planning grid as defense in depth. No interior shelves, room layout, or reference map are exposed to any robot-stack node; only the building envelope rectangle from config is known.
+- **Not runtime-verified:** Cluster accept runs, mapper node `/map` behavior, Nav2 geofence enforcement, and possible interaction with the INF-beam dead-zone detector still require the Ubuntu cluster run (next acceptance attempt).
+- **Cause / fix:** none (feature requested by user after TEST-0060 open-doorway failure).
+- **Next step / retest ID:** Run on the cluster host after pulling `build/foundation`; log a new acceptance ID and check three seeds pass; if the INF dead zone suppresses legitimate interior viewpoints within 12 m of a doorway, tune/remove it now that the envelope clip bounds exterior explorations.
