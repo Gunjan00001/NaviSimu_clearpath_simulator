@@ -29,7 +29,7 @@ _Last updated: 2026-12-22_
 | Result | Count |
 |---|---|
 | PASS | 13 |
-| FAIL | 40 |
+| FAIL | 41 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -95,6 +95,7 @@ _Last updated: 2026-12-22_
 | TEST-0056 | 2026-12-23 | 5d3804b | `jiit-gpu01` PBS jobs 22358/22359/22360, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 10 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with Nav2 RotationShimController | FAIL (aborted ~00:49 UTC: rotation shim active but `closed_loop: true` read missing `/odom` velocity (0) so clamped rotation to max_angular_accel*dt = 0.05 rad/s; live `closed_loop=false` override immediately ramped to 0.8 rad/s and drove 0.5 m/s; fixed in d33d9c3 and rerun clean) |
 | TEST-0057 | 2026-12-23 | d33d9c3 | `jiit-gpu01` PBS jobs 22361/22362/22363, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 11 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with open-loop rotation shim and fixed mapper | FAIL (aborted ~02:56 UTC: all seeds navigated and mapped correctly, 0 collisions, coverage 33%→54–72%; seeds 11/22 stuck repeating the same open-boundary viewpoint at the unclosed warehouse doorway y≈-25 with gain~47 m² but zero new cells because LiDAR returns inf outside; retired cluster fix 361a055 and rerun) |
 | TEST-0058 | 2026-12-23 | 361a055 (+6c96975) | `jiit-gpu01` PBS jobs 22374/22375/22378, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 12 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with unproductive cluster retirement | FAIL (aborted ~05:26 UTC: seeds moved/mapped, 0 collisions, coverage 59-65%; s11 retired one 174-cell doorway cluster then kept chasing exterior viewpoints through the open doorway; exterior strip mapping counted as productive progress while interior top half stayed unexplored; s22 also hit spawner fallback bug, fixed 6c96975; added 12 m no-frontier dead zones in cd18204 and rerun) |
+| TEST-0059 | 2026-12-23 | cd18204 | `jiit-gpu01` PBS jobs 22459/22460/22461, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 13 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with dead zones and spawner fix | FAIL (aborted ~08:30 UTC: s22/s33 reached 77.5%/82.4% coverage, s11 72.6%, 0 collisions; s11 stuck at doorway because candidate goals failed `viewpoint became invalid` before completion so zero-progress retirement never fired; invalid failures only blacklisted 1 m point; fixed d6c1a2b to retire cluster + 12 m zone on invalid too) |
 
 ## Entry template
 
@@ -1190,4 +1191,20 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** (1) The first retirement fix only removed the current connected free-cell frontier cluster. At an open doorway into unbounded exterior, moving along the threshold exposes new free cells/exterior unknown, creating fresh frontier clusters; each small exterior step adds known cells and passes the `max(0.25 m², 0.02·gain)` productivity test, while reference interior coverage stops advancing. (2) `ensure_controllers.py` passed all required controllers to one spawner call; an already-active controller causes Jazzy spawner configure failure and aborts the invocation before the missing controller is loaded.
 - **Cause / fix:** `6c96975` `ensure_controllers.py` now computes `missing_controllers(state)` and runs the fallback spawner only for non-active controllers (`fallback_command`), with `test_ensure_controllers.py`; 74 tests pass at that commit. `cd18204` adds `dead_zones` support in `frontier_core.generate_viewpoints`/`choose_goal` (viewpoints within a zone radius skipped) and in `mission_node`: when a settled goal adds too little known area, append `(x, y, sensor_range_m=12 m)` as a no-frontier dead zone in addition to retiring the cluster cells; mission logs the zone; `test_dead_zone_removes_viewpoints` added; 75 tests pass. Attempt 13 launched as jobs 22459/22460/22461 on commit `cd18204` (with 6c96975 spawner fix).
 - **Next step / retest ID:** TEST-0059 — acceptance attempt 13 with commit cd18204.
+
+### TEST-0059 — Acceptance attempt 13 seeds 11/22/33: invalid-viewpoint doorway loop (FAIL: aborted)
+
+- **Date (UTC):** 2026-12-23
+- **Result:** FAIL (aborted to retire cluster/zone when a goal fails `viewpoint became invalid`; rerun clean as TEST-0060)
+- **Commit:** cd18204 (+5a0669b docs). PBS jobs 22459 (seed 11), 22460 (seed 22), 22461 (seed 33), domains 91/92/93, 1 cpu / 1 gpu / 16 GB each.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 attempt 13
+- **Retest of:** TEST-0058
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept13-s<S>,SEEDS=<S>,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=9<S>,NAVSIMU_GZ_PARTITION=navsimu_gpu_acc13s<S> ... scripts/cluster/run_acceptance_gpu.pbs` for S=11/22/33.
+- **Expected:** All three seeds explore the interior (including upper half), door void retired by dead zones, coverage ≥95%, FINISHED, 0 collisions, both maps saved, ATE ≤0.25 m.
+- **Actual:** All 3 booted (node load ~335 at 06:00; ~40 min boot) and ran cleanly (0 collisions; s22 two transient tracking losses recovered; s11/s33 0 losses). Coverage progressed: s11 0.4039→0.4911→0.6179→0.7256 (sim 327→414→508→619; flat at 0.7259 at sim736), s22 0.4346→0.5768→0.7607→0.7748 (sim 381→471→569→775), s33 0.4378→0.6334→0.7443→0.8235 (sim 152→253→352→549). s11 then reached the open bottom doorway again. Goals 10/11/12/13/14 at `(2.55,-24.65)`, `(1.55,-24.50)`, `(2.55,-24.55)`, `(8.55,-25.15)`, `(6.55,-25.15)` all had high predicted gain 44–50 m² but failed with `viewpoint became invalid` (or sat until clearance was lost) before `_complete_success`, so the zero-progress retirement path never ran; each failure only blacklisted the 1 m viewpoint. s11 coverage stayed flat at 0.7259 for ~2 min sim (08:00–08:29 UTC) while repeating doorway candidates. s22/s33 were still making progress but all jobs killed ~08:30 UTC for the fix.
+- **Evidence:** `runs/acceptance-accept13-s{11,22,33}/runs/*/{launch.log,ground_truth.csv,collisions.csv}`; live `probe_cov.py` outputs in session log.
+- **Cause / diagnosis:** Zero-progress detection was only on successful settle completion. Near the exterior boundary, clearance/map churn invalidates the chosen viewpoint (`_maybe_reconsider_active` → `_fail_active_goal(reason='viewpoint became invalid')`) before Nav2 reaches it, so the goal never completes; `_fail_active_goal` added only a 1 m blacklist entry and did not retire the frontier cluster or a dead zone. Mission then walked around the doorway trying slightly different viewpoints indefinitely.
+- **Cause / fix (d6c1a2b):** `mission_node._fail_active_goal` for `reason == 'viewpoint became invalid'` now also adds the active decision's `cluster_world_cells` to `dead_frontier_cells`, appends a `sensor_range_m` (12 m) `dead_zones` entry at the invalid viewpoint, and logs the retired count/zone. Other failure reasons keep the previous 1 m blacklist behavior. 75 pytest pass. Attempt 14 launched as jobs 22509/22510/22511 on commit d6c1a2b.
+- **Next step / retest ID:** TEST-0060 — acceptance attempt 14 with commit d6c1a2b.
 
