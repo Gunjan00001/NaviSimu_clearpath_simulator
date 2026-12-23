@@ -34,6 +34,21 @@ def test_open_room_finds_goal():
     assert goal.viewpoint.clearance_m >= PlannerParams().min_clearance_m
 
 
+def test_ignored_frontier_cells_retire_cluster():
+    grid, params = _open_room(), PlannerParams()
+    first = choose_goal(grid, (1.55, 1.55), params)
+    assert first is not None
+    assert len(first.cluster_world_cells) == len(first.cluster.cells)
+    assert first.cluster_world_cells[0] == grid.cell_to_world(*first.cluster.cells[0])
+    ignored = np.zeros(grid.occupancy.shape, dtype=bool)
+    for r, c in first.cluster.cells:
+        ignored[r, c] = True
+    assert detect_frontiers(grid, ignored) == []
+    assert choose_goal(grid, (1.55, 1.55), params, ignored_frontier=ignored) is None
+    with pytest.raises(ValueError):
+        detect_frontiers(grid, np.zeros((2, 2), dtype=bool))
+
+
 def test_closed_known_room_has_no_goal_in_either_phase():
     grid = PlanningGrid(np.full((11, 11), FREE, dtype=np.int8), 0.1, (0.0, 0.0))
     assert detect_frontiers(grid) == []

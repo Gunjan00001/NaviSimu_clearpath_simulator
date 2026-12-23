@@ -92,6 +92,10 @@ class GoalDecision:
     viewpoint: Viewpoint
     cluster: FrontierCluster
     cleanup: bool
+    # World coordinates of the frontier cluster's free cells at decision time.
+    # The mission uses these to retire a cluster if visiting it yields no new
+    # map information (e.g. an open boundary where LiDAR returns no echoes).
+    cluster_world_cells: tuple[tuple[float, float], ...] = ()
 
 
 def gain_threshold(params: PlannerParams, cleanup: bool) -> float:
@@ -136,12 +140,20 @@ def passable_mask(grid: PlanningGrid, clearance: np.ndarray, min_clearance_m: fl
     return (grid.occupancy == FREE) & (clearance + _EPS >= min_clearance_m)
 
 
-def detect_frontiers(grid: PlanningGrid) -> list[FrontierCluster]:
+def detect_frontiers(
+    grid: PlanningGrid,
+    ignored_frontier: np.ndarray | None = None,
+) -> list[FrontierCluster]:
     occ = grid.occupancy
     free = occ == FREE
     unknown = occ == UNKNOWN
     touches_unknown = ndimage.binary_dilation(unknown, structure=np.ones((3, 3), dtype=bool))
     frontier = free & touches_unknown
+    if ignored_frontier is not None:
+        ignored = np.asarray(ignored_frontier, dtype=bool)
+        if ignored.shape != frontier.shape:
+            raise ValueError("ignored_frontier must match the planning grid shape")
+        frontier &= ~ignored
     labels, count = ndimage.label(frontier, structure=np.ones((3, 3), dtype=np.int32))
     clusters: list[FrontierCluster] = []
     for label in range(1, int(count) + 1):
@@ -441,6 +453,7 @@ def choose_goal(
     *,
     cleanup: bool = False,
     nearest_start_max_m: float = 0.0,
+    ignored_frontier: np.ndarray | None = None,
 ) -> GoalDecision | None:
     """Return the highest-utility valid goal, or None when none exists.
 
@@ -476,7 +489,7 @@ def choose_goal(
     gain_cache: dict[tuple[int, int], float] = {}
     free_labels, _ = ndimage.label(grid.occupancy == FREE, structure=_FOUR_CONN)
     component_label = int(free_labels[sr, sc]) if (0 <= sr < h and 0 <= sc < w) else 0
-    for cluster in detect_frontiers(grid):
+    for cluster in detect_frontiers(grid, ignored_frontier):
         if len(cluster.cells) < min_cells:
             continue
         viewpoints = generate_viewpoints(
@@ -490,4 +503,13 @@ def choose_goal(
             if best_key is None or key < best_key:
                 best_key = key
                 best = GoalDecision(viewpoint=vp, cluster=cluster, cleanup=cleanup)
+    if best is not None:
+        best = GoalDecision(
+            viewpoint=best.viewpoint,
+            cluster=best.cluster,
+            cleanup=best.cleanup,
+            cluster_world_cells=tuple(
+                grid.cell_to_world(r, c) for r, c in best.cluster.cells
+            ),
+        )
     return best

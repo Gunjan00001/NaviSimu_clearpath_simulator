@@ -124,6 +124,24 @@ class MissionFSM:
         return self.state
 
 
+def goal_progress_sufficient(
+    new_known_area_m2: float,
+    predicted_gain_m2: float,
+    *,
+    min_progress_m2: float = 0.25,
+    predicted_fraction: float = 0.02,
+) -> bool:
+    """Return True when a completed goal added enough new known area.
+
+    A frontier at an open boundary (LiDAR rays that never return) keeps a large
+    virtual gain in the map forever because no new cells are ever observed
+    there. Retiring the cluster after a zero/low-progress visit prevents the
+    mission from repeating the same viewpoint until the simulated deadline.
+    """
+    required = max(float(min_progress_m2), float(predicted_fraction) * max(0.0, float(predicted_gain_m2)))
+    return float(new_known_area_m2) + 1e-9 >= required
+
+
 class GoalHysteresis:
     """Keep the current goal unless a challenger stays clearly better."""
 

@@ -3,6 +3,7 @@ from navsimu_explorer.mission_core import (
     MissionEvent,
     MissionFSM,
     MissionState,
+    goal_progress_sufficient,
 )
 
 
@@ -89,3 +90,13 @@ def test_goal_hysteresis_no_challenger_resets_streak():
     h.note_no_challenger()  # a later evaluation found no challenger at all
     assert h.consider(12.6, has_current=True) is False  # streak must restart, not carry over
     assert h.consider(12.7, has_current=True) is True
+
+
+def test_goal_progress_sufficient_rejects_zero_progress_void_frontier():
+    # A 45 m2 virtual-gain open-boundary frontier that adds 0 m2 is retired.
+    assert goal_progress_sufficient(0.0, 45.0) is False
+    assert goal_progress_sufficient(0.5, 45.0) is False  # needs >= 0.02 * 45 = 0.9 m2
+    assert goal_progress_sufficient(0.9, 45.0) is True
+    # Small cleanup goals still require the absolute minimum progress.
+    assert goal_progress_sufficient(0.1, 0.1) is False
+    assert goal_progress_sufficient(0.25, 0.1) is True

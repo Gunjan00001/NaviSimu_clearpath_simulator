@@ -37,7 +37,13 @@ from .frontier_core import (
 )
 from .map_io import save_occupancy_map
 from .mapper_core import FREE
-from .mission_core import GoalHysteresis, MissionEvent, MissionFSM, MissionState
+from .mission_core import (
+    GoalHysteresis,
+    MissionEvent,
+    MissionFSM,
+    MissionState,
+    goal_progress_sufficient,
+)
 
 _PLAN_STATES = (
     MissionState.EXPLORE,
@@ -67,6 +73,7 @@ class ActiveGoal:
     settling: bool = False
     settle_start_s: float | None = None
     settle_map_count: int = 0
+    known_area_start_m2: float = 0.0
     rejected: bool = False
 
 
@@ -127,6 +134,7 @@ class MissionNode(Node):
         self.robot_pose: tuple[float, float, float, float] | None = None  # x, y, yaw, stamp_s
         self.trajectory: list[tuple[float, float, float, float]] = []
         self.blacklist: list[tuple[float, float]] = []
+        self.dead_frontier_cells: list[tuple[float, float]] = []
         self.cleanup_attempted: list[tuple[float, float]] = []
         self.tracking_losses = 0
         self.explore_start_s: float | None = None
@@ -243,6 +251,42 @@ class MissionNode(Node):
         self._publish_status()
 
     # ------------------------------------------------------------------ mapping
+    def _known_area_m2(self) -> float:
+        msg = self.map_msg
+        if msg is None:
+            return 0.0
+        try:
+            occ = np.asarray(msg.data, dtype=np.int8)
+            res = float(msg.info.resolution)
+            return float(np.count_nonzero(occ >= 0) * res * res)
+        except Exception:  # noqa: BLE001
+            return 0.0
+
+    def _ignored_frontier_mask(self, grid) -> np.ndarray | None:
+        if not self.dead_frontier_cells:
+            return None
+        h, w = grid.occupancy.shape
+        mask = np.zeros((h, w), dtype=bool)
+        for wx, wy in self.dead_frontier_cells:
+            r, c = grid.world_to_cell(wx, wy)
+            if 0 <= r < h and 0 <= c < w:
+                mask[r, c] = True
+        return mask
+
+    def _cluster_world_cells(self, decision: GoalDecision) -> tuple[tuple[float, float], ...]:
+        if decision.cluster_world_cells:
+            return decision.cluster_world_cells
+        msg = self.map_msg
+        if msg is None:
+            return ()
+        origin_x = float(msg.info.origin.position.x)
+        origin_y = float(msg.info.origin.position.y)
+        res = float(msg.info.resolution) * float(self.planner_params.coarse_factor)
+        return tuple(
+            (origin_x + (c + 0.5) * res, origin_y + (r + 0.5) * res)
+            for r, c in decision.cluster.cells
+        )
+
     def _planning_grid(self):
         msg = self.map_msg
         if msg is None:
@@ -283,7 +327,13 @@ class MissionNode(Node):
         # (Nav2 path corner, fresh map update), plan from the nearest passable
         # cell within 1.5 m instead of stalling exploration forever.
         return choose_goal(
-            grid, xy, self.planner_params, blocked, cleanup=cleanup, nearest_start_max_m=1.5
+            grid,
+            xy,
+            self.planner_params,
+            blocked,
+            cleanup=cleanup,
+            nearest_start_max_m=1.5,
+            ignored_frontier=self._ignored_frontier_mask(grid),
         )
 
     def _viewpoint_passable(self, grid, viewpoint) -> bool:
@@ -326,7 +376,13 @@ class MissionNode(Node):
         goal.pose.pose.position.z = 0.0
         goal.pose.pose.orientation.z = math.sin(vp.yaw / 2.0)
         goal.pose.pose.orientation.w = math.cos(vp.yaw / 2.0)
-        self.active = ActiveGoal(decision=decision, cleanup=cleanup, sequence=seq, sent_s=now)
+        self.active = ActiveGoal(
+            decision=decision,
+            cleanup=cleanup,
+            sequence=seq,
+            sent_s=now,
+            known_area_start_m2=self._known_area_m2(),
+        )
         self.fsm.handle(MissionEvent.CLEANUP_GOAL_SENT if cleanup else MissionEvent.GOAL_SENT, now)
         self.get_logger().info(
             f'Sending {"cleanup " if cleanup else ""}goal seq={seq} at ({vp.x:.2f}, {vp.y:.2f}) '
@@ -430,6 +486,17 @@ class MissionNode(Node):
         if active is None:
             return
         cleanup = active.cleanup
+        vp = active.decision.viewpoint
+        new_known = max(0.0, self._known_area_m2() - active.known_area_start_m2)
+        if not goal_progress_sufficient(new_known, vp.gain_m2):
+            cells = self._cluster_world_cells(active.decision)
+            self.dead_frontier_cells.extend(cells)
+            self.blacklist.append((float(vp.x), float(vp.y)))
+            self.get_logger().warn(
+                f'Goal seq={active.sequence} at ({vp.x:.2f}, {vp.y:.2f}) added only '
+                f'{new_known:.2f} m2 (predicted {vp.gain_m2:.2f} m2); '
+                f'marking {len(cells)} frontier cells exhausted'
+            )
         self.active = None
         self.hysteresis.reset()
         self.fsm.handle(MissionEvent.GOAL_SUCCEEDED, now)
@@ -547,7 +614,13 @@ class MissionNode(Node):
         goal.pose.pose.position.z = 0.0
         goal.pose.pose.orientation.z = math.sin(vp.yaw / 2.0)
         goal.pose.pose.orientation.w = math.cos(vp.yaw / 2.0)
-        self.active = ActiveGoal(decision=decision, cleanup=cleanup, sequence=seq, sent_s=now)
+        self.active = ActiveGoal(
+            decision=decision,
+            cleanup=cleanup,
+            sequence=seq,
+            sent_s=now,
+            known_area_start_m2=self._known_area_m2(),
+        )
         self.get_logger().info(f'Replacement goal seq={seq} at ({vp.x:.2f}, {vp.y:.2f})')
         if not self.nav_client.server_is_ready():
             self._fail_active_goal(now, add_to_blacklist=False, reason='action server unavailable')
