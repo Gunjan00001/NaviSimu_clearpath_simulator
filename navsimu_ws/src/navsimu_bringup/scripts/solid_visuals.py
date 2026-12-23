@@ -34,38 +34,73 @@ def _png_chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xFFFFFFFF)
 
 
-def write_feature_texture(path: str, width: int = 128, height: int = 64) -> str:
-    """Write a deterministic high-contrast RGB checker/noise PNG for visual features.
+def _texture_rgb(seed: int, width: int = 128, height: int = 128):
+    """Return a deterministic unique random-block/noise RGB texture array."""
+    import numpy as np
 
-    The solid rack/barrier visual boxes replace open rack meshes. A flat grey
-    box made the close-up RGB-D view almost featureless and cuVSLAM odometry
-    jumped near a shelf face (TEST-0062); a fine checker with varied colors
-    gives the camera trackable corners at every distance. Returns a file:// URI.
-    """
+    rng = np.random.default_rng(int(seed))
+    img = np.empty((height, width, 3), dtype=np.int16)
+    base = rng.integers(90, 210, size=3)
+    img[:] = base
+    # random colour blocks of varying sizes; unique per seed so shelves/barriers
+    # never present a repeating periodic pattern to RGB-D feature matching or
+    # SLAM loop closure (TEST-0062/0064).
+    n_blocks = 90
+    for _ in range(n_blocks):
+        x0 = int(rng.integers(0, width))
+        y0 = int(rng.integers(0, height))
+        rw = int(rng.integers(3, max(6, width // 5)))
+        rh = int(rng.integers(3, max(6, height // 5)))
+        col = rng.integers(8, 248, size=3)
+        img[y0 : min(height, y0 + rh), x0 : min(width, x0 + rw)] = col
+    # small high-contrast speckles and per-pixel noise for close-up corners
+    for _ in range(120):
+        x0 = int(rng.integers(0, width))
+        y0 = int(rng.integers(0, height))
+        rw = int(rng.integers(1, 4))
+        rh = int(rng.integers(1, 4))
+        col = 15 if rng.random() < 0.5 else 245
+        img[y0 : min(height, y0 + rh), x0 : min(width, x0 + rw)] = col
+    noise = rng.integers(-30, 31, size=(height, width, 3))
+    return np.clip(img + noise, 0, 255).astype(np.uint8)
+
+
+def _write_png_rgb(path: str, rgb) -> None:
     import os
 
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    rows = []
-    rng = 0x12345678
-    for y in range(height):
-        row = bytearray([0])  # PNG filter type 0
-        for x in range(width):
-            rng = (1103515245 * rng + 12345) & 0x7FFFFFFF
-            cell = ((x // 8) + (y // 8)) & 1
-            base = (210, 215, 225) if cell == 0 else (45, 50, 65)
-            jitter = (rng >> 16) % 41 - 20
-            row.extend(max(0, min(255, c + jitter)) for c in base)
-        rows.append(bytes(row))
-    raw = b''.join(rows)
+    height, width, _ = rgb.shape
+    raw = b''.join(
+        b'\x00' + rgb[y].tobytes() for y in range(height)
+    )
     png = (
         b'\x89PNG\r\n\x1a\n'
-        + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+        + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', int(width), int(height), 8, 2, 0, 0, 0))
         + _png_chunk(b'IDAT', zlib.compress(raw, 9))
         + _png_chunk(b'IEND', b'')
     )
     with open(path, 'wb') as fh:
         fh.write(png)
+
+
+def write_feature_texture(path: str, seed: int = 0, width: int = 128, height: int = 128) -> str:
+    """Write one deterministic unique RGB feature texture PNG; return a file:// URI."""
+    import os
+
+    _write_png_rgb(path, _texture_rgb(seed, width, height))
     return 'file://' + os.path.abspath(path)
+
+
+def write_feature_textures(directory: str, count: int = 24) -> list[str]:
+    """Write ``count`` unique feature textures into ``directory``; return URIs."""
+    import os
+
+    os.makedirs(directory, exist_ok=True)
+    uris = []
+    for i in range(int(count)):
+        path = os.path.join(directory, f'navsimu_shelf_texture_{i:02d}.png')
+        uris.append(write_feature_texture(path, seed=1000 + i))
+    return uris
 
 
 def _visual_xml(
@@ -106,7 +141,11 @@ def _visual_xml(
     )
 
 
-def add_solid_shelf_visuals(world_sdf: str, texture_uri: str | None = None) -> str:
+def add_solid_shelf_visuals(
+    world_sdf: str,
+    texture_uri: str | None = None,
+    texture_uris: list[str] | tuple[str, ...] | None = None,
+) -> str:
     """Return world_sdf with static visual-only boxes for shelf/barrier includes."""
     additions: list[str] = []
     for match in re.finditer(r'<include>(.*?)</include>', world_sdf, re.S):
@@ -142,7 +181,11 @@ def add_solid_shelf_visuals(world_sdf: str, texture_uri: str | None = None) -> s
         pose_text = ' '.join(f'{v:.6f}' for v in pose_vals[:6])
         name = (name_m.group(1).strip() if name_m else f'obj{len(additions)}')
         safe = re.sub(r'[^A-Za-z0-9_]', '_', name)
-        visuals = ''.join(_visual_xml(tag, p, s, texture_uri) for tag, p, s in boxes)
+        if texture_uris:
+            uri = texture_uris[len(additions) % len(texture_uris)]
+        else:
+            uri = texture_uri
+        visuals = ''.join(_visual_xml(tag, p, s, uri) for tag, p, s in boxes)
         additions.append(
             f'    <model name="navsimu_solid_{safe}">\n'
             '      <static>true</static>\n'

@@ -129,9 +129,8 @@ def _launch_setup(context, *args, **kwargs):
         spec = importlib.util.spec_from_file_location('navsimu_solid_visuals', visuals_path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        texture_path = os.path.join(setup_worlds, 'navsimu_shelf_texture.png')
-        texture_uri = mod.write_feature_texture(texture_path)
-        world_sdf = mod.add_solid_shelf_visuals(world_sdf, texture_uri=texture_uri)
+        texture_uris = mod.write_feature_textures(setup_worlds, 24)
+        world_sdf = mod.add_solid_shelf_visuals(world_sdf, texture_uris=texture_uris)
 
     patched_world = os.path.join(setup_worlds, f'{world_name}_navsimu.sdf')
     with open(patched_world, 'w', encoding='utf-8') as handle:

@@ -3,7 +3,7 @@ import sys
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from solid_visuals import add_solid_shelf_visuals, write_feature_texture  # noqa: E402
+from solid_visuals import add_solid_shelf_visuals, write_feature_texture, write_feature_textures  # noqa: E402
 
 
 def test_adds_visual_only_boxes_matching_collision_geometry():
@@ -34,15 +34,23 @@ def test_adds_visual_only_boxes_matching_collision_geometry():
 
 def test_feature_texture_png_and_pbr_map(tmp_path):
     tex = tmp_path / "texture.png"
-    uri = write_feature_texture(str(tex), 128, 64)
+    uri = write_feature_texture(str(tex), seed=7)
     data = tex.read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     assert uri == "file://" + str(tex)
     sdf = """<sdf version="1.7"><world name="warehouse">
     <include><uri>https://fuel.gazebosim.org/1.0/MovAi/models/shelf</uri>
       <name>shelf_7</name><pose>0.4 -2 0 0 0 0</pose></include>
+    <include><uri>https://fuel.gazebosim.org/1.0/MovAi/models/shelf</uri>
+      <name>shelf_8</name><pose>0.4 2 0 0 0 0</pose></include>
     </world></sdf>"""
-    out = add_solid_shelf_visuals(sdf, texture_uri=uri)
-    assert f"<albedo_map>{uri}</albedo_map>" in out
+    uris = write_feature_textures(str(tmp_path / "tex"), 2)
+    assert len(uris) == 2
+    assert (tmp_path / "tex" / "navsimu_shelf_texture_00.png").read_bytes() != (
+        tmp_path / "tex" / "navsimu_shelf_texture_01.png"
+    ).read_bytes()
+    out = add_solid_shelf_visuals(sdf, texture_uris=uris)
+    assert f"<albedo_map>{uris[0]}</albedo_map>" in out
+    assert f"<albedo_map>{uris[1]}</albedo_map>" in out
     assert "<diffuse_map>" not in out
     assert "<collision" not in out[out.index("navsimu_solid_"):]
