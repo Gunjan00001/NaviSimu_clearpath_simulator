@@ -135,6 +135,7 @@ class MissionNode(Node):
         self.trajectory: list[tuple[float, float, float, float]] = []
         self.blacklist: list[tuple[float, float]] = []
         self.dead_frontier_cells: list[tuple[float, float]] = []
+        self.dead_zones: list[tuple[float, float, float]] = []
         self.cleanup_attempted: list[tuple[float, float]] = []
         self.tracking_losses = 0
         self.explore_start_s: float | None = None
@@ -334,6 +335,7 @@ class MissionNode(Node):
             cleanup=cleanup,
             nearest_start_max_m=1.5,
             ignored_frontier=self._ignored_frontier_mask(grid),
+            dead_zones=self.dead_zones,
         )
 
     def _viewpoint_passable(self, grid, viewpoint) -> bool:
@@ -491,11 +493,14 @@ class MissionNode(Node):
         if not goal_progress_sufficient(new_known, vp.gain_m2):
             cells = self._cluster_world_cells(active.decision)
             self.dead_frontier_cells.extend(cells)
+            zone_r = float(self.planner_params.sensor_range_m)
+            self.dead_zones.append((float(vp.x), float(vp.y), zone_r))
             self.blacklist.append((float(vp.x), float(vp.y)))
             self.get_logger().warn(
                 f'Goal seq={active.sequence} at ({vp.x:.2f}, {vp.y:.2f}) added only '
                 f'{new_known:.2f} m2 (predicted {vp.gain_m2:.2f} m2); '
-                f'marking {len(cells)} frontier cells exhausted'
+                f'marking {len(cells)} frontier cells exhausted and '
+                f'a {zone_r:.1f} m no-frontier zone'
             )
         self.active = None
         self.hysteresis.reset()

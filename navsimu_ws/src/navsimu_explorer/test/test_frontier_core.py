@@ -118,6 +118,19 @@ def test_blacklist_removes_viewpoint():
     )
 
 
+def test_dead_zone_removes_viewpoints():
+    grid, params = _open_room(), PlannerParams()
+    first = choose_goal(grid, (1.55, 1.55), params)
+    assert first is not None
+    # A dead zone covering the whole small room excludes every viewpoint.
+    assert choose_goal(
+        grid,
+        (1.55, 1.55),
+        params,
+        dead_zones=[(first.viewpoint.x, first.viewpoint.y, 12.0)],
+    ) is None
+
+
 def test_cleanup_lowers_thresholds():
     p = PlannerParams()
     assert gain_threshold(p, cleanup=False) == 0.5
