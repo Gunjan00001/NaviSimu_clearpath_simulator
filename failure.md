@@ -29,7 +29,7 @@ _Last updated: 2026-12-23_
 | Result | Count |
 |---|---|
 | PASS | 14 |
-| FAIL | 44 |
+| FAIL | 45 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -100,6 +100,7 @@ _Last updated: 2026-12-23_
 | TEST-0060 | 2026-12-23 | d6c1a2b | `jiit-gpu01` PBS jobs 22509/22510/22511, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 14 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with invalid-viewpoint zone retirement | FAIL (aborted ~10:43 UTC: s22 healthy at 68.9% coverage; s11/s33 reached the open bottom doorway, INF-beam ratio ~50% and walked onto exterior strip via productive-looking goals; s11 coverage stalled/wavered ~62–67%, s33 61.6% heading outward; fixed 5ffead2 with LiDAR INF-beam open-boundary detector adding no-frontier zone around robot) |
 | TEST-0061 | 2026-12-23 | 5ffead2 | `jiit-gpu01` PBS jobs 22565/22566/22567, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 15 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with INF-beam open-boundary zones | FAIL (s22 aborted FAILED_SAFE: LOST recovery window 10 sim s expired while cuVSLAM image gap 0.894 s sim stalled under node load; adapter recovered 1.3 sim s later; recovery_window_s 10→60 in d151832; s11 had 32 transient LOST, s33 0; 0 collisions. Attempt16 jobs 22578-80 superseded during boot by merge with origin envelope commits; rerun as TEST-0062) |
 | TEST-0062 | 2026-12-23 | d151832 | `jiit-gpu01` PBS jobs 22581/22582/22583, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 17 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with envelope clip + INF zones + 60 s recovery | FAIL (aborted ~14:31 UTC: s11/s33 healthy, 0 collisions/losses, coverage 68%/56%; s22 cuVSLAM RGB-D odometry glitched at sim 235–260 with 8 VO jump frames up to 4.64 m/s while facing the flat grey solid shelf box at (8.86,7.06), drifting 2.2 m from GT and stalling; fixed with textured PBR solid visuals in 8dc67c2) |
+| TEST-0063 | 2026-12-23 | 8dc67c2 | `jiit-gpu01` PBS jobs 22587/22588/22589, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 18 startup (aborted) | PBR textured solid visuals | FAIL (aborted during startup ~15:02 UTC: Gazebo warned `XML Element[diffuse_map] ... not defined` under `material/pbr/metal`; SDF metal workflow requires `albedo_map`, so boxes remained flat grey; fixed 0eae2ad) |
 
 ## Entry template
 
@@ -1282,4 +1283,19 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** `solid_visuals.py` added the shelf/barrier visual boxes with one flat grey `<material>` (ambient/diffuse 0.45 0.45 0.5). Upstream shelf/barrier meshes provided visual texture for the RGB-D camera; when the robot drove close to the blank solid box, the camera image was nearly featureless and cuVSLAM RGB-D odometry produced an impossible-speed pose jump that persisted as a 2 m localization offset (SLAM follows VO). Other seeds had not yet made a close-up blank-face pass. LiDAR needs the solid box (TEST-0053), so the visual must stay but provide trackable visual features.
 - **Cause / fix (`8dc67c2`):** `solid_visuals.write_feature_texture(path, 128, 64)` writes a deterministic high-contrast checker+noise RGB PNG (pure stdlib zlib/struct); `_visual_xml` uses SDF PBR `<material><pbr><metal><diffuse_map>file://...png</diffuse_map><roughness>0.85</roughness><metalness>0.0</metalness></metal></pbr></material>` on every solid box; `sim.launch.py` writes the texture next to the patched world in each run's `clearpath_setup/worlds/` and passes its URI; added `test_feature_texture_png_and_pbr_map`; 82 pytest pass. Attempt 18 launched as jobs 22587/22588/22589 on commit 8dc67c2.
 - **Next step / retest ID:** TEST-0063 — acceptance attempt 18 with commit 8dc67c2.
+
+### TEST-0063 — Acceptance attempt 18: wrong SDF PBR texture element (`diffuse_map` vs `albedo_map`) (FAIL: aborted in startup)
+
+- **Date (UTC):** 2026-12-23
+- **Result:** FAIL (aborted during startup; fixed element name and rerun as TEST-0064)
+- **Commit:** 8dc67c2 (+2cd588a docs). PBS jobs 22587/22588/22589, domains 91/92/93, 1 cpu / 1 gpu / 16 GB each.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 attempt 18
+- **Retest of:** TEST-0062
+- **Command / check:** `qsub ... RUN_TAG=accept18-s<S> ... run_acceptance_gpu.pbs`.
+- **Expected:** PBR diffuse texture loads on solid shelf/barrier visual boxes and gives the RGB-D camera trackable features.
+- **Actual:** Jobs booting slowly under node load ~308; generated world contained 42 `diffuse_map` elements and the texture PNG; Gazebo log showed `Warning [Utils.cc:132] [.../visual[@name="shelf"]/material/pbr/metal/diffuse_map]: XML Element[diffuse_map], child of element[metal], not defined in SDF` (metal workflow uses `albedo_map`, not `diffuse_map`), so the texture was ignored and the boxes would remain flat grey. Canceled in startup (~15:02 UTC) before missions ran.
+- **Evidence:** `runs/acceptance-accept18-s11/runs/*/launch.log` warning lines; `runs/.../clearpath_setup/worlds/warehouse_navsimu.sdf` line 288.
+- **Cause / fix (`0eae2ad`):** Rename `<diffuse_map>` to `<albedo_map>` under `<pbr><metal>`; test asserts `<albedo_map>` present and `<diffuse_map>` absent; 82 pytest pass. Attempt 19 launched as jobs 22591/22592/22593.
+- **Next step / retest ID:** TEST-0064 — acceptance attempt 19 with commit 0eae2ad.
 
