@@ -473,9 +473,24 @@ class MissionNode(Node):
         viewpoint = active.decision.viewpoint
         if add_to_blacklist:
             self.blacklist.append((float(viewpoint.x), float(viewpoint.y)))
-        self.get_logger().warn(
-            f'Goal seq={active.sequence} failed ({reason}) at ({viewpoint.x:.2f}, {viewpoint.y:.2f})'
-        )
+        if reason == 'viewpoint became invalid':
+            # A viewpoint rejected because its cell lost clearance will not
+            # become valid again by retrying neighbours in the same open
+            # boundary pocket (e.g. doorway threshold); retire its cluster and
+            # a sensor-range no-frontier zone just like a zero-progress goal.
+            cells = self._cluster_world_cells(active.decision)
+            self.dead_frontier_cells.extend(cells)
+            zone_r = float(self.planner_params.sensor_range_m)
+            self.dead_zones.append((float(viewpoint.x), float(viewpoint.y), zone_r))
+            self.get_logger().warn(
+                f'Goal seq={active.sequence} viewpoint invalid at '
+                f'({viewpoint.x:.2f}, {viewpoint.y:.2f}); retiring {len(cells)} '
+                f'frontier cells and a {zone_r:.1f} m no-frontier zone'
+            )
+        else:
+            self.get_logger().warn(
+                f'Goal seq={active.sequence} failed ({reason}) at ({viewpoint.x:.2f}, {viewpoint.y:.2f})'
+            )
         self._abort_active_goal(cancel=True)
         self.hysteresis.reset()
         if self.fsm.state in (MissionState.EXECUTE_GOAL, MissionState.EXECUTE_CLEANUP_GOAL):
