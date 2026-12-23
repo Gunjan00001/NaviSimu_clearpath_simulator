@@ -29,7 +29,7 @@ _Last updated: 2026-12-23_
 | Result | Count |
 |---|---|
 | PASS | 14 |
-| FAIL | 43 |
+| FAIL | 44 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -99,6 +99,7 @@ _Last updated: 2026-12-23_
 | TEST-0059 | 2026-12-23 | cd18204 | `jiit-gpu01` PBS jobs 22459/22460/22461, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 13 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with dead zones and spawner fix | FAIL (aborted ~08:30 UTC: s22/s33 reached 77.5%/82.4% coverage, s11 72.6%, 0 collisions; s11 stuck at doorway because candidate goals failed `viewpoint became invalid` before completion so zero-progress retirement never fired; invalid failures only blacklisted 1 m point; fixed d6c1a2b to retire cluster + 12 m zone on invalid too) |
 | TEST-0060 | 2026-12-23 | d6c1a2b | `jiit-gpu01` PBS jobs 22509/22510/22511, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 14 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with invalid-viewpoint zone retirement | FAIL (aborted ~10:43 UTC: s22 healthy at 68.9% coverage; s11/s33 reached the open bottom doorway, INF-beam ratio ~50% and walked onto exterior strip via productive-looking goals; s11 coverage stalled/wavered ~62–67%, s33 61.6% heading outward; fixed 5ffead2 with LiDAR INF-beam open-boundary detector adding no-frontier zone around robot) |
 | TEST-0061 | 2026-12-23 | 5ffead2 | `jiit-gpu01` PBS jobs 22565/22566/22567, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 15 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with INF-beam open-boundary zones | FAIL (s22 aborted FAILED_SAFE: LOST recovery window 10 sim s expired while cuVSLAM image gap 0.894 s sim stalled under node load; adapter recovered 1.3 sim s later; recovery_window_s 10→60 in d151832; s11 had 32 transient LOST, s33 0; 0 collisions. Attempt16 jobs 22578-80 superseded during boot by merge with origin envelope commits; rerun as TEST-0062) |
+| TEST-0062 | 2026-12-23 | d151832 | `jiit-gpu01` PBS jobs 22581/22582/22583, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 17 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with envelope clip + INF zones + 60 s recovery | FAIL (aborted ~14:31 UTC: s11/s33 healthy, 0 collisions/losses, coverage 68%/56%; s22 cuVSLAM RGB-D odometry glitched at sim 235–260 with 8 VO jump frames up to 4.64 m/s while facing the flat grey solid shelf box at (8.86,7.06), drifting 2.2 m from GT and stalling; fixed with textured PBR solid visuals in 8dc67c2) |
 
 ## Entry template
 
@@ -1265,4 +1266,20 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** The localization adapter marks LOST when incoming pose age exceeds 0.5 sim s; extreme host contention caused cuVSLAM input stalls up to 0.894 sim s and LOST periods lasting ~10.8 sim s before frames resumed and tracking recovered. Mission `recovery_window_s=10.0` measured in simulated seconds expired just before recovery, aborting an otherwise healthy run. Increasing the window (still simulated-time, still safe in-place-only recovery capped at 90° with collision monitor gating) tolerates load stalls.
 - **Cause / fix (`d151832`, rebased onto `8e35d19`/`57012da`):** `navsimu.yaml mission_node.recovery_window_s: 10.0 → 60.0` with comment. Also merged origin warehouse envelope clipping (`WarehouseBounds`/`clip_occupancy_to_bounds`, mapper `/map`, planning grid, mission known-area within bounds, 5 new tests) and collaborator TEST-0090 log; 81 tests pass. Attempt 17 launched as jobs 22581/22582/22583 on `d151832`.
 - **Next step / retest ID:** TEST-0062 — acceptance attempt 17 with commit d151832.
+
+### TEST-0062 — Acceptance attempt 17 seeds 11/22/33: cuVSLAM VO jumps at flat solid shelf box (FAIL: aborted)
+
+- **Date (UTC):** 2026-12-23
+- **Result:** FAIL (aborted to add feature texture to solid shelf/barrier visuals; rerun clean as TEST-0063)
+- **Commit:** d151832 (+33decaf docs; merged origin envelope clip 8e35d19/57012da and 60 s recovery). PBS jobs 22581 (seed 11), 22582 (seed 22), 22583 (seed 33), domains 91/92/93, 1 cpu / 1 gpu / 16 GB each.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 attempt 17
+- **Retest of:** TEST-0061
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept17-s<S>,SEEDS=<S>,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=9<S>,NAVSIMU_GZ_PARTITION=navsimu_gpu_acc17s<S> ... scripts/cluster/run_acceptance_gpu.pbs` for S=11/22/33.
+- **Expected:** With envelope clipping, INF zones, recovery 60 s, and spawner fix, all three seeds stay inside the warehouse, keep cuVSLAM pose error <0.25 m ATE, cover ≥95% reference reachable area, save both maps, 0 collisions, FINISHED.
+- **Actual:** All 3 booted after ~25 min; ensure_controllers cleanly loaded both controllers on s33 (fix 6c96975 verified). Missions ran with 0 collisions, 0 tracking losses; coverage at 14:26 UTC: s11 0.684 at sim463, s22 0.488 at sim445 (stalled since sim296), s33 0.556 at sim438. s11/s33 cuVSLAM only logged map-side loop-closure jumps (1 each, vo_jumps=0). s22 cuVSLAM logged **8 VO pose jumps** at sim t=235.62–260.04, speeds 4.01–4.64 m/s (robot max 0.5 m/s; `vo_jumps=6, map_jumps=7` in diagnostics) while passing `(8.86, 7.06)` yaw ~1.8 facing the `shelf_big_3` south face (`y=7.95`) from ~0.9 m. Pose estimate vs GT diverged to ~0.4 m at t235, ~2.2 m by t452: `/navsimu/localization/slam_pose` `(4.021,-1.477,-0.299)` vs GT `(5.791,-2.617,-0.042)`; local plan/odom showed same offset; robot stuck at GT `(5.79,-2.62)` with DWB ±0.042 rad/s because global plan start `(4.0,-1.5)` no longer matched the true robot position. s22 would fail ATE gate and never finish; s11/s33 still healthy but config/material fix requires clean rerun, so jobs canceled ~14:31 UTC.
+- **Evidence:** `runs/acceptance-accept17-s{11,22,33}/runs/*/{launch.log,ground_truth.csv,collisions.csv}`; adapter logs `pose jump at t=235.62 ... vo_speed=4.01`, etc.; live probes `probe_{poseerr,planpts,localplan,cov}.py` session log.
+- **Cause / diagnosis:** `solid_visuals.py` added the shelf/barrier visual boxes with one flat grey `<material>` (ambient/diffuse 0.45 0.45 0.5). Upstream shelf/barrier meshes provided visual texture for the RGB-D camera; when the robot drove close to the blank solid box, the camera image was nearly featureless and cuVSLAM RGB-D odometry produced an impossible-speed pose jump that persisted as a 2 m localization offset (SLAM follows VO). Other seeds had not yet made a close-up blank-face pass. LiDAR needs the solid box (TEST-0053), so the visual must stay but provide trackable visual features.
+- **Cause / fix (`8dc67c2`):** `solid_visuals.write_feature_texture(path, 128, 64)` writes a deterministic high-contrast checker+noise RGB PNG (pure stdlib zlib/struct); `_visual_xml` uses SDF PBR `<material><pbr><metal><diffuse_map>file://...png</diffuse_map><roughness>0.85</roughness><metalness>0.0</metalness></metal></pbr></material>` on every solid box; `sim.launch.py` writes the texture next to the patched world in each run's `clearpath_setup/worlds/` and passes its URI; added `test_feature_texture_png_and_pbr_map`; 82 pytest pass. Attempt 18 launched as jobs 22587/22588/22589 on commit 8dc67c2.
+- **Next step / retest ID:** TEST-0063 — acceptance attempt 18 with commit 8dc67c2.
 
