@@ -115,6 +115,55 @@ def _sample_final_at_reference(final: OccupancyMap, reference: OccupancyMap) -> 
     return out
 
 
+def missed_reachable_components(
+    final: OccupancyMap, reference: OccupancyMap, mask: np.ndarray
+) -> list[dict]:
+    """Return 8-connected components of reachable reference cells not FREE in final.
+
+    Each component is a dict with ``area_m2``, ``cells``, ``bbox``
+    (``x_min/x_max/y_min/y_max`` world metres) and ``centroid_xy``. Components
+    are sorted by descending area (ties by bbox/cell ordering deterministically).
+    """
+    mask = np.asarray(mask, dtype=bool)
+    if mask.shape != reference.data.shape:
+        raise ValueError("mask must match reference map shape")
+    sampled_final = _sample_final_at_reference(final, reference)
+    missed = mask & (sampled_final != FREE)
+    labels, count = ndimage.label(missed, structure=np.ones((3, 3), dtype=np.int32))
+    out: list[dict] = []
+    res = reference.resolution_m
+    ox, oy = reference.origin_xy
+    for label in range(1, int(count) + 1):
+        rows, cols = np.where(labels == label)
+        if rows.size == 0:
+            continue
+        xs = ox + (cols.astype(np.float64) + 0.5) * res
+        ys = oy + (rows.astype(np.float64) + 0.5) * res
+        # cell extents rather than centres for a geometric bounding box
+        out.append(
+            {
+                "area_m2": float(rows.size * res * res),
+                "cells": int(rows.size),
+                "bbox": {
+                    "x_min": float(ox + cols.min() * res),
+                    "x_max": float(ox + (cols.max() + 1) * res),
+                    "y_min": float(oy + rows.min() * res),
+                    "y_max": float(oy + (rows.max() + 1) * res),
+                },
+                "centroid_xy": [float(np.mean(xs)), float(np.mean(ys))],
+            }
+        )
+    out.sort(
+        key=lambda c: (
+            -c["area_m2"],
+            c["bbox"]["y_min"],
+            c["bbox"]["x_min"],
+            c["cells"],
+        )
+    )
+    return out
+
+
 def map_scores(final: OccupancyMap, reference: OccupancyMap) -> dict[str, float]:
     """Occupied-cell precision/recall/F1/IoU over the reference map extent."""
     ref_occ = reference.data == OCCUPIED

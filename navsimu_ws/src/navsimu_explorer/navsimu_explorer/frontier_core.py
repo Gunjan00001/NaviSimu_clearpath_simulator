@@ -377,7 +377,6 @@ def generate_viewpoints(
     gain_cache: dict[tuple[int, int], float] | None = None,
     free_labels: np.ndarray | None = None,
     component_label: int | None = None,
-    dead_zones: tuple[tuple[float, float, float], ...] | list[tuple[float, float, float]] = (),
 ) -> list[Viewpoint]:
     """Generate safe, reachable, non-blacklisted viewpoints for one cluster."""
     if not cluster.cells:
@@ -410,10 +409,6 @@ def generate_viewpoints(
                 continue
             x = origin_x + (c + 0.5) * res
             if any(math.hypot(x - bx, y - by) < params.blacklist_radius_m - _EPS for bx, by in bl):
-                continue
-            if any(
-                math.hypot(x - zx, y - zy) < zr - _EPS for zx, zy, zr in dead_zones
-            ):
                 continue
             candidates.append((d, r, c))
     if not candidates:
@@ -477,7 +472,6 @@ def choose_goal(
     cleanup: bool = False,
     nearest_start_max_m: float = 0.0,
     ignored_frontier: np.ndarray | None = None,
-    dead_zones: tuple[tuple[float, float, float], ...] | list[tuple[float, float, float]] = (),
 ) -> GoalDecision | None:
     """Return the highest-utility valid goal, or None when none exists.
 
@@ -518,7 +512,7 @@ def choose_goal(
             continue
         viewpoints = generate_viewpoints(
             cluster, grid, passable, clearance, distances, params, blacklist, gain_cache,
-            free_labels=free_labels, component_label=component_label, dead_zones=dead_zones,
+            free_labels=free_labels, component_label=component_label,
         )
         for vp in viewpoints:
             if vp.gain_m2 + _EPS < min_gain:

@@ -4,6 +4,7 @@ from navsimu_explorer.mission_core import (
     MissionFSM,
     MissionState,
     goal_progress_sufficient,
+    goal_retirement,
     nonfinite_beam_fraction,
 )
 
@@ -107,3 +108,14 @@ def test_nonfinite_beam_fraction_flags_open_boundary():
     assert nonfinite_beam_fraction([]) == 0.0
     assert nonfinite_beam_fraction([1.0, 2.0, float("inf"), float("nan")]) == 0.5
     assert nonfinite_beam_fraction([float("inf")] * 365 + [1.0] * 355) == 365 / 720
+
+
+def test_goal_retirement_has_no_radial_zone():
+    cells = ((1.0, 2.0), (1.5, 2.0), (2.0, 2.0))
+    for reason in ("zero-progress", "viewpoint became invalid"):
+        result = goal_retirement(reason, (3.0, -4.0), cells)
+        assert result["reason"] == reason
+        assert result["frontier_cells"] == cells
+        assert result["blacklist_xy"] == (3.0, -4.0)
+        # No zone/radius keys or values exist: retirement is cluster-only.
+        assert set(result) == {"reason", "frontier_cells", "blacklist_xy"}

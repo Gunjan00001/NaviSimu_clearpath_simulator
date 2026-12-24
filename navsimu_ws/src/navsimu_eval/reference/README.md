@@ -36,12 +36,20 @@ translation of the upstream map was needed for that spawn:
 - world `(0, 0)` maps to row `500`, column `302` (row 0 = min y after the reader
   flips the PGM) and is FREE;
 - clearance from that cell centre to the nearest non-free cell is `1.309` m
-  (euclidean distance transform at 0.05 m sampling), well above the baseline
-  `0.35` m robot radius;
-- reachable-free mask at `robot_radius = 0.35` m (`reachable_free_mask` in
-  `navsimu_eval.metrics`, disk radius `ceil(0.35 / 0.05) = 7` cells, 8-connected
-  component containing the spawn cell): `433,669` cells = `1084.17 m^2`
-  (85.7% of all free cells; the rest are disconnected or inside walls/shelves).
+  (euclidean distance transform at 0.05 m sampling), well above the measured
+  physical footprint radius;
+- **Physical footprint radius:** the generated J100 URDF collision geometry
+  (chassis `0.42×0.31×0.184 m`, four wheels `r=0.098 m`, lidar/camera boxes)
+  has maximum horizontal distance from `base_link` **0.3092 m** at the wheel
+  corners (`(±0.229, ±0.208) m`). The acceptance evaluator default is
+  `--robot-radius 0.31` m, derived from that geometry (not planner clearance or
+  Nav2 inflation). With 0.05 m reference cells, `reachable_free_mask` uses disk
+  radius `ceil(0.31 / 0.05) = 7` cells (the same mask as 0.35 m, which also
+  rounds to 7 cells);
+- reachable-free mask at `robot_radius = 0.31` m (`reachable_free_mask` in
+  `navsimu_eval.metrics`, disk radius 7 cells, 8-connected component containing
+  the spawn cell): `433,669` cells = `1084.17 m^2` (85.7% of all free cells; the
+  rest are disconnected or inside walls/shelves).
 
 When the supplied robot/environment/map repository arrives with its own
 warehouse map, replace these files (or pass another `--reference` path to

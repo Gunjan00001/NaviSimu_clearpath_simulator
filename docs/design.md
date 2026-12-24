@@ -219,7 +219,7 @@ Evaluation inputs: run directory and a reference occupancy map of the warehouse 
 
 Metrics:
 
-- **Reachable free mask:** free cells of the reference map eroded by the robot's **physical horizontal footprint radius** about `base_link` (circumscribed radius measured from the generated robot collision geometry), restricted to the connected component containing the spawn cell. It is not the planner's safety clearance or Nav2 inflation radius; record the measured radius in this design and in `navsimu_eval/reference/README.md`, and keep the acceptance harness default consistent with it. Never choose the radius to raise the coverage score.
+- **Reachable free mask:** free cells of the reference map eroded by the robot's **physical horizontal footprint radius** about `base_link` (circumscribed radius measured from the generated robot collision geometry), restricted to the connected component containing the spawn cell. It is not the planner's safety clearance or Nav2 inflation radius. Measured from the generated J100 URDF collision geometry in `/tmp` xacro output (chassis `0.42×0.31×0.184 m`, four wheels `r=0.098 m`, lidar/camera boxes): max horizontal distance **0.3092 m** at the wheel corners `(±0.229, ±0.208) m`; evaluator default `--robot-radius 0.31` m (ceil(0.31/0.05)=7-cell disk, same 433,669-cell mask as 0.35 m; recorded in `navsimu_eval/reference/README.md`). Never choose the radius to raise the coverage score.
 - **Coverage:** fraction of reachable-mask cells whose world position is FREE in the final map.
 - **Map score:** occupied precision/recall/F1 and free/occupied IoU over the aligned evaluation extent.
 - **ATE RMSE:** estimated trajectory interpolated at ground-truth times; Euclidean position error.

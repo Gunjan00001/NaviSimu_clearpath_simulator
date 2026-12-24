@@ -16,7 +16,6 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
-from sensor_msgs.msg import LaserScan
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import (
@@ -45,7 +44,7 @@ from .mission_core import (
     MissionFSM,
     MissionState,
     goal_progress_sufficient,
-    nonfinite_beam_fraction,
+    goal_retirement,
 )
 
 _PLAN_STATES = (
@@ -108,8 +107,6 @@ class MissionNode(Node):
         self.declare_parameter('slam_pose_topic', '/navsimu/localization/slam_pose')
         self.declare_parameter('navigate_to_pose_action', '/navigate_to_pose')
         self.declare_parameter('save_map_service', '/navsimu/localization/save_map')
-        self.declare_parameter('scan_topic', '/navsimu/scan')
-        self.declare_parameter('open_boundary_beam_fraction', 0.35)
         # Known warehouse outer envelope (building dimensions, not a floor plan).
         self.declare_parameter('warehouse_x_min_m', -15.1)
         self.declare_parameter('warehouse_x_max_m', 15.1)
@@ -131,7 +128,6 @@ class MissionNode(Node):
         self.loc_pose_max_age_s = float(gp('loc_pose_max_age_s').value)
         self.status_publish_period_s = float(gp('status_publish_period_s').value)
         self.save_map_timeout_s = float(gp('save_map_timeout_s').value)
-        self.open_boundary_beam_fraction = float(gp('open_boundary_beam_fraction').value)
         self.warehouse_bounds = WarehouseBounds(
             x_min_m=float(gp('warehouse_x_min_m').value),
             x_max_m=float(gp('warehouse_x_max_m').value),
@@ -152,11 +148,8 @@ class MissionNode(Node):
         self.trajectory: list[tuple[float, float, float, float]] = []
         self.blacklist: list[tuple[float, float]] = []
         self.dead_frontier_cells: list[tuple[float, float]] = []
-        self.dead_zones: list[tuple[float, float, float]] = []
         self.cleanup_attempted: list[tuple[float, float]] = []
         self.tracking_losses = 0
-        self.scan_inf_fraction = 0.0
-        self.scan_stamp_s: float | None = None
         self.explore_start_s: float | None = None
         self.active: ActiveGoal | None = None
         self.pending_replacement: tuple[GoalDecision, bool] | None = None
@@ -190,13 +183,6 @@ class MissionNode(Node):
         self.create_subscription(OccupancyGrid, str(gp('map_topic').value), self._on_map, map_qos)
         self.create_subscription(String, str(gp('loc_status_topic').value), self._on_loc_status, 10)
         self.create_subscription(PoseStamped, str(gp('slam_pose_topic').value), self._on_slam_pose, 50)
-        scan_qos = QoSProfile(
-            depth=5,
-            history=QoSHistoryPolicy.KEEP_LAST,
-            reliability=QoSReliabilityPolicy.RELIABLE,
-            durability=QoSDurabilityPolicy.VOLATILE,
-        )
-        self.create_subscription(LaserScan, str(gp('scan_topic').value), self._on_scan, scan_qos)
         self.status_pub = self.create_publisher(String, '/navsimu/exploration/status', 10)
         self.recovery_pub = self.create_publisher(TwistStamped, '/navsimu/cmd_vel_recovery', 10)
         self.nav_client = ActionClient(self, NavigateToPose, str(gp('navigate_to_pose_action').value))
@@ -246,10 +232,6 @@ class MissionNode(Node):
         yaw = _yaw_from_quaternion(q.x, q.y, q.z, q.w)
         self.robot_pose = (float(p.x), float(p.y), yaw, stamp_s)
         self.trajectory.append((stamp_s, float(p.x), float(p.y), yaw))
-
-    def _on_scan(self, msg: LaserScan) -> None:
-        self.scan_inf_fraction = nonfinite_beam_fraction(msg.ranges)
-        self.scan_stamp_s = _stamp_seconds(msg.header.stamp)
 
     def _on_loc_status(self, msg: String) -> None:
         status = msg.data.strip()
@@ -355,30 +337,6 @@ class MissionNode(Node):
         r, c = grid.world_to_cell(xy[0], xy[1])
         return 0 <= r < passable.shape[0] and 0 <= c < passable.shape[1] and bool(passable[r, c])
 
-    def _maybe_note_open_boundary_zone(self, now: float) -> None:
-        if self.robot_pose is None or self.scan_stamp_s is None:
-            return
-        if now - self.scan_stamp_s > 0.5:
-            return
-        if self.scan_inf_fraction + 1e-9 < self.open_boundary_beam_fraction:
-            return
-        x, y = float(self.robot_pose[0]), float(self.robot_pose[1])
-        zone_r = float(self.planner_params.sensor_range_m)
-        if any(math.hypot(x - zx, y - zy) < zr - 1e-6 for zx, zy, zr in self.dead_zones):
-            return
-        self.dead_zones.append((x, y, zone_r))
-        self.blacklist.append((x, y))
-        self.get_logger().warn(
-            f'Open boundary at robot ({x:.2f}, {y:.2f}): '
-            f'{self.scan_inf_fraction:.0%} INF beams; adding {zone_r:.1f} m no-frontier zone'
-        )
-
-    def _viewpoint_in_dead_zone(self, viewpoint) -> bool:
-        return any(
-            math.hypot(float(viewpoint.x) - zx, float(viewpoint.y) - zy) < zr - 1e-6
-            for zx, zy, zr in self.dead_zones
-        )
-
     def _plan_inputs(self, now: float):
         grid = self._planning_grid()
         xy = self._robot_pose_xy()
@@ -403,7 +361,6 @@ class MissionNode(Node):
             cleanup=cleanup,
             nearest_start_max_m=1.5,
             ignored_frontier=self._ignored_frontier_mask(grid),
-            dead_zones=self.dead_zones,
         )
 
     def _viewpoint_passable(self, grid, viewpoint) -> bool:
@@ -539,23 +496,23 @@ class MissionNode(Node):
         if active is None:
             return
         viewpoint = active.decision.viewpoint
-        if add_to_blacklist:
-            self.blacklist.append((float(viewpoint.x), float(viewpoint.y)))
         if reason == 'viewpoint became invalid':
-            # A viewpoint rejected because its cell lost clearance will not
-            # become valid again by retrying neighbours in the same open
-            # boundary pocket (e.g. doorway threshold); retire its cluster and
-            # a sensor-range no-frontier zone just like a zero-progress goal.
+            # Retire only the specific frontier cluster cells of the invalid
+            # goal plus its 1 m viewpoint blacklist; no radial exclusion.
             cells = self._cluster_world_cells(active.decision)
-            self.dead_frontier_cells.extend(cells)
-            zone_r = float(self.planner_params.sensor_range_m)
-            self.dead_zones.append((float(viewpoint.x), float(viewpoint.y), zone_r))
+            retirement = goal_retirement(
+                'viewpoint became invalid', (viewpoint.x, viewpoint.y), cells
+            )
+            self.dead_frontier_cells.extend(retirement['frontier_cells'])
+            self.blacklist.append(retirement['blacklist_xy'])
             self.get_logger().warn(
                 f'Goal seq={active.sequence} viewpoint invalid at '
-                f'({viewpoint.x:.2f}, {viewpoint.y:.2f}); retiring {len(cells)} '
-                f'frontier cells and a {zone_r:.1f} m no-frontier zone'
+                f'({viewpoint.x:.2f}, {viewpoint.y:.2f}); retiring only '
+                f'{len(retirement["frontier_cells"])} frontier cells'
             )
         else:
+            if add_to_blacklist:
+                self.blacklist.append((float(viewpoint.x), float(viewpoint.y)))
             self.get_logger().warn(
                 f'Goal seq={active.sequence} failed ({reason}) at ({viewpoint.x:.2f}, {viewpoint.y:.2f})'
             )
@@ -572,19 +529,16 @@ class MissionNode(Node):
             return
         cleanup = active.cleanup
         vp = active.decision.viewpoint
-        self._maybe_note_open_boundary_zone(now)
         new_known = max(0.0, self._known_area_m2() - active.known_area_start_m2)
         if not goal_progress_sufficient(new_known, vp.gain_m2):
             cells = self._cluster_world_cells(active.decision)
-            self.dead_frontier_cells.extend(cells)
-            zone_r = float(self.planner_params.sensor_range_m)
-            self.dead_zones.append((float(vp.x), float(vp.y), zone_r))
-            self.blacklist.append((float(vp.x), float(vp.y)))
+            retirement = goal_retirement('zero-progress', (vp.x, vp.y), cells)
+            self.dead_frontier_cells.extend(retirement['frontier_cells'])
+            self.blacklist.append(retirement['blacklist_xy'])
             self.get_logger().warn(
                 f'Goal seq={active.sequence} at ({vp.x:.2f}, {vp.y:.2f}) added only '
                 f'{new_known:.2f} m2 (predicted {vp.gain_m2:.2f} m2); '
-                f'marking {len(cells)} frontier cells exhausted and '
-                f'a {zone_r:.1f} m no-frontier zone'
+                f'retiring only {len(retirement["frontier_cells"])} frontier cells'
             )
         self.active = None
         self.hysteresis.reset()
@@ -611,7 +565,6 @@ class MissionNode(Node):
                 throttle_duration_sec=5.0,
             )
             return
-        self._maybe_note_open_boundary_zone(now)
         cleanup = self.fsm.state == MissionState.CLEANUP
         status, decision = self._plan(cleanup, now)
         self.last_plan_s = now
@@ -653,10 +606,6 @@ class MissionNode(Node):
             return
         grid, xy = inputs
         self.last_plan_s = now
-        self._maybe_note_open_boundary_zone(now)
-        if self._viewpoint_in_dead_zone(active.decision.viewpoint):
-            self._fail_active_goal(now, add_to_blacklist=True, reason='viewpoint in dead zone')
-            return
         # Keep the active goal while its viewpoint stays valid, even when no
         # alternative frontier yields a goal (it may be the last frontier).
         if not self._viewpoint_passable(grid, active.decision.viewpoint):

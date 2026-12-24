@@ -12,6 +12,7 @@ from navsimu_eval.metrics import (
     evaluate_run,
     load_occupancy_map,
     map_scores,
+    missed_reachable_components,
     reachable_free_mask,
     world_to_start_frame,
 )
@@ -237,7 +238,7 @@ def test_reference_warehouse_map_alignment_and_spawn_clearance():
     r, c = ref.world_to_cell(0.0, 0.0)
     assert (r, c) == (500, 302)
     assert ref.data[r, c] == FREE
-    mask = reachable_free_mask(ref, (0.0, 0.0), robot_radius_m=0.35)
+    mask = reachable_free_mask(ref, (0.0, 0.0), robot_radius_m=0.31)
     assert int(mask.sum()) == 433669
 
 
@@ -262,7 +263,7 @@ def test_real_reference_perfect_run_passes_all_gates(tmp_path):
         "t_sim,x,y,yaw\n0.0,0.0,0.0,0.0\n1.0,0.5,0.0,0.0\n2.0,1.0,0.0,0.0\n", encoding="utf-8"
     )
     (run_dir / "collisions.csv").write_text("t_sim,n_contacts\n", encoding="utf-8")
-    report = evaluate_run(str(run_dir), str(WAREHOUSE_REFERENCE_YAML), robot_radius_m=0.35)
+    report = evaluate_run(str(run_dir), str(WAREHOUSE_REFERENCE_YAML), robot_radius_m=0.31)
     assert report["passed"] is True, report
     assert report["metrics"]["coverage"] == pytest.approx(1.0)
     assert report["metrics"]["ate_rmse_m"] == pytest.approx(0.0)
@@ -281,3 +282,30 @@ def test_missing_reference_fails_coverage_without_raising(tmp_path):
     assert "reference map unavailable" in gates["coverage"]["error"]
     assert gates["termination"]["passed"] is True
     assert gates["localization"]["passed"] is True
+
+
+def test_missed_reachable_components_sorted_bbox_and_mask_only():
+    ref = OccupancyMap(np.full((10, 10), FREE, dtype=np.int8), 0.1, (0.0, 0.0))
+    final_data = ref.data.copy()
+    final_data[3:4, 1:4] = UNKNOWN  # 1x3 component -> 3 cells
+    final_data[1:4, 1:4] = UNKNOWN  # 3x3 component -> 9 cells
+    final_data[7, 1:3] = UNKNOWN    # 2 cells component
+    final_data[8:10, 6:10] = UNKNOWN  # 16 cells but outside mask
+    final_data[0, 9] = UNKNOWN  # 1-cell missed component inside mask
+    final = OccupancyMap(final_data, 0.1, (0.0, 0.0))
+    mask = np.zeros((10, 10), dtype=bool)
+    mask[1:4, 1:4] = True
+    mask[6, 0] = True
+    mask[7, 1:3] = True
+    # mark an unconnected free cell in mask as missed too
+    mask[0, 9] = True
+    comps = missed_reachable_components(final, ref, mask)
+    assert [c["cells"] for c in comps] == [9, 2, 1]
+    big = comps[0]
+    assert big["area_m2"] == pytest.approx(0.09)
+    assert big["bbox"] == pytest.approx(
+        {"x_min": 0.1, "x_max": 0.4, "y_min": 0.1, "y_max": 0.4}
+    )
+    assert big["centroid_xy"] == pytest.approx([0.25, 0.25])
+    assert comps[1]["cells"] == 2 and comps[1]["bbox"]["x_min"] == pytest.approx(0.1)
+    assert comps[2]["cells"] == 1 and comps[2]["centroid_xy"] == pytest.approx([0.95, 0.05])

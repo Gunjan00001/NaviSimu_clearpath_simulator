@@ -203,7 +203,7 @@ and with recording: `ground_truth.csv`, `collisions.csv`.
 
 ```bash
 ros2 run navsimu_eval evaluate runs/smoke-1 \
-    --reference navsimu_ws/src/navsimu_eval/reference/warehouse.yaml --robot-radius 0.35
+    --reference navsimu_ws/src/navsimu_eval/reference/warehouse.yaml --robot-radius 0.31
 # writes runs/smoke-1/report.json; exit 0 only when every hard gate passes
 
 python3 scripts/run_acceptance.py --seeds 11 22 33 --out-root runs
@@ -241,7 +241,7 @@ means zero contacts).
 
 Evaluator gates (all must pass): `termination` (`FINISHED`), `maps_saved` (map files loadable,
 non-empty `cuvslam_map/`, summary agrees), `collisions` (sum `n_contacts` == 0, file present),
-`coverage` (>= 0.95 of reference free space reachable by a 0.35 m radius robot from `(0,0)`),
+`coverage` (>= 0.95 of reference free space reachable by the physical 0.31 m footprint radius from `(0,0)`),
 `localization` (ATE RMSE <= 0.25 m).
 
 ## Non-headless Gazebo GUI (cluster visualization)

@@ -29,6 +29,9 @@ def test_warehouse_envelope_is_set_identically_for_mapper_and_mission():
     }
     assert values["warehouse_x_max_m"] - values["warehouse_x_min_m"] == pytest.approx(30.2)
     assert values["warehouse_y_max_m"] - values["warehouse_y_min_m"] == pytest.approx(50.2)
+    # Radial dead-zone/INF exclusion config is superseded by cluster-only retirement.
+    assert "open_boundary_beam_fraction" not in values
+    assert "dead_zones" not in values
 
 
 def test_nav2_uses_our_map_and_indirect_cmd_vel():

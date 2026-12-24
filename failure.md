@@ -28,7 +28,7 @@ _Last updated: 2026-12-23_
 
 | Result | Count |
 |---|---|
-| PASS | 14 |
+| PASS | 15 |
 | FAIL | 47 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -103,6 +103,7 @@ _Last updated: 2026-12-23_
 | TEST-0063 | 2026-12-23 | 8dc67c2 | `jiit-gpu01` PBS jobs 22587/22588/22589, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 18 startup (aborted) | PBR textured solid visuals | FAIL (aborted during startup ~15:02 UTC: Gazebo warned `XML Element[diffuse_map] ... not defined` under `material/pbr/metal`; SDF metal workflow requires `albedo_map`, so boxes remained flat grey; fixed 0eae2ad) |
 | TEST-0064 | 2026-12-23 | 0eae2ad | `jiit-gpu01` PBS jobs 22591/22592/22593, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 19 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with textured shelf visuals + renderer tooling | FAIL (aborted ~17:38 UTC: 0 collisions, 0 VO jumps, 0 tracking losses initially then load losses recovered; live pose errors grew to s11 slam 0.85 m/VO 0.17 m, s22 0.35 m, s33 slam 0.37 m/VO 1.16 m by sim 360–512 — periodic checker on all boxes caused visual aliasing/drift and wrong loop closures; unique non-periodic per-box PBR textures in 02a32ad) |
 | TEST-0065 | 2026-12-23/24 | 02a32ad (+e28c452/bf4078d) | `jiit-gpu01` PBS jobs 22596/22597/22598, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 20 seeds 11/22/33 complete 1800 s cap | Final run after unique PBR shelf textures + envelope/INF zones + renderer outputs | FAIL (all 3 FINISHED, 0 collisions, maps saved, map.png+replay.mp4 generated; coverage 64.18%/82.45%/81.88% <95%, ATE 0.620/0.783/0.395 m >0.25 due long-run drift/loop closures and dead-zone coverage plateaus; v0.1.0 not tagged; outputs archived docs/acceptance/attempt20) |
+| TEST-0066 | 2026-12-24 | 29ca0b0 (working tree A1–A3) | login node `jiit-master`, repo-local pixi Python 3.12 (pure logic/offline only) | Recovery A1–A3: coverage diff, cluster-only retirement, physical footprint radius | Pure-logic/config checks and attempt-20 coverage diagnostic | PASS (86 pytest; attempt-20 missed components are large unexplored regions inside retired radial dead-zone circles; dead-zone API removed; physical footprint 0.3092 m -> evaluator default 0.31 m, same 7-cell 433,669-cell mask) |
 
 ## Entry template
 
@@ -1336,4 +1337,21 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** (1) Coverage plateaued below 95% because the 12 m no-frontier dead zones (added for invalid/zero-progress viewpoints) retired large perimeter regions (zones counts 2/5/4 on s11/s22/s33); probe coverage maps showed unexplored left strip/top-left/top pockets, and goals in those zones were skipped even though they included legitimate reachable frontier cells. (2) Long-run localization ATE exceeded 0.25 m: live pose checks at ~500 s were centimetre-accurate after the unique texture fix, but over 770–1350 sim s under shared-node stalls and loop closures the map pose accumulated 0.40–0.78 m error (map-side jumps dominate; s22 also had 2 VO jumps and 62 transient tracking losses). (3) The acceptance harness default `--robot-radius 0.35` expands reachable mask to 433,669 cells vs probe radius 0.45 (412,993), further lowering measured coverage.
 - **Not completed / remaining work:** `v0.1.0` intentionally not tagged; no new runs started after attempt 20 per user instruction. Remaining fixes would be: tune dead-zone radius/scope or retire only the specific open-boundary unknown component (not valid perimeter frontiers), and add long-run cuVSLAM drift/loop-closure handling (or improved SLAM settings/validation) to keep ATE ≤0.25 m for 1800 s, then rerun three clean seeds.
 - **Next step / retest ID:** none started (final run for now).
+
+### TEST-0066 — Recovery A1–A3: coverage diff, cluster-only retirement, physical footprint radius (PASS: pure logic/offline)
+
+- **Date (UTC):** 2026-12-24
+- **Result:** PASS (pure-logic/config checks and offline attempt-20 diagnostic; not runtime acceptance)
+- **Commit:** 29ca0b0 plan docs base; A1–A3 code/config in the working-tree commit containing this entry.
+- **Host:** login node `jiit-master`, repo-local Pixi Python 3.12 (no ROS/Gazebo/cuVSLAM execution for this check)
+- **Plan area / phase:** `docs/plan-acceptance-recovery.md` Workstream A Tasks A1–A3
+- **Command / check:** `pixi run python -m pytest -q`; `pixi run python scripts/coverage_diff.py docs/acceptance/attempt20/seed{11,22,33} --robot-radius 0.35 --out runs/coverage-diag/seed*-r0.35.json` and with `--robot-radius 0.45`.
+- **Expected:** Coverage diagnostic finds the missed components; radial dead-zone API/config removed with cluster-only retirement and regression tests; robot physical radius measured from generated URDF collision geometry; all tests pass.
+- **Actual:**
+  - `coverage_diff.py` on archived attempt-20 maps found large missed areas inside the retired dead-zone regions: seed 11 top half 334.12 m² (bbox `[-14.65,14.60]×[5.75,24.85]`) of 388.38 m² missed; seed 22 left strip 87.95 m² (`[-14.50,-6.40]×[-24.65,-1.80]`) and top-left 43.79 m² (`[-14.50,-3.95]×[17.25,24.85]`) of 190.24 m² missed; seed 33 bottom strip 188.32 m² (`[-14.50,14.70]×[-24.65,-11.60]`) of 196.49 m² missed. Radius 0.45 gave the same component structure and ~3–8 m² smaller missed area (start-error difference only). Decision gate: missed areas are unexplored regions adjacent to retired/dead-zone circles, so no stop condition triggered.
+  - A2: removed `dead_zones`/`open_boundary_beam_fraction` runtime/config and mission scan subscription; added `mission_core.goal_retirement` pure helper; `_fail_active_goal(viewpoint became invalid)` and zero-progress `_complete_success` now retire only the cluster's specific frontier cells plus 1 m blacklist point; removed `dead_zones` API from `frontier_core`; envelope clip unchanged. New tests: `test_goal_retirement_has_no_radial_zone`, `test_cluster_retirement_keeps_nearby_interior_goal`; config assertion `open_boundary_beam_fraction`/`dead_zones` absent.
+  - A3: xacro-expanded generated J100 `robot.urdf.xacro`; parsed all collision geometry link transforms. Max horizontal radius about `base_link` = **0.3092 m** at wheel corners `(±0.229, ±0.208) m` (chassis box corner 0.261 m; camera 0.15 m; LiDAR 0.042 m; front/rear fenders have no collision geometry). Acceptance harness default `--robot-radius` updated `0.35 → 0.31`; reference README records measurement and `433,669` reachable cells (ceil(0.31/0.05)=7 cells, same mask as 0.35); evaluator tests updated to 0.31; perfect-map coverage test still passes.
+  - `pytest -q`: **86 passed in 1.75s**; `scripts/coverage_diff.py` compiles/runs; XML xacro parse succeeded.
+- **Evidence:** `runs/coverage-diag/seed{11,22,33}-r{0.35,0.45}.{json,txt}`, `runs/coverage-diag/seed11-r0.35.txt` top components; `navsimu_ws/src/navsimu_eval/navsimu_eval/metrics.py::missed_reachable_components`; `scripts/coverage_diff.py`; `navsimu_ws/src/navsimu_explorer/test/test_{frontier_core,mission_core}.py`; `navsimu_ws/src/navsimu_eval/reference/README.md`; `/tmp/opencode/j100.urdf` parsed geometry.
+- **Next step / retest ID:** TEST-0067 — Task A4 single diagnostic seed (seed 11) with cluster-only retirement and sequential/dedicated GPU run.
 

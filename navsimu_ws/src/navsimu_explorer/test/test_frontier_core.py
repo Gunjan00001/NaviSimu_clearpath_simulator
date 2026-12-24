@@ -138,17 +138,36 @@ def test_blacklist_removes_viewpoint():
     )
 
 
-def test_dead_zone_removes_viewpoints():
-    grid, params = _open_room(), PlannerParams()
-    first = choose_goal(grid, (1.55, 1.55), params)
+def test_cluster_retirement_keeps_nearby_interior_goal():
+    # A free room with an unknown interior island has two separate frontier
+    # clusters (outer boundary and island ring) within 12 m of each other.
+    occ = np.full((50, 50), UNKNOWN, dtype=np.int8)
+    occ[5:45, 5:45] = FREE
+    occ[20:30, 20:30] = UNKNOWN
+    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
+    params = PlannerParams()
+    clusters = detect_frontiers(grid)
+    assert len(clusters) >= 2
+    first = choose_goal(grid, (1.25, 1.25), params)
     assert first is not None
-    # A dead zone covering the whole small room excludes every viewpoint.
-    assert choose_goal(
+    ignored = np.zeros(grid.occupancy.shape, dtype=bool)
+    for r, c in first.cluster.cells:
+        ignored[r, c] = True
+    second = choose_goal(
         grid,
-        (1.55, 1.55),
+        (1.25, 1.25),
         params,
-        dead_zones=[(first.viewpoint.x, first.viewpoint.y, 12.0)],
-    ) is None
+        [(first.viewpoint.x, first.viewpoint.y)],
+        ignored_frontier=ignored,
+    )
+    assert second is not None
+    assert (second.viewpoint.row, second.viewpoint.col) != (
+        first.viewpoint.row, first.viewpoint.col
+    )
+    assert math.hypot(
+        second.viewpoint.x - first.viewpoint.x,
+        second.viewpoint.y - first.viewpoint.y,
+    ) < 12.0
 
 
 def test_cleanup_lowers_thresholds():

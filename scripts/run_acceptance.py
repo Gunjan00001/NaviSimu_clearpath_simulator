@@ -173,7 +173,7 @@ def main(argv=None) -> int:
     parser.add_argument('--world', default='warehouse')
     parser.add_argument('--out-root', default='runs')
     parser.add_argument('--reference', default='navsimu_ws/src/navsimu_eval/reference/warehouse.yaml')
-    parser.add_argument('--robot-radius', type=float, default=0.35)
+    parser.add_argument('--robot-radius', type=float, default=0.31)
     parser.add_argument('--min-coverage', type=float, default=0.95)
     parser.add_argument('--max-ate-rmse', type=float, default=0.25)
     parser.add_argument('--time-limit-s', type=float, default=1800.0, help='simulated-time cap passed to the mission')

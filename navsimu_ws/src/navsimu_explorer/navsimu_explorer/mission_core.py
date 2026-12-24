@@ -125,6 +125,25 @@ class MissionFSM:
         return self.state
 
 
+def goal_retirement(
+    reason: str,
+    viewpoint_xy: tuple[float, float],
+    cluster_world_cells,
+) -> dict:
+    """Return the cluster-only retirement for an unproductive/invalid goal.
+
+    No radial dead zone is created: only the specific free frontier cells of the
+    failed/unproductive goal's cluster and the viewpoint's 1 m blacklist point.
+    ``reason`` is recorded for tests/logging only.
+    """
+    x, y = float(viewpoint_xy[0]), float(viewpoint_xy[1])
+    return {
+        "reason": str(reason),
+        "frontier_cells": tuple((float(c[0]), float(c[1])) for c in cluster_world_cells),
+        "blacklist_xy": (x, y),
+    }
+
+
 def nonfinite_beam_fraction(ranges) -> float:
     """Fraction of LiDAR beams with no finite return (INF/NaN).
 
