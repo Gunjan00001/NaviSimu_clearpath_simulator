@@ -244,6 +244,21 @@ non-empty `cuvslam_map/`, summary agrees), `collisions` (sum `n_contacts` == 0, 
 `coverage` (>= 0.95 of reference free space reachable by a 0.35 m radius robot from `(0,0)`),
 `localization` (ATE RMSE <= 0.25 m).
 
+## Non-headless Gazebo GUI (cluster visualization)
+
+The acceptance runs are headless for reliability, but the full stack can be shown in a real Gazebo GUI on the
+login-node X display (`:16.0` xrdp/VNC) via SSH X11 forwarding from the GPU node:
+
+```bash
+# from the login node X session (DISPLAY=:16.0)
+scripts/cluster/run_gui_gpu.sh 11 88 900.0
+```
+
+This copies the SSH Xauthority cookie into `/tmp`, runs `full_mission.launch.py headless:=false` inside the
+Ubuntu 24.04 Bubblewrap runtime on a chosen GPU (`CUDA_VISIBLE_DEVICES=2` by default), and opens the
+`Gazebo Sim` window on the current X display. The SSH process must stay alive for X11 forwarding; closing it
+ends the GUI session. Recorded acceptance runs remain headless and unaffected.
+
 ## Run outputs and replay visualization
 
 Every acceptance run directory contains:
