@@ -172,6 +172,7 @@ class CuVSLAMAdapter(Node):
             'use_motion_model': True,
             'use_slam': True,
             'slam_sync_mode': False,
+            'slam_planar_constraints': False,
             # Attach the IMU to the cuVSLAM rig (Multisensor RGB-D + IMU).
             # Disabled by default: cuVSLAM 17.0.1's experimental Multisensor
             # inertial pose factor quantizes each frame's preintegrated dt
@@ -239,6 +240,7 @@ class CuVSLAMAdapter(Node):
         self.use_motion_model = bool(p('use_motion_model'))
         self.use_slam = bool(p('use_slam'))
         self.slam_sync_mode = bool(p('slam_sync_mode'))
+        self.slam_planar_constraints = bool(p('slam_planar_constraints'))
         self.use_imu = bool(p('use_imu'))
         self.imu_lever_arm = bool(p('imu_lever_arm'))
         self.startup_force_enabled = bool(p('startup_force_enabled'))
@@ -498,7 +500,9 @@ class CuVSLAMAdapter(Node):
             odom_cfg.enable_observations_export = True
             odom_cfg.enable_landmarks_export = True
             slam_cfg = vslam.Tracker.SlamConfig(
-                sync_mode=self.slam_sync_mode, max_map_size=self.slam_max_map_size
+                sync_mode=self.slam_sync_mode,
+                max_map_size=self.slam_max_map_size,
+                planar_constraints=self.slam_planar_constraints,
             )
             # The release wheel's top-level package re-exports Tracker and
             # calibration types; Odometry/Slam live in cuvslam.core (pycuvslam).

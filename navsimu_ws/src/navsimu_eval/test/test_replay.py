@@ -47,3 +47,24 @@ def test_render_map_png_end_to_end(tmp_path):
     )
     out = mod.render_run(run, tmp_path / "out", no_video=True, reference=ref / "warehouse.yaml")
     assert Path(out["map_png"]).is_file() and Path(out["map_png"]).stat().st_size > 1000
+
+
+def test_error_timeseries_and_adapter_jump_parser():
+    from navsimu_eval.replay import error_timeseries, parse_adapter_jump_summary
+    import numpy as np
+    poses = np.array([[0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.5, 0.0, 0.2]])
+    gts = np.array([[0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0]])
+    ts = error_timeseries(poses, gts)
+    assert ts.shape == (2, 7)
+    assert ts[1, 2] - ts[1, 4] == 0.5
+    assert ts[1, 5] == 0.5
+    assert abs(ts[1, 6] - 0.2) < 1e-9
+    log = (
+        "[cuvslam_adapter-11] [INFO] cuVSLAM input: pairs=600 max_vo_speed=0.6 max_map_speed=0.7 vo_jumps=1 map_jumps=2\n"
+        "[cuvslam_adapter-11] [WARN] pose jump at t=12.0: vo_speed=1.5 map_speed=1.5 vo_jumps=3 map_jumps=4\n"
+        "[cuvslam_adapter-11] [INFO] cuVSLAM input: pairs=900 max_vo_speed=1.25 max_map_speed=2.5 vo_jumps=5 map_jumps=6\n"
+    )
+    parsed = parse_adapter_jump_summary(log)
+    assert parsed["vo_jumps"] == 5 and parsed["map_jumps"] == 6
+    assert parsed["max_vo_speed"] == 1.25 and parsed["max_map_speed"] == 2.5
+    assert parsed["pose_jump_warnings"] == 1

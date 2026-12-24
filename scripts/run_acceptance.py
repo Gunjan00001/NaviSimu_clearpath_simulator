@@ -71,6 +71,25 @@ def run_seed(args, seed: int, stamp: str) -> dict:
         'report': None,
         'note': '',
     }
+    bag_proc = None
+    bag_path = run_dir / 'bags' / 'sensors'
+    if args.record_bag:
+        bag_path.parent.mkdir(parents=True, exist_ok=True)
+        bag_topics = [
+            '/clock', '/navsimu/camera/rgb', '/navsimu/camera/depth',
+            '/navsimu/camera/info', '/navsimu/imu', '/tf_static',
+            '/navsimu/ground_truth/pose',
+        ]
+        bag_cmd = [
+            'ros2', 'bag', 'record', '-s', 'mcap',
+            '--storage-preset-profile', 'zstd_fast', '-o', str(bag_path),
+        ] + bag_topics
+        with open(run_dir / 'bag_record.log', 'w', encoding='utf-8') as bag_log:
+            bag_proc = subprocess.Popen(
+                bag_cmd, cwd=str(REPO_ROOT), stdout=bag_log, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        print(f'[seed {seed}] recording diagnostic bag -> {bag_path}')
     print(f'[seed {seed}] launching -> {run_dir}')
     with open(log_path, 'w', encoding='utf-8') as log_fh:
         proc = subprocess.Popen(
@@ -98,6 +117,9 @@ def run_seed(args, seed: int, stamp: str) -> dict:
                 result['note'] = f'timeout after {args.timeout_s:.0f} s without summary.json'
         finally:
             _stop_process_group(proc, signal.SIGINT, 20.0)
+            if bag_proc is not None:
+                _stop_process_group(bag_proc, signal.SIGINT, 20.0)
+                result['bag_dir'] = str(bag_path)
 
     if not result['summary_found']:
         return result
@@ -179,6 +201,7 @@ def main(argv=None) -> int:
     parser.add_argument('--time-limit-s', type=float, default=1800.0, help='simulated-time cap passed to the mission')
     parser.add_argument('--timeout-s', type=float, default=2400.0, help='wall-clock guard per seed')
     parser.add_argument('--launch-timeout-s', type=float, default=120.0)
+    parser.add_argument('--record-bag', action='store_true', help='Record diagnostic MCAP bag under run_dir/bags/sensors')
     args = parser.parse_args(argv)
     if not os.path.isabs(args.reference):
         args.reference = str(REPO_ROOT / args.reference)

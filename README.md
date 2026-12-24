@@ -259,6 +259,21 @@ Ubuntu 24.04 Bubblewrap runtime on a chosen GPU (`CUDA_VISIBLE_DEVICES=2` by def
 `Gazebo Sim` window on the current X display. The SSH process must stay alive for X11 forwarding; closing it
 ends the GUI session. Recorded acceptance runs remain headless and unaffected.
 
+### Acceptance execution (recovery rules)
+
+Submit **one** PBS job at a time with 4 CPUs; never run the three seeds concurrently on the shared node.
+The bundled PBS script runs `SEEDS="11 22 33"` sequentially in one job (walltime 24 h):
+
+```bash
+qsub -v RUN_TAG=accept-final,SEEDS="11 22 33",TIME_LIMIT=1800,TIMEOUT_S=14400 \
+  scripts/cluster/run_acceptance_gpu.pbs
+```
+
+For a diagnostic seed with an MCAP sensor bag (evaluation-only), add `RECORD_BAG=1`; bags are stored
+under `<run_dir>/bags/sensors` and are git-ignored. Long-bag replay A/B uses
+`scripts/cluster/replay_phase0.py --adapter-param KEY:=VALUE` (e.g. `slam_planar_constraints:=true`),
+writes `error_timeseries.csv`, and parses adapter `vo_jumps`/`map_jumps` counters into `stats.json`.
+
 ## Run outputs and replay visualization
 
 Every acceptance run directory contains:

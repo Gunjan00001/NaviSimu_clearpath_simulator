@@ -25,6 +25,8 @@ from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from navsimu_eval.replay import error_timeseries, parse_adapter_jump_summary
+
 
 def yaw_from_q(x, y, z, w):
     return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
@@ -84,7 +86,14 @@ def main():
     ap.add_argument('--out-dir', required=True)
     ap.add_argument('--rate', type=float, default=1.0)
     ap.add_argument('--timeout', type=float, default=240.0)
+    ap.add_argument('--adapter-param', action='append', default=[],
+                    help='Adapter ROS parameter override KEY:=VALUE (repeatable)')
     args = ap.parse_args()
+    adapter_params = []
+    for item in args.adapter_param:
+        if ':=' not in item or not item.split(':=', 1)[0]:
+            ap.error(f'--adapter-param expects KEY:=VALUE, got {item!r}')
+        adapter_params.append(item)
 
     out_dir = os.path.abspath(args.out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -99,14 +108,16 @@ def main():
     rclpy.init()
     node = Monitor()
 
+    adapter_cmd = [
+        'ros2', 'run', 'navsimu_explorer', 'cuvslam_adapter',
+        '--ros-args', '-r', '__node:=cuvslam_adapter',
+        '-p', 'use_sim_time:=true',
+        '-p', f'map_save_dir:={out_dir}',
+    ]
+    for override in adapter_params:
+        adapter_cmd.extend(['-p', override])
     adapter = subprocess.Popen(
-        [
-            'ros2', 'run', 'navsimu_explorer', 'cuvslam_adapter',
-            '--ros-args', '-r', '__node:=cuvslam_adapter',
-            '-p', 'use_sim_time:=true',
-            '-p', f'map_save_dir:={out_dir}',
-        ],
-        stdout=adapter_log, stderr=subprocess.STDOUT, env=env,
+        adapter_cmd, stdout=adapter_log, stderr=subprocess.STDOUT, env=env,
     )
     # The rosbag2 player can publish the one-shot /tf_static samples before
     # DDS discovery completes with the adapter. Republish the recorded static
@@ -220,25 +231,25 @@ def main():
     yaw_final_err = None
     first_pose = None
     last_pose = None
-    if len(poses) > 1 and len(gts) > 5:
-        order = np.argsort(gts[:, 0], kind='stable')
-        gts = gts[order]
-        keep = np.concatenate(([True], np.diff(gts[:, 0]) > 1e-9))
-        gts = gts[keep]
-        sel = (poses[:, 0] >= gts[0, 0]) & (poses[:, 0] <= gts[-1, 0])
-        p = poses[sel]
-        if len(p) > 1:
-            gx = np.interp(p[:, 0], gts[:, 0], gts[:, 1])
-            gy = np.interp(p[:, 0], gts[:, 0], gts[:, 2])
-            gyaw = np.interp(p[:, 0], gts[:, 0], gts[:, 4])
-            err = np.hypot(p[:, 1] - gx, p[:, 2] - gy)
-            ate = float(np.sqrt(np.mean(err ** 2)))
-            final_err = float(err[-1])
-            max_err = float(np.max(err))
-            yaw_final_err = float(p[-1, 4] - gyaw[-1])
+    ts_frame = error_timeseries(poses, gts)
+    ts_path = os.path.join(out_dir, 'error_timeseries.csv')
+    with open(ts_path, 'w', encoding='utf-8', newline='') as fh:
+        fh.write('t_sim,est_x,est_y,gt_x,gt_y,error_m,yaw_error_rad\n')
+        for row in ts_frame:
+            fh.write(','.join(f'{float(v):.6f}' for v in row) + '\n')
+    if len(ts_frame):
+        err = ts_frame[:, 5]
+        ate = float(np.sqrt(np.mean(err ** 2)))
+        final_err = float(err[-1])
+        max_err = float(np.max(err))
+        yaw_final_err = float(ts_frame[-1, 6])
     if len(poses):
         first_pose = [round(float(v), 4) for v in poses[0]]
         last_pose = [round(float(v), 4) for v in poses[-1]]
+
+    with open(adapter_log_path, 'r', encoding='utf-8', errors='replace') as fh:
+        adapter_text = fh.read()
+    adapter_diag = parse_adapter_jump_summary(adapter_text)
 
     map_dir = os.path.join(out_dir, 'cuvslam_map')
     map_files = []
@@ -258,6 +269,13 @@ def main():
         'fraction_tracking_after_first_tracking': round(frac_tracking_after, 4),
         'n_poses': int(len(poses)),
         'n_gt': int(len(gts)),
+        'adapter_params': list(adapter_params),
+        'adapter_vo_jumps': adapter_diag['vo_jumps'],
+        'adapter_map_jumps': adapter_diag['map_jumps'],
+        'adapter_max_vo_speed': adapter_diag['max_vo_speed'],
+        'adapter_max_map_speed': adapter_diag['max_map_speed'],
+        'adapter_pose_jump_warnings': adapter_diag['pose_jump_warnings'],
+        'error_timeseries': ts_path,
         'first_pose': first_pose,
         'last_pose': last_pose,
         'ate_rmse_m_raw': None if ate is None else round(ate, 4),

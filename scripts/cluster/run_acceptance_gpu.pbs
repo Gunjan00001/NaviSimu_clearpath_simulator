@@ -2,9 +2,12 @@
 #PBS -N navsimu-accept
 #PBS -q gpu
 #PBS -l select=1:ncpus=4:ngpus=1:mem=16gb
-#PBS -l walltime=12:00:00
+#PBS -l walltime=24:00:00
 #PBS -j oe
-# Submit from the repository root: qsub -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
+# Submit ONE job at a time (never three concurrent seeds on the shared node).
+# SEEDS defaults to "11 22 33" and runs sequentially inside this job; 4 CPUs are
+# requested. Submit from the repository root:
+#   qsub -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
 # If the node has fewer than 4 free CPUs, override the resource request with e.g.
 #   qsub -l select=1:ncpus=3:ngpus=1:mem=16gb -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
 set -u
@@ -22,8 +25,12 @@ export CUDA_VISIBLE_DEVICES="$GPU"
 export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID"
 export NAVSIMU_ROS_DOMAIN_ID="${NAVSIMU_ROS_DOMAIN_ID:-85}"
 export NAVSIMU_GZ_PARTITION="${NAVSIMU_GZ_PARTITION:-navsimu_gpu_acc}"
+# Seeds are run sequentially inside this one job (never submit three concurrent
+# seeds on the shared node). Set RECORD_BAG=1 only for a diagnostic long bag.
+BAG_OPT=""
+if [ "${RECORD_BAG:-0}" = "1" ]; then BAG_OPT="--record-bag"; fi
 timeout 42600 "$PROJECT/scripts/cluster/bwrap_exec.sh" \
-  python scripts/run_acceptance.py --seeds "${SEEDS:-11 22 33}" \
+  python scripts/run_acceptance.py --seeds "${SEEDS:-11 22 33}" $BAG_OPT \
   --time-limit-s "${TIME_LIMIT:-1800}" --timeout-s "${TIMEOUT_S:-14400}" \
   --launch-timeout-s 300 --out-root "runs/acceptance-$TAG/runs"
 RC=$?

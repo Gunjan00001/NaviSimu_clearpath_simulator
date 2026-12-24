@@ -164,3 +164,14 @@ def test_lifecycle_manager_is_top_level_and_lists_all_nav2_nodes():
         "bt_navigator",
         "collision_monitor",
     }
+
+
+def test_cuvslam_config_exposes_planar_constraint_switch():
+    p = yaml.safe_load((CONFIG / "cuvslam.yaml").read_text(encoding="utf-8"))
+    params = p["cuvslam_adapter"]["ros__parameters"]
+    assert params["use_imu"] is False
+    assert params["use_slam"] is True
+    assert params["slam_sync_mode"] is False
+    assert params["slam_planar_constraints"] is False
+    assert params["async_sba"] is True
+    assert params["use_motion_model"] is True

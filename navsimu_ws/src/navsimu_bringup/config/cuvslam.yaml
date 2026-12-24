@@ -31,6 +31,10 @@ cuvslam_adapter:
     use_motion_model: true
     use_slam: true
     slam_sync_mode: false
+    # cuVSLAM Slam.Config.planar_constraints (exposed by 17.0.1; default off).
+    # Candidate for long-run planar pose-graph constraint validation by replay
+    # before changing the production value.
+    slam_planar_constraints: false
     # cuVSLAM 17.0.1 Multisensor mode runs RGB-D-only: its experimental
     # RGB-D + IMU inertial factor does not account for the timing phase
     # between 30 Hz frames and 100 Hz IMU samples, producing per-frame
