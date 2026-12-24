@@ -29,7 +29,7 @@ _Last updated: 2026-12-23_
 | Result | Count |
 |---|---|
 | PASS | 14 |
-| FAIL | 46 |
+| FAIL | 47 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -102,6 +102,7 @@ _Last updated: 2026-12-23_
 | TEST-0062 | 2026-12-23 | d151832 | `jiit-gpu01` PBS jobs 22581/22582/22583, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 17 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with envelope clip + INF zones + 60 s recovery | FAIL (aborted ~14:31 UTC: s11/s33 healthy, 0 collisions/losses, coverage 68%/56%; s22 cuVSLAM RGB-D odometry glitched at sim 235–260 with 8 VO jump frames up to 4.64 m/s while facing the flat grey solid shelf box at (8.86,7.06), drifting 2.2 m from GT and stalling; fixed with textured PBR solid visuals in 8dc67c2) |
 | TEST-0063 | 2026-12-23 | 8dc67c2 | `jiit-gpu01` PBS jobs 22587/22588/22589, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 18 startup (aborted) | PBR textured solid visuals | FAIL (aborted during startup ~15:02 UTC: Gazebo warned `XML Element[diffuse_map] ... not defined` under `material/pbr/metal`; SDF metal workflow requires `albedo_map`, so boxes remained flat grey; fixed 0eae2ad) |
 | TEST-0064 | 2026-12-23 | 0eae2ad | `jiit-gpu01` PBS jobs 22591/22592/22593, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 19 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with textured shelf visuals + renderer tooling | FAIL (aborted ~17:38 UTC: 0 collisions, 0 VO jumps, 0 tracking losses initially then load losses recovered; live pose errors grew to s11 slam 0.85 m/VO 0.17 m, s22 0.35 m, s33 slam 0.37 m/VO 1.16 m by sim 360–512 — periodic checker on all boxes caused visual aliasing/drift and wrong loop closures; unique non-periodic per-box PBR textures in 02a32ad) |
+| TEST-0065 | 2026-12-23/24 | 02a32ad (+e28c452/bf4078d) | `jiit-gpu01` PBS jobs 22596/22597/22598, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 20 seeds 11/22/33 complete 1800 s cap | Final run after unique PBR shelf textures + envelope/INF zones + renderer outputs | FAIL (all 3 FINISHED, 0 collisions, maps saved, map.png+replay.mp4 generated; coverage 64.18%/82.45%/81.88% <95%, ATE 0.620/0.783/0.395 m >0.25 due long-run drift/loop closures and dead-zone coverage plateaus; v0.1.0 not tagged; outputs archived docs/acceptance/attempt20) |
 
 ## Entry template
 
@@ -1315,4 +1316,24 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** `solid_visuals` generated one 128×64 periodic checker PNG and applied the same repeating pattern to every shelf/barrier visual box. Camera frame showed regular vertical checker stripes on the close-up rack and identical pattern on every box; periodic/identical visual structure causes ambiguous feature correspondences in cuVSLAM RGB-D tracking, giving odometry drift (~0.3–1.2 m over 360–510 s) and wrong SLAM loop-closure corrections (e.g., s11 0.85 m map error vs 0.17 m VO). Flat grey boxes avoided drift but caused catastrophic VO jumps on close-up (TEST-0062); periodic checker fixes jumps but aliases; need unique non-periodic texture per object.
 - **Cause / fix (`02a32ad`):** `solid_visuals.py`: replaced checker with `_texture_rgb(seed)` generating 128×128 unique non-periodic random colored blocks + small speckles + per-pixel noise; `write_feature_textures(directory, count=24)` writes 24 unique textures; `add_solid_shelf_visuals(..., texture_uris=...)` assigns a different texture URI per included shelf/barrier (modulo count); `sim.launch.py` generates the 24 PNGs into each run's `clearpath_setup/worlds/` and passes URIs. Test updated to require two different texture files/URIs. 84 pytest pass. Attempt 20 launched as jobs 22596/22597/22598.
 - **Next step / retest ID:** TEST-0065 — acceptance attempt 20 with commit 02a32ad.
+
+### TEST-0065 — Acceptance attempt 20 seeds 11/22/33: final run (FAIL: coverage and localization gates)
+
+- **Date (UTC):** 2026-12-23/24 (jobs started 2026-12-23 17:38 UTC; completed 2026-12-24)
+- **Result:** FAIL (all seeds FINISHED/0 collisions/maps saved/map+replay produced, but coverage <95% and ATE >0.25 m; `v0.1.0` not tagged)
+- **Commit:** 02a32ad (unique 24-texture PBR shelf visuals) + e28c452 (map/replay renderer + harness artifact gate) + bf4078d docs. PBS jobs 22596 (seed 11), 22597 (seed 22), 22598 (seed 33), domains 91/92/93, 1 cpu / 1 gpu / 16 GB each.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** Task 8 acceptance seeds 11/22/33 attempt 20 (final run per user)
+- **Retest of:** TEST-0064
+- **Command / check:** `qsub -l select=1:ncpus=1:ngpus=1:mem=16gb -v RUN_TAG=accept20-s<S>,SEEDS=<S>,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=9<S>,NAVSIMU_GZ_PARTITION=navsimu_gpu_acc20s<S> ... scripts/cluster/run_acceptance_gpu.pbs` for S=11/22/33; evaluator `ros2 run navsimu_eval evaluate <run_dir> --reference ... --robot-radius 0.35 --min-coverage 0.95 --max-ate-rmse 0.25`.
+- **Expected:** Three seeds pass all hard gates: FINISHED, coverage ≥95% of reference reachable free area, 0 collisions, both maps saved/loadable, ATE RMSE ≤0.25 m, plus required map.png/replay.mp4 deliverables.
+- **Actual:** All three seeds reached `FINISHED`, saved both maps, had 0 collisions, and produced `map.png` + `replay.mp4` via the acceptance harness. Gate results:
+  - **seed 11:** FINISHED, sim 772.899 s, path 276.735 m, coverage **0.641771** (fail <0.95), ATE RMSE **0.619611 m** (fail >0.25), collisions 0, tracking losses 5, maps occupancy/cuvslam true; jump warnings 6 (VO jumps 0; map loop-closure corrections).
+  - **seed 22:** FINISHED, sim 1350.0 s, path 431.023 m, coverage **0.824534** (fail), ATE RMSE **0.782785 m** (fail), collisions 0, tracking losses 62, maps both true; 38 jump warnings (2 VO jumps, many map corrections under extreme shared-node load).
+  - **seed 33:** FINISHED, sim 937.101 s, path 319.557 m, coverage **0.818763** (fail), ATE RMSE **0.395428 m** (fail), collisions 0, tracking losses 11, maps both true; 7 map-side jump warnings (VO jumps 0).
+  - Occupancy/map scores: occupied F1 0.096/0.125/0.077; true positives 1526/1693/1337; reachable_free_cells 433669.
+- **Evidence:** `runs/acceptance-accept20-s{11,22,33}/runs/*/{launch.log,map.pgm,map.yaml,map.png,replay.mp4,summary.json,report.json,trajectory.csv,cuvslam_map,collisions.csv,ground_truth.csv}`; archived required outputs under `docs/acceptance/attempt20/seed{11,22,33}/` with `docs/acceptance/attempt20/README.md` and native-map checksums. Renderer verified on all three final runs and inside the harness (`render.log`).
+- **Cause / diagnosis:** (1) Coverage plateaued below 95% because the 12 m no-frontier dead zones (added for invalid/zero-progress viewpoints) retired large perimeter regions (zones counts 2/5/4 on s11/s22/s33); probe coverage maps showed unexplored left strip/top-left/top pockets, and goals in those zones were skipped even though they included legitimate reachable frontier cells. (2) Long-run localization ATE exceeded 0.25 m: live pose checks at ~500 s were centimetre-accurate after the unique texture fix, but over 770–1350 sim s under shared-node stalls and loop closures the map pose accumulated 0.40–0.78 m error (map-side jumps dominate; s22 also had 2 VO jumps and 62 transient tracking losses). (3) The acceptance harness default `--robot-radius 0.35` expands reachable mask to 433,669 cells vs probe radius 0.45 (412,993), further lowering measured coverage.
+- **Not completed / remaining work:** `v0.1.0` intentionally not tagged; no new runs started after attempt 20 per user instruction. Remaining fixes would be: tune dead-zone radius/scope or retire only the specific open-boundary unknown component (not valid perimeter frontiers), and add long-run cuVSLAM drift/loop-closure handling (or improved SLAM settings/validation) to keep ATE ≤0.25 m for 1800 s, then rerun three clean seeds.
+- **Next step / retest ID:** none started (final run for now).
 

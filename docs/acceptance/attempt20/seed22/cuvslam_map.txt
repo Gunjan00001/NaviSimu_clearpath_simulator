@@ -1,0 +1,5 @@
+Native cuVSLAM map directory is retained in the local run directory (too large for GitHub): runs/acceptance-accept20-s22/runs/acceptance-20261223T173801Z-seed22/cuvslam_map
+Files:
+data.mdb 429568000 bytes
+SHA256:
+2be6109916aed04563e1b68872415104ebabdef0f3aab82c2a2f250d08388e45  runs/acceptance-accept20-s22/runs/acceptance-20261223T173801Z-seed22/cuvslam_map/data.mdb

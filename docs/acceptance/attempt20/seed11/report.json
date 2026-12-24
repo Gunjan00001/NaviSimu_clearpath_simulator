@@ -1,0 +1,53 @@
+{
+  "gates": [
+    {
+      "detail": "exit_reason=FINISHED",
+      "name": "termination",
+      "passed": true,
+      "threshold": "FINISHED",
+      "value": "FINISHED"
+    },
+    {
+      "name": "maps_saved",
+      "passed": true,
+      "threshold": "both loadable",
+      "value": {
+        "cuvslam": true,
+        "occupancy": true
+      }
+    },
+    {
+      "name": "collisions",
+      "passed": true,
+      "threshold": 0,
+      "value": 0
+    },
+    {
+      "name": "coverage",
+      "passed": false,
+      "threshold": 0.95,
+      "value": 0.641771
+    },
+    {
+      "name": "localization",
+      "passed": false,
+      "threshold": 0.25,
+      "value": 0.619611
+    }
+  ],
+  "metrics": {
+    "ate_rmse_m": 0.619611,
+    "collisions": 0,
+    "coverage": 0.641771,
+    "false_negatives": 20523,
+    "false_positives": 8248,
+    "occupied_f1": 0.095905,
+    "occupied_iou": 0.050368,
+    "occupied_precision": 0.156129,
+    "occupied_recall": 0.069209,
+    "reachable_free_cells": 433669,
+    "terminal_state": "FINISHED",
+    "true_positives": 1526
+  },
+  "passed": false
+}
