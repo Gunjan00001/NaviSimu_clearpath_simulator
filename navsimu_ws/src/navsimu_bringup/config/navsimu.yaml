@@ -37,8 +37,9 @@ mission_node:
     loc_pose_max_age_s: 0.5
     status_publish_period_s: 1.0
     # Simulated-time wait for the async cuVSLAM save_map service reply; the
-    # adapter waits up to 1200 s wall for the native map database copy.
-    save_map_timeout_s: 300.0
+    # adapter waits up to 3600 s wall for the native map database copy
+    # (extended from 300/1200 after TEST-0067 save-map timeout).
+    save_map_timeout_s: 600.0
     map_topic: /map
     loc_status_topic: /navsimu/localization/status
     slam_pose_topic: /navsimu/localization/slam_pose

@@ -29,7 +29,7 @@ _Last updated: 2026-12-23_
 | Result | Count |
 |---|---|
 | PASS | 15 |
-| FAIL | 47 |
+| FAIL | 48 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -104,6 +104,7 @@ _Last updated: 2026-12-23_
 | TEST-0064 | 2026-12-23 | 0eae2ad | `jiit-gpu01` PBS jobs 22591/22592/22593, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 19 seeds 11/22/33 simultaneous, 1800 s cap | Full warehouse runs with textured shelf visuals + renderer tooling | FAIL (aborted ~17:38 UTC: 0 collisions, 0 VO jumps, 0 tracking losses initially then load losses recovered; live pose errors grew to s11 slam 0.85 m/VO 0.17 m, s22 0.35 m, s33 slam 0.37 m/VO 1.16 m by sim 360–512 — periodic checker on all boxes caused visual aliasing/drift and wrong loop closures; unique non-periodic per-box PBR textures in 02a32ad) |
 | TEST-0065 | 2026-12-23/24 | 02a32ad (+e28c452/bf4078d) | `jiit-gpu01` PBS jobs 22596/22597/22598, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 20 seeds 11/22/33 complete 1800 s cap | Final run after unique PBR shelf textures + envelope/INF zones + renderer outputs | FAIL (all 3 FINISHED, 0 collisions, maps saved, map.png+replay.mp4 generated; coverage 64.18%/82.45%/81.88% <95%, ATE 0.620/0.783/0.395 m >0.25 due long-run drift/loop closures and dead-zone coverage plateaus; v0.1.0 not tagged; outputs archived docs/acceptance/attempt20) |
 | TEST-0066 | 2026-12-24 | 29ca0b0 (working tree A1–A3) | login node `jiit-master`, repo-local pixi Python 3.12 (pure logic/offline only) | Recovery A1–A3: coverage diff, cluster-only retirement, physical footprint radius | Pure-logic/config checks and attempt-20 coverage diagnostic | PASS (86 pytest; attempt-20 missed components are large unexplored regions inside retired radial dead-zone circles; dead-zone API removed; physical footprint 0.3092 m -> evaluator default 0.31 m, same 7-cell 433,669-cell mask) |
+| TEST-0067 | 2026-12-24 | 9ef9e98/08b6a80 (A4) | `jiit-gpu01` PBS job 22696 (3 cpu/1 gpu; 4th cpu unavailable), Ubuntu 24.04 rootfs, A100 | Recovery A4 single diagnostic seed 11, 1800 s cap | Cluster-only retirement + envelope + radius 0.31 | FAIL (INCOMPLETE at sim 1800: coverage 82.22% <95%, ATE 1.925 m >0.25, 34 losses/30 map jumps, save_map timed out at 1200 s wall with 471 MB DB; 0 collisions, occupancy map saved; coverage improved from 64% attempt20 but still 22% short) |
 
 ## Entry template
 
@@ -1354,4 +1355,19 @@ Copy this block for every new test attempt and add a row to the index and summar
   - `pytest -q`: **86 passed in 1.75s**; `scripts/coverage_diff.py` compiles/runs; XML xacro parse succeeded.
 - **Evidence:** `runs/coverage-diag/seed{11,22,33}-r{0.35,0.45}.{json,txt}`, `runs/coverage-diag/seed11-r0.35.txt` top components; `navsimu_ws/src/navsimu_eval/navsimu_eval/metrics.py::missed_reachable_components`; `scripts/coverage_diff.py`; `navsimu_ws/src/navsimu_explorer/test/test_{frontier_core,mission_core}.py`; `navsimu_ws/src/navsimu_eval/reference/README.md`; `/tmp/opencode/j100.urdf` parsed geometry.
 - **Next step / retest ID:** TEST-0067 — Task A4 single diagnostic seed (seed 11) with cluster-only retirement and sequential/dedicated GPU run.
+
+### TEST-0067 — Recovery A4 single diagnostic seed 11 (FAIL: INCOMPLETE; coverage 82.2%, ATE 1.925 m, save timeout)
+
+- **Date (UTC):** 2026-12-24
+- **Result:** FAIL (INCOMPLETE at simulated deadline; coverage/localization/maps gates failed; diagnostic only)
+- **Commit:** 9ef9e98 (A1–A3) + 08b6a80 (B2 tooling). PBS job 22696 (single job, 3 CPUs/1 GPU because GPU node had 3 free CPUs; no other NaviSimu jobs), domain 84, partition navsimu_gpu_reca4s11.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100
+- **Plan area / phase:** `docs/plan-acceptance-recovery.md` Task A4 (Workstream A recovery check)
+- **Command / check:** `qsub -l select=1:ncpus=3:ngpus=1:mem=16gb -v RUN_TAG=accept-rec-a4-s11,SEEDS=11,TIME_LIMIT=1800,TIMEOUT_S=40000,NAVSIMU_ROS_DOMAIN_ID=84,NAVSIMU_GZ_PARTITION=navsimu_gpu_reca4s11 scripts/cluster/run_acceptance_gpu.pbs`; evaluator default radius now 0.31.
+- **Expected:** FINISHED, 0 collisions, maps saved, coverage ≥95%, ATE ≤0.25 m, required map/replay outputs.
+- **Actual:** `INCOMPLETE` at simulated deadline (`sim_duration_s=2081.1`, 1800 s deadline + ~281 s in SAVE); 0 collisions; occupancy map saved/loadable (`map.png`/`replay.mp4` produced); **cuvslam map save timed out** at 1200 s wall (471 MB `data.mdb`; `cuvslam_error="save_map timed out after 1200.0s"`). Coverage **0.822182** (<0.95) with occupied F1 0.0121; missed components: east strip x∈[9.05,14.60],y∈[5.25,24.75] 63.27 m²; x∈[3.90,14.65],y∈[-14.30,3.85] 51.54 m²; x∈[2.00,4.35],y∈[-23.10,-6.10] 20.02 m²; plus lower-east 12.68/11.73 m². Localization **ATE RMSE 1.924917 m** (>0.25), tracking losses 34, 31 pose-jump warnings (`vo_jumps=3`, `map_jumps=30`), map pose drifted from VO by ~4.5 m at end (`vo=(-4.693,16.929) vs map=(-9.14,15.266)`), `max_img_gap=3.558 s`, 63 RGB drops/0 depth drops, 61500 frame pairs. Radial dead zones were removed (`blacklisted_viewpoints` 22 ordinary 1 m entries, no zones). Zero-second save waits diagnosed simultaneously.
+- **Evidence:** `runs/acceptance-accept-rec-a4-s11/runs/acceptance-20261224T115924Z-seed11/{launch.log,summary.json,report.json,map.pgm,map.yaml,map.png,replay.mp4,cuvslam_map/data.mdb}`; `runs/coverage-diag/recovery-a4-seed11-r0.31.json`; `runs/acceptance-accept-rec-a4-s11.stdout`; 88 pytest pass.
+- **Cause / diagnosis:** Cluster-only retirement improved coverage from 64% to 82% but 1800 s was still exhausted before the east-side interior was covered; ATE is dominated by long-run SLAM map-pose jump/drift (30 map jumps, VO drift only 3 jumps survive, map-vs-VO separation ~4.5 m), confirming B2 replay/planar-constraint work is needed; 471 MB DB save exceeded hard-coded 1200 s wall at RTF ~0.25 under shared load. Also mission `sim_duration_s` includes post-deadline SAVE wait, not extra exploration time.
+- **Fix:** `save_map_timeout_s` extended 1200→3600 s wall (adapter/default) and 300→600 s sim (mission) with design note. Proceed to B2.1: capture a representative long MCAP bag and test supported cuVSLAM settings (planar constraints exposed by 17.0.1 API) before final sequential acceptance.
+- **Next step / retest ID:** TEST-0068 — B2.1 diagnostic bag capture run (seed 11, `RECORD_BAG=1`).
 

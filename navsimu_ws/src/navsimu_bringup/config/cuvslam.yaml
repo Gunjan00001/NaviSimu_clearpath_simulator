@@ -47,8 +47,9 @@ cuvslam_adapter:
     # short diagnostic replays).
     cuvslam_verbosity: 0
     diag_state_csv: ''
-    # Wall-clock wait for the async save_map callback (large acceptance DBs).
-    save_map_timeout_s: 1200.0
+    # Wall-clock wait for the async save_map callback. A 61k-frame recovery
+    # run (471 MB mdb) exceeded 1200 s on the shared node (TEST-0067).
+    save_map_timeout_s: 3600.0
     # Refresh map->odom->base_link between camera frames (sim seconds) so
     # scan-time TF lookups are bracketed.
     tf_refresh_period_s: 0.02

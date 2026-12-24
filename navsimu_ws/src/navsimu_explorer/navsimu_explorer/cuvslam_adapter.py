@@ -207,7 +207,7 @@ class CuVSLAMAdapter(Node):
             # Wall-clock wait for cuVSLAM's async save_map callback; saving the
             # SLAM DB can take >10 s on a loaded node. Tracking continues on
             # another executor thread while this service callback waits.
-            'save_map_timeout_s': 1200.0,
+            'save_map_timeout_s': 3600.0,
             'min_imu_samples_before_first_frame': 0,
             # Wall-clock grace period to wait for IMU samples covering a camera
             # frame before processing it anyway (protects against a stalled IMU).
