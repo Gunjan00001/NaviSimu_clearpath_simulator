@@ -68,3 +68,22 @@ def test_error_timeseries_and_adapter_jump_parser():
     assert parsed["vo_jumps"] == 5 and parsed["map_jumps"] == 6
     assert parsed["max_vo_speed"] == 1.25 and parsed["max_map_speed"] == 2.5
     assert parsed["pose_jump_warnings"] == 1
+
+
+def test_acceptance_harness_is_non_headless_and_requires_display(monkeypatch, capsys):
+    import types
+    script = REPO_ROOT / "scripts" / "run_acceptance.py"
+    spec = importlib.util.spec_from_file_location("run_acceptance", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    args = types.SimpleNamespace(
+        world="warehouse", time_limit_s=1800, out_root="runs", headless=False
+    )
+    cmd = mod.build_launch_cmd(args, 11, Path("/tmp/seed11"))
+    assert "headless:=false" in cmd and "headless:=true" not in cmd
+    args.headless = True
+    assert "headless:=true" in mod.build_launch_cmd(args, 11, Path("/tmp/seed11"))
+    monkeypatch.delenv("DISPLAY", raising=False)
+    rc = mod.main(["--seeds", "11"])
+    captured = capsys.readouterr()
+    assert rc == 2 and "DISPLAY" in captured.err

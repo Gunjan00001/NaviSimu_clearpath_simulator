@@ -41,19 +41,14 @@ def _stop_process_group(proc: subprocess.Popen, sig: int, wait_s: float) -> None
             pass
 
 
-def run_seed(args, seed: int, stamp: str) -> dict:
-    out_root = Path(args.out_root)
-    if not out_root.is_absolute():
-        out_root = REPO_ROOT / out_root
-    run_dir = out_root / f'acceptance-{stamp}-seed{seed}'
-    run_dir.mkdir(parents=True, exist_ok=False)
-    log_path = run_dir / 'launch.log'
-    cmd = [
+def build_launch_cmd(args, seed: int, run_dir: Path) -> list[str]:
+    """Build the full_mission launch command. Defaults to non-headless (GUI)."""
+    return [
         'ros2',
         'launch',
         'navsimu_bringup',
         'full_mission.launch.py',
-        'headless:=true',
+        f'headless:={str(bool(getattr(args, "headless", False))).lower()}',
         f'world:={args.world}',
         f'seed:={seed}',
         f'run_dir:={run_dir}',
@@ -61,6 +56,16 @@ def run_seed(args, seed: int, stamp: str) -> dict:
         'record_eval:=true',
         f'time_limit_s:={args.time_limit_s}',
     ]
+
+
+def run_seed(args, seed: int, stamp: str) -> dict:
+    out_root = Path(args.out_root)
+    if not out_root.is_absolute():
+        out_root = REPO_ROOT / out_root
+    run_dir = out_root / f'acceptance-{stamp}-seed{seed}'
+    run_dir.mkdir(parents=True, exist_ok=False)
+    log_path = run_dir / 'launch.log'
+    cmd = build_launch_cmd(args, seed, run_dir)
     result = {
         'seed': seed,
         'run_dir': str(run_dir),
@@ -202,7 +207,18 @@ def main(argv=None) -> int:
     parser.add_argument('--timeout-s', type=float, default=2400.0, help='wall-clock guard per seed')
     parser.add_argument('--launch-timeout-s', type=float, default=120.0)
     parser.add_argument('--record-bag', action='store_true', help='Record diagnostic MCAP bag under run_dir/bags/sensors')
+    parser.add_argument(
+        '--headless', action='store_true',
+        help='Legacy headless mode. Acceptance policy requires non-headless (GUI) simulations; use only for diagnostics.',
+    )
     args = parser.parse_args(argv)
+    if not args.headless and not os.environ.get('DISPLAY'):
+        print(
+            'BLOCKED: non-headless simulation requires DISPLAY (launch over the SSH X11 GUI path; '
+            'see scripts/cluster/run_acceptance_gui.sh).',
+            file=sys.stderr,
+        )
+        return 2
     if not os.path.isabs(args.reference):
         args.reference = str(REPO_ROOT / args.reference)
     if Path(args.reference).name == 'warehouse.yaml' and not Path(args.reference).is_file():

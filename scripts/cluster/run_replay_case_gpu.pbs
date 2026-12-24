@@ -1,0 +1,48 @@
+#!/bin/bash
+#PBS -N navsimu-replay
+#PBS -q gpu
+#PBS -l select=1:ncpus=2:ngpus=1:mem=16gb
+#PBS -l walltime=00:30:00
+#PBS -j oe
+# Run one cuVSLAM bag replay case (diagnostic, no Gazebo).
+# Required env: RUN_TAG, BAG_PATH. Optional: REPLAY_RATE (1.0),
+# REPLAY_TIMEOUT_S (3600), ADAPTER_PARAMS (space-separated KEY:=VALUE),
+# SKIP_SAVE_MAP (1), NAVSIMU_ROS_DOMAIN_ID (87), NAVSIMU_GZ_PARTITION.
+set -u
+PROJECT="${NAVSIMU_PROJECT:-${PBS_O_WORKDIR:-$(pwd)}}"
+TAG="${RUN_TAG:?set RUN_TAG}"
+BAG="${BAG_PATH:?set BAG_PATH}"
+RATE="${REPLAY_RATE:-1.0}"
+REPLAY_TIMEOUT="${REPLAY_TIMEOUT_S:-3600}"
+OUT="$PROJECT/runs/replay-matrix/$TAG"
+mkdir -p "$OUT"
+exec > "$OUT/gpu.log" 2>&1
+unset CUDA_VISIBLE_DEVICES
+echo "HOST=$(hostname) DATE=$(date -u) JOB=$PBS_JOBID PROJECT=$PROJECT TAG=$TAG"
+echo "BAG=$BAG RATE=$RATE TIMEOUT=$REPLAY_TIMEOUT PARAMS=${ADAPTER_PARAMS:-} SKIP_SAVE_MAP=${SKIP_SAVE_MAP:-0}"
+GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+  | awk -F', ' '$2 < 30000 {print $1, $2, $3}' | sort -k3,3n -k2,2n | head -1 | awk '{print $1}')
+if [ -z "$GPU" ]; then GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+  | sort -t, -k3,3n -k2,2n | head -1 | cut -d, -f1); fi
+echo "GPU_SELECTED=$GPU"
+export CUDA_VISIBLE_DEVICES="$GPU"
+export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID"
+export NAVSIMU_ROS_DOMAIN_ID="${NAVSIMU_ROS_DOMAIN_ID:-87}"
+export NAVSIMU_GZ_PARTITION="${NAVSIMU_GZ_PARTITION:-navsimu_gpu_replay}"
+PARAM_ARGS=""
+for p in ${ADAPTER_PARAMS:-}; do PARAM_ARGS="$PARAM_ARGS --adapter-param '$p'"; done
+SAVE_ARG=""
+if [ "${SKIP_SAVE_MAP:-0}" = "1" ]; then SAVE_ARG="--skip-save-map"; fi
+SEG_ARGS=""
+if [ -n "${START_OFFSET:-}" ]; then SEG_ARGS="$SEG_ARGS --start-offset ${START_OFFSET}"; fi
+if [ -n "${PLAYBACK_DURATION:-}" ]; then SEG_ARGS="$SEG_ARGS --playback-duration ${PLAYBACK_DURATION}"; fi
+T0=$(date +%s)
+timeout $((REPLAY_TIMEOUT + 60)) "$PROJECT/scripts/cluster/bwrap_exec.sh" \
+  "python scripts/cluster/replay_phase0.py --bag '$BAG' --out-dir '$OUT' --rate $RATE --timeout $REPLAY_TIMEOUT $PARAM_ARGS $SAVE_ARG $SEG_ARGS" \
+  > "$OUT/runner.log" 2>&1
+RC=$?
+T1=$(date +%s)
+echo "REPLAY_EXIT=$RC WALL_S=$((T1-T0))"
+tail -40 "$OUT/runner.log" | cut -c1-240
+rm -rf "$NAVSIMU_NVLIB"
+echo "CASE_DONE $(date -u)"

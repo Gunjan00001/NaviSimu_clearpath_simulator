@@ -2,7 +2,7 @@
 
 A wheeled Clearpath robot starts at the centre of a simulated warehouse with no map, explores every reachable area using only its sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
 
-**Status (branch `build/foundation`):** NaviSimu implements the full warehouse exploration stack: Gazebo Harmonic + Clearpath J100 sensor overlay, cuVSLAM 17.0.1 RGB-D-only localization with startup-keyframe gate, custom LiDAR occupancy mapper, frontier/mission planner with dead-zone/INF-boundary retirement, Nav2 RotationShim+DWB control and collision safety chain, offline evaluator, and final map/replay rendering. **Verified on this cluster:** 84 unit/config tests pass; full-stack runs exercise the real robot stack on GPU; `failure.md` records every failure and fix through TEST-0064, and `CHANGELOG.md` summarizes all engineering changes. **Latest attempt (20, final run for now):** all three seeds `FINISHED`, 0 collisions, both maps saved, and produced required `map.png`/`replay.mp4`, but failed coverage (64.2%/82.5%/81.9% vs ≥95%) and localization (ATE 0.620/0.783/0.395 m vs ≤0.25 m); see `docs/acceptance/attempt20/README.md` and `failure.md` TEST-0065. `v0.1.0` is therefore **not tagged yet**.
+**Status (branch `build/foundation`):** NaviSimu implements the full warehouse exploration stack: Gazebo Harmonic + Clearpath J100 sensor overlay, cuVSLAM 17.0.1 RGB-D-only localization with startup-keyframe gate, custom LiDAR occupancy mapper, frontier/mission planner with cluster-only retirement and warehouse-envelope clipping, Nav2 RotationShim+DWB control and collision safety chain, offline evaluator, and final map/replay rendering. **Verified on this cluster:** 89 unit/config tests pass; full-stack runs exercise the real robot stack on GPU; `failure.md` records every failure and fix through TEST-0070, and `CHANGELOG.md` summarizes all engineering changes. **Latest acceptance result (attempt 20, archived):** all three seeds `FINISHED`, 0 collisions, both maps saved, and required `map.png`/`replay.mp4`, but failed coverage (64.2%/82.5%/81.9% vs ≥95%) and localization (ATE 0.620/0.783/0.395 m vs ≤0.25 m). Recovery A1-A4 implemented cluster-only retirement and 0.31 m footprint radius; diagnostic seed 11 reached 82.2% coverage with ATE 1.925 m (TEST-0067), and a 43.5 GiB long diagnostic MCAP bag was captured (TEST-0068). Offline cuVSLAM replay A/B matrix is running as TEST-0071; `v0.1.0` is **not tagged yet**.
 
 ## Start here
 
@@ -21,12 +21,12 @@ cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A cu
 - **Cluster:** login node `jiit-master` (Rocky Linux 8.8, 32 CPU cores in this cgroup, no GPU; Mesa software OpenGL on VNC display `:16.0`) and GPU node `jiit-gpu01` (8×A100, driver 525.147.05, CUDA 12.3, reached only through PBS `gpu` batch jobs). Neither is a native Ubuntu 24.04 host; this is the documented runtime deviation in `failure.md` and `docs/design.md` §3.3.
 - **ROS 2 Jazzy, Gazebo Harmonic, Nav2:** project-local RoboStack/pixi environment (`.pixi/`, pinned by `pixi.toml`/`pixi.lock`), Python 3.12. `clearpath_generator_gz`, `clearpath_gz`, `clearpath_control`, `clearpath_description`, `clearpath_platform_description`, `clearpath_sensors_description` and the three NaviSimu packages are built from source at the pinned revisions so the generated URDF frames match the overlay. Build with `pixi run build` then `pixi run build-bringup`; tests with `pixi run test` or `colcon test --python-testing pytest`.
 - **cuVSLAM 17.0.1:** the public `cu12` wheel requires glibc ≥ 2.39 while the cluster is glibc 2.28, so the wheel (`cuvslam-17.0.1+cu12-cp312-abi3-manylinux_2_39_x86_64.whl`), CUDA 12 libraries from the NVIDIA `cu12` wheels and an Ubuntu 24.04 base rootfs (with Ubuntu 24.04 Mesa packages) are kept under `runs/` (git-ignored) and run on `jiit-gpu01` inside Bubblewrap with the host NVIDIA driver libraries mounted. Inside that rootfs ROS DDS uses `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` (FastDDS best-effort large-image and transient-local URDF delivery were unreliable there). The cuVSLAM wheel and Python API target release v17.0.1 (source pinned to tag `v17.0.1`, commit `51631ba3…`); v18.0.0 had no public wheel.
-- **Rendering:** Gazebo runs headless (`--headless-rendering`, OGRE2 Headless EGL) with Mesa llvmpipe software rendering (`LIBGL_ALWAYS_SOFTWARE=1`; `/dev/dri` hidden inside the chroot so Mesa uses surfaceless software EGL, not the A100 DRM nodes). On the login node the VNC display `:16.0` is used. Measured sim speed is ~0.26× real time on the 32-core login node and slower in 1-CPU GPU PBS jobs.
+- **Rendering:** **Project policy (2026-12-24): all new Gazebo simulations are non-headless** (`headless:=false`, real Gazebo GUI forwarded over SSH X11 from the login-node display `:16.0`; see `scripts/cluster/run_acceptance_gui.sh`). Software rendering uses Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`; `/dev/dri` hidden inside the chroot so Mesa uses software EGL, not the A100 DRM nodes). Headless launch flags remain only for legacy diagnostics. Measured sim speed is ~0.26× real time on the 32-core login node and slower in 1-CPU GPU PBS jobs.
 
 ## Local checks (no ROS/Gazebo needed)
 
 ```bash
-pixi run python -m pytest -q             # 84 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder
+pixi run python -m pytest -q             # 89 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder/replay
 pixi run python -m compileall -q navsimu_ws/src scripts
 python -m compileall -q navsimu_ws/src scripts
 python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
@@ -93,7 +93,8 @@ and `cyclonedds.xml`), and PBS submission scripts use it for Phase 0, smokes, an
 # From the repository root; outputs land under runs/phase0/, runs/smoke/, runs/acceptance-<tag>/
 qsub -v RUN_TAG=live-gpu-1 scripts/cluster/run_phase0_gpu.pbs
 qsub -v RUN_TAG=smoke1,TIME_LIMIT=180 scripts/cluster/run_smoke_gpu.pbs
-qsub -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
+# Non-headless acceptance (required): SEEDS="11 22 33" RUN_TAG=accept1 scripts/cluster/run_acceptance_gui.sh
+# Legacy headless PBS wrapper (diagnostics only): qsub -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
 ```
 
 The GPU-node chroot sets `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `CYCLONEDDS_URI` to
@@ -190,7 +191,8 @@ localization source.
 ```bash
 ros2 launch navsimu_bringup mapping.launch.py           # /map at 2 Hz (transient-local)
 ros2 launch navsimu_bringup navigation.launch.py        # Nav2 + twist_mux + collision monitor
-ros2 launch navsimu_bringup full_mission.launch.py headless:=true seed:=11 \
+# Run from an X session (DISPLAY set): simulations are non-headless per project policy
+ros2 launch navsimu_bringup full_mission.launch.py headless:=false seed:=11 \
     run_dir:=runs/smoke-1 time_limit_s:=45.0 record_eval:=true
 ```
 
@@ -244,10 +246,10 @@ non-empty `cuvslam_map/`, summary agrees), `collisions` (sum `n_contacts` == 0, 
 `coverage` (>= 0.95 of reference free space reachable by the physical 0.31 m footprint radius from `(0,0)`),
 `localization` (ATE RMSE <= 0.25 m).
 
-## Non-headless Gazebo GUI (cluster visualization)
+## Non-headless Gazebo GUI (required for simulations)
 
-The acceptance runs are headless for reliability, but the full stack can be shown in a real Gazebo GUI on the
-login-node X display (`:16.0` xrdp/VNC) via SSH X11 forwarding from the GPU node:
+**Project policy (2026-12-24): new Gazebo simulations run non-headless only.** The full stack is shown in a
+real Gazebo GUI on the login-node X display (`:16.0` xrdp/VNC) via SSH X11 forwarding from the GPU node:
 
 ```bash
 # from the login node X session (DISPLAY=:16.0)
@@ -255,24 +257,33 @@ scripts/cluster/run_gui_gpu.sh 11 88 900.0
 ```
 
 This copies the SSH Xauthority cookie into `/tmp`, runs `full_mission.launch.py headless:=false` inside the
-Ubuntu 24.04 Bubblewrap runtime on a chosen GPU (`CUDA_VISIBLE_DEVICES=2` by default), and opens the
-`Gazebo Sim` window on the current X display. The SSH process must stay alive for X11 forwarding; closing it
-ends the GUI session. Recorded acceptance runs remain headless and unaffected.
+Ubuntu 24.04 Bubblewrap runtime on a chosen GPU, and opens the `Gazebo Sim` window on the current X display.
+The SSH process must stay alive for X11 forwarding; closing it ends the GUI session. `scripts/run_acceptance.py`
+now defaults to `headless:=false` and refuses to start without `DISPLAY`; `--headless` exists only as an
+explicit legacy diagnostic escape hatch and is not used for acceptance.
 
-### Acceptance execution (recovery rules)
+### Acceptance execution (recovery rules, non-headless)
 
-Submit **one** PBS job at a time with 4 CPUs; never run the three seeds concurrently on the shared node.
-The bundled PBS script runs `SEEDS="11 22 33"` sequentially in one job (walltime 24 h):
+Run **one** seed at a time (never three concurrent seeds on the shared node). The GUI wrapper launches
+`run_acceptance.py` over `ssh -Y` on the GPU node, runs the seeds sequentially in one process, evaluates and
+renders each seed, and enforces the `map.png`/`replay.mp4` deliverables:
 
 ```bash
-qsub -v RUN_TAG=accept-final,SEEDS="11 22 33",TIME_LIMIT=1800,TIMEOUT_S=14400 \
-  scripts/cluster/run_acceptance_gpu.pbs
+# from the login node X session (DISPLAY=:16.0)
+SEEDS="11 22 33" RUN_TAG=accept-final TIME_LIMIT=1800 TIMEOUT_S=40000 \
+  scripts/cluster/run_acceptance_gui.sh
 ```
 
-For a diagnostic seed with an MCAP sensor bag (evaluation-only), add `RECORD_BAG=1`; bags are stored
-under `<run_dir>/bags/sensors` and are git-ignored. Long-bag replay A/B uses
-`scripts/cluster/replay_phase0.py --adapter-param KEY:=VALUE` (e.g. `slam_planar_constraints:=true`),
-writes `error_timeseries.csv`, and parses adapter `vo_jumps`/`map_jumps` counters into `stats.json`.
+The legacy `scripts/cluster/run_acceptance_gpu.pbs` batch path is headless and blocked by the default
+non-headless policy (it will only work if `EXTRA_ARGS=--headless` is explicitly supplied for a diagnostic).
+
+For a diagnostic seed with an MCAP sensor bag (evaluation-only), add `EXTRA_ARGS=--record-bag`; bags are
+stored under `<run_dir>/bags/sensors` and are git-ignored. Long-bag replay A/B uses
+`scripts/cluster/replay_phase0.py --skip-save-map --start-offset 54 --adapter-param KEY:=VALUE` (e.g.
+`slam_planar_constraints:=true`), writes `error_timeseries.csv`, and parses adapter `vo_jumps`/`map_jumps`
+and frame-drop counters into `stats.json`. The sequential matrix job is
+`scripts/cluster/run_replay_matrix_gpu.pbs` (24 h walltime, rate 1.0 full bag; diagnostic-only entries on a
+fixed long initial segment to fit the shared-node walltime).
 
 ## Run outputs and replay visualization
 

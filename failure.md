@@ -24,12 +24,12 @@ This is the permanent record of every check, pass, failure, blocked test, and re
 
 ## Summary
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 | Result | Count |
 |---|---|
-| PASS | 15 |
-| FAIL | 48 |
+| PASS | 16 |
+| FAIL | 50 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -105,6 +105,9 @@ _Last updated: 2026-12-23_
 | TEST-0065 | 2026-12-23/24 | 02a32ad (+e28c452/bf4078d) | `jiit-gpu01` PBS jobs 22596/22597/22598, 1 cpu / 1 gpu each, Ubuntu 24.04 rootfs, A100 | Acceptance attempt 20 seeds 11/22/33 complete 1800 s cap | Final run after unique PBR shelf textures + envelope/INF zones + renderer outputs | FAIL (all 3 FINISHED, 0 collisions, maps saved, map.png+replay.mp4 generated; coverage 64.18%/82.45%/81.88% <95%, ATE 0.620/0.783/0.395 m >0.25 due long-run drift/loop closures and dead-zone coverage plateaus; v0.1.0 not tagged; outputs archived docs/acceptance/attempt20) |
 | TEST-0066 | 2026-12-24 | 29ca0b0 (working tree A1–A3) | login node `jiit-master`, repo-local pixi Python 3.12 (pure logic/offline only) | Recovery A1–A3: coverage diff, cluster-only retirement, physical footprint radius | Pure-logic/config checks and attempt-20 coverage diagnostic | PASS (86 pytest; attempt-20 missed components are large unexplored regions inside retired radial dead-zone circles; dead-zone API removed; physical footprint 0.3092 m -> evaluator default 0.31 m, same 7-cell 433,669-cell mask) |
 | TEST-0067 | 2026-12-24 | 9ef9e98/08b6a80 (A4) | `jiit-gpu01` PBS job 22696 (3 cpu/1 gpu; 4th cpu unavailable), Ubuntu 24.04 rootfs, A100 | Recovery A4 single diagnostic seed 11, 1800 s cap | Cluster-only retirement + envelope + radius 0.31 | FAIL (INCOMPLETE at sim 1800: coverage 82.22% <95%, ATE 1.925 m >0.25, 34 losses/30 map jumps, save_map timed out at 1200 s wall with 471 MB DB; 0 collisions, occupancy map saved; coverage improved from 64% attempt20 but still 22% short) |
+| TEST-0068 | 2026-12-24 | dc2edfe | `jiit-gpu01` PBS job 22699 (3 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.1 diagnostic full bag capture, seed 11 | `RECORD_BAG=1`, cluster-only retirement + envelope + radius 0.31, save timeout extended | FAIL (INCOMPLETE at 1800 s: coverage 71.24% <95%, ATE 1.489 m >0.25, 157 losses/45 map jumps, 0 collisions, both maps saved; 43.5 GiB MCAP bag captured: 60,226 RGB, 60,235 depth, 60,238 info, 198,787 IMU, 94,660 GT, 3 tf_static) |
+| TEST-0069 | 2026-12-24 | c2e4343 + replay options | `jiit-gpu01` PBS job 22740 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 replay smoke, rate 5.3, 45 s wall | Fast replay trial from bag start (no startup wait) | FAIL (invalid accelerated diagnostic: missed startup stationary window and input 30 fps exceeded ~5 fps shared-A100 adapter throughput; 107 poses, ATE 5.456 m, no tracking; fixed by rate 1.0 + start offset + skip-save-map) |
+| TEST-0070 | 2026-12-24 | working tree replay options | `jiit-gpu01` PBS job 22741 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 replay validation segment: offset 55 s, duration 200 s, rate 1.0, skip save | `replay_phase0.py --skip-save-map --start-offset 55 --playback-duration 200` | PASS (replay runner works: 1028 poses, ATE 0.0065 m / max 0.016 m over t_sim 17.9-53.6, 99.17% tracking after first, 0 vo/map jumps, 900 pairs, 13/915 RGB drops, 214 s wall; confirms rate 1.0 reproduces live adapter cadence) |
 
 ## Entry template
 
@@ -1370,4 +1373,50 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** Cluster-only retirement improved coverage from 64% to 82% but 1800 s was still exhausted before the east-side interior was covered; ATE is dominated by long-run SLAM map-pose jump/drift (30 map jumps, VO drift only 3 jumps survive, map-vs-VO separation ~4.5 m), confirming B2 replay/planar-constraint work is needed; 471 MB DB save exceeded hard-coded 1200 s wall at RTF ~0.25 under shared load. Also mission `sim_duration_s` includes post-deadline SAVE wait, not extra exploration time.
 - **Fix:** `save_map_timeout_s` extended 1200→3600 s wall (adapter/default) and 300→600 s sim (mission) with design note. Proceed to B2.1: capture a representative long MCAP bag and test supported cuVSLAM settings (planar constraints exposed by 17.0.1 API) before final sequential acceptance.
 - **Next step / retest ID:** TEST-0068 — B2.1 diagnostic bag capture run (seed 11, `RECORD_BAG=1`).
+
+### TEST-0068 — B2.1 diagnostic full-bag capture, seed 11 (FAIL: INCOMPLETE; 43.5 GiB bag captured)
+
+- **Date (UTC):** 2026-12-24
+- **Result:** FAIL (acceptance gates failed; diagnostic run intentionally not for pass/fail; bag capture succeeded)
+- **Commit:** dc2edfe (recovery save_map waits 3600 s wall / 600 s sim; bag capture tooling from 08b6a80). PBS job **22699** (single job, 3 CPUs/1 GPU, 3 h wall), domain 85, partition `navsimu_gpu_recbag1`.
+- **Host:** `jiit-gpu01` Ubuntu 24.04 rootfs + Bubblewrap, A100 (shared node, load average ~75-90 during run).
+- **Plan area / phase:** `docs/plan-acceptance-recovery.md` Task B2.1 (capture one long diagnostic bag).
+- **Command / check:** `qsub -l select=1:ncpus=3:ngpus=1:mem=16gb -v RUN_TAG=accept-rec-bag-s11,SEEDS=11,TIME_LIMIT=1800,TIMEOUT_S=40000,RECORD_BAG=1,NAVSIMU_ROS_DOMAIN_ID=85,NAVSIMU_GZ_PARTITION=navsimu_gpu_recbag1 scripts/cluster/run_acceptance_gpu.pbs`.
+- **Expected:** Record a full representative run with tracking losses/map jumps into a git-ignored MCAP bag; finish with both maps saved, zero collisions, `map.png`/`replay.mp4` (coverage/ATE still reported for evidence).
+- **Actual:** `INCOMPLETE` at simulated deadline; **0 collisions**; both maps saved (`maps_saved.cuvslam=true`, `occupancy=true`; cuVSLAM map save now completed within 3600 s wall); occupancy coverage **0.712419** (<0.95), ATE RMSE **1.488646 m** (>0.25); **157 tracking losses**, 45 map jumps (31 `pose jump` warnings logged; map jumps start at t=435.8 s and cluster through 1229.98 s), 945 signal `max_img_gap=1.551 s`; path length 314.5 m; `sim_duration_s=1986.0`. Recording (`ros2 bag record`, MCAP zstd_fast) wrote **43.5 GiB** over **10,669.7 s wall** (sim t=17.09-2004.93, ~60,236 frames at 30 Hz sim), with extra CPU/IO load worsening mission coverage relative to A4 (82.22% → 71.24%) and losses (34 → 157), as expected for a diagnostic recording run.
+- **Bag contents:** `/navsimu/camera/rgb` 60,226; `/navsimu/camera/depth` 60,235; `/navsimu/camera/info` 60,238; `/navsimu/imu` 198,787; `/navsimu/ground_truth/pose` 94,660; `/clock` 666,804; `/tf_static` 3 (33 topics total? listed 7 recorded topics).
+- **Evidence:** `runs/acceptance-accept-rec-bag-s11/runs/acceptance-20261224T150005Z-seed11/{bag_record.log,launch.log,summary.json,report.json,ground_truth.csv,bags/sensors/{metadata.yaml,sensors_0.mcap}}`; `runs/acceptance-accept-rec-bag-s11.stdout`; `failure.md` TEST-0067 for A4 baseline.
+- **Cause / diagnosis:** Recording 43.5 GiB under shared-node I/O and CPU contention slowed simulation RTF (~0.187 average) and increased tracking losses; bag is intact and suitable for offline replay A/B. Root causes to isolate with replay: long-run map jumps/corrections (45 map jumps vs 2 VO jumps), not raw odometry drift alone.
+- **Fix:** Replay tooling extended in TEST-0069/0070 (`--skip-save-map`, `--start-offset`, `--playback-duration`, fast `/tf_static` extraction with topic filter). Full replay matrix to run rate 1.0 per candidate because shared A100 adapter throughput is ~5.1-5.3 fps (rate 5.3 dropped nearly all frames).
+- **Next step / retest ID:** TEST-0069 — replay runner smoke.
+
+### TEST-0069 — B2.2 fast replay smoke at rate 5.3 (FAIL: invalid accelerated replay; frames dropped/startup missed)
+
+- **Date (UTC):** 2026-12-24
+- **Result:** FAIL (diagnostic invalid; not an acceptance run)
+- **Commit:** c2e4343 + working-tree replay options (`--skip-save-map`, `--start-offset`)
+- **Host:** `jiit-gpu01` PBS job **22740** (2 CPUs/1 GPU, 30 min wall), Ubuntu 24.04 rootfs, A100
+- **Plan area / phase:** B2.2/B2.3 replay pilot
+- **Command / check:** `qsub -v RUN_TAG=smoke-rate53-45s,BAG_PATH=<bag>,REPLAY_RATE=5.3,REPLAY_TIMEOUT_S=45,SKIP_SAVE_MAP=1 scripts/cluster/run_replay_case_gpu.pbs`
+- **Expected:** Fast replay of bag start through cuVSLAM adapter, tracking without frame loss.
+- **Actual:** `REPLAY_NOT_OK`; 107 poses over 22 s sim, ATE 5.456 m, status mostly INITIALIZING/LOST (no TRACKING after first), 0 jumps, adapter processed ~4.8 fps wall while 30 fps sim frames arrived at rate 5.3; adapter initialized after the 4.9 s stationary startup window, anchoring map to a moving robot; bag played from boot with `/clock` 4 s start. No save map requested.
+- **Evidence:** `runs/replay-matrix/smoke-rate53-45s/{stats.json,runner.log,adapter.log,error_timeseries.csv}`.
+- **Cause / diagnosis:** 44 GiB bag contains 60k RGB-D frames; at rate 1.0 wall playback camera arrives ~5.6 fps wall, matching shared-A100 adapter throughput (~5.1-5.3 fps). Rate 5.3 sends 30 fps wall and overflows the 64-frame buffer; startup must begin before camera frames / stationary window starts.
+- **Fix:** Use rate 1.0 and start at bag offset 55 s (just before first CameraInfo at record +58.3 s); skip save-map for matrix; validate in TEST-0070.
+- **Next step / retest ID:** TEST-0070 — replay segment rate 1.0 validation.
+
+### TEST-0070 — B2.2/B2.3 replay segment validation at rate 1.0 (PASS: 6.5 mm ATE over 200 s segment)
+
+- **Date (UTC):** 2026-12-24
+- **Result:** PASS (replay runner validation; not acceptance)
+- **Commit:** working-tree replay options (included in matrix launch commit)
+- **Host:** `jiit-gpu01` PBS job **22741** (2 CPUs/1 GPU, 30 min wall), domain 88, partition `navsimu_gpu_replay_smoke2`
+- **Plan area / phase:** B2.2 replay validation before matrix
+- **Command / check:** `qsub -v RUN_TAG=smoke-r1-seg200,BAG_PATH=<bag>,REPLAY_RATE=1.0,REPLAY_TIMEOUT_S=230,SKIP_SAVE_MAP=1,START_OFFSET=55,PLAYBACK_DURATION=200 scripts/cluster/run_replay_case_gpu.pbs`; `PLAY_CMD ros2 bag play <bag> --rate 1.0 --exclude-topics /cmd_vel --start-offset 55.0 --playback-duration 200.0`.
+- **Expected:** Track every delivered frame without overflow; ATE on the segment near the live stable-camera baseline (~1 cm); `REPLAY_OK`.
+- **Actual:** `REPLAY_OK`; 1028 poses; `error_timeseries.csv` rows t_sim **17.919-53.559 s**, **ATE RMSE 0.0065 m**, max 0.016 m, final 0.0148 m; statuses `INITIALIZING 4, LOST 5, TRACKING 957` (99.17% tracking after first); `vo_jumps=0`, `map_jumps=0`, max vo/map speed 0.55 m/s; 900 pairs reported, `rgb_rx=915`, `rgb_drop=13` (1.4%, mostly startup), `imu_wait_timeouts=9`; wall 214.08 s for 200 s of bag plus 14 s adapter startup; one stray post-bag pose/TF at t=2925.615 s (ignored by GT clip; sanitize stats first/last later).
+- **Evidence:** `runs/replay-matrix/smoke-r1-seg200/{stats.json,error_timeseries.csv,adapter.log,bag_play.log,gpu.log,runner.log}`.
+- **Cause / diagnosis:** Rate 1.0 reproduces the live adapter frame cadence; 200 s record at rate 1 takes 214 s wall (approx 0.94x speed including init). Full bag remaining 10,616 s at rate 1 will take ~2.97 h per candidate; shared A100 keeps adapter at ~5.1-5.3 fps, so faster playback would drop frames. Run full-bag candidate settings sequentially in a 24 h GPU job, with diagnostic-only entries on a fixed ~950 s simulated segment (41/45 map jumps) to fit walltime, and log deviations.
+- **Fix / next:** Launch `scripts/cluster/run_replay_matrix_gpu.pbs` as TEST-0071: full-bag baseline, planar, slamsync, no-async-sba, no-motion-model; short-long-segment noslam diagnostic and rate-0.5 latency diagnostic.
+- **Next step / retest ID:** TEST-0071 — B2.3 replay A/B matrix.
 

@@ -88,6 +88,12 @@ def main():
     ap.add_argument('--timeout', type=float, default=240.0)
     ap.add_argument('--adapter-param', action='append', default=[],
                     help='Adapter ROS parameter override KEY:=VALUE (repeatable)')
+    ap.add_argument('--skip-save-map', action='store_true',
+                    help='Diagnostic runs: do not call the save_map service')
+    ap.add_argument('--start-offset', type=float, default=None,
+                    help='Bag-time offset (s) to start playback at')
+    ap.add_argument('--playback-duration', type=float, default=None,
+                    help='Bag-time duration (s) to play, when testing a segment')
     args = ap.parse_args()
     adapter_params = []
     for item in args.adapter_param:
@@ -129,6 +135,7 @@ def main():
         rosbag2_py.StorageOptions(uri=args.bag, storage_id='mcap'),
         rosbag2_py.ConverterOptions('cdr', 'cdr'),
     )
+    reader.set_filter(rosbag2_py.StorageFilter(topics=['/tf_static']))
     while reader.has_next():
         topic, data, _ = reader.read_next()
         if topic == '/tf_static':
@@ -138,9 +145,15 @@ def main():
     for msg in node.tf_static_msgs:
         node.tf_static_pub.publish(msg)
     spin_for(node, 0.3)
+    play_cmd = ['ros2', 'bag', 'play', args.bag, '--rate', str(args.rate),
+                '--exclude-topics', '/cmd_vel']
+    if args.start_offset is not None:
+        play_cmd += ['--start-offset', str(args.start_offset)]
+    if args.playback_duration is not None:
+        play_cmd += ['--playback-duration', str(args.playback_duration)]
+    print('PLAY_CMD ' + ' '.join(play_cmd), flush=True)
     bag = subprocess.Popen(
-        ['ros2', 'bag', 'play', args.bag, '--rate', str(args.rate), '--exclude-topics', '/cmd_vel'],
-        stdout=bag_log, stderr=subprocess.STDOUT, env=env,
+        play_cmd, stdout=bag_log, stderr=subprocess.STDOUT, env=env,
     )
 
     t0 = time.monotonic()
@@ -162,13 +175,19 @@ def main():
         bag_rc = -999
     spin_for(node, 1.0)
 
-    # Save map service call
+    # Save map service call (skipped for diagnostic matrix runs)
     save_result = {'called': False, 'success': None, 'message': ''}
-    client = node.create_client(Trigger, '/navsimu/localization/save_map')
-    deadline = time.monotonic() + 8.0
-    while time.monotonic() < deadline and not client.service_is_ready():
+    if args.skip_save_map:
+        save_result['message'] = 'skipped (--skip-save-map)'
+        client = None
+    else:
+        client = node.create_client(Trigger, '/navsimu/localization/save_map')
+    deadline = time.monotonic() + 8.0 if client is not None else 0.0
+    while client is not None and time.monotonic() < deadline and not client.service_is_ready():
         rclpy.spin_once(node, timeout_sec=0.05)
-    if client.service_is_ready():
+    if client is None:
+        pass
+    elif client.service_is_ready():
         save_result['called'] = True
         fut = client.call_async(Trigger.Request())
         deadline = time.monotonic() + 25.0
@@ -260,6 +279,8 @@ def main():
 
     stats = {
         'bag_rc': bag_rc,
+        'play_cmd': play_cmd,
+        'wall_elapsed_s': round(time.monotonic() - t0, 2),
         'adapter_rc': adapter_rc,
         'n_status': len(statuses),
         'status_counts': status_counts,
@@ -287,6 +308,12 @@ def main():
         'map_files': map_files,
         'clock_first_sim': node.clock_s,
     }
+    import re as _re
+    _pairs = _re.findall(r'pairs=(\d+) rgb_rx=(\d+) depth_rx=(\d+) rgb_drop=(\d+) depth_drop=(\d+)', adapter_text)
+    if _pairs:
+        stats['adapter_pairs_reported'] = int(_pairs[-1][0])
+        stats['adapter_rgb_rx'] = int(_pairs[-1][1])
+        stats['adapter_rgb_drop'] = int(_pairs[-1][3])
     print('REPLAY_STATS ' + json.dumps(stats, sort_keys=True), flush=True)
     with open(os.path.join(out_dir, 'stats.json'), 'w', encoding='utf-8') as fh:
         json.dump(stats, fh, indent=2, sort_keys=True)
@@ -301,8 +328,8 @@ def main():
         and first_track is not None
         and frac_tracking_after >= 0.90
         and len(poses) > 10
-        and save_result.get('success') is True
-        and len(map_files) > 0
+        and (args.skip_save_map or save_result.get('success') is True)
+        and (args.skip_save_map or len(map_files) > 0)
         and isinstance(tf_info.get('map->base_link'), dict)
     )
     print('REPLAY_OK' if ok else 'REPLAY_NOT_OK', flush=True)
