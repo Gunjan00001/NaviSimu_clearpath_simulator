@@ -1,0 +1,54 @@
+#!/bin/bash
+#PBS -N navsimu-replay
+#PBS -q gpu
+#PBS -l select=1:ncpus=3:ngpus=1:mem=16gb
+#PBS -l walltime=12:00:00
+#PBS -j oe
+# Offline cuVSLAM long-bag replay matrix (one GPU job, sequential candidates).
+# Submit with BAG_PATH pointing to a recorded MCAP bag directory and REPLAY_TAG.
+set -u
+PROJECT="${NAVSIMU_PROJECT:-${PBS_O_WORKDIR:-$(pwd)}}"
+TAG="${REPLAY_TAG:-matrix1}"
+BAG="${BAG_PATH:?set BAG_PATH to the sensors bag directory (containing metadata.yaml)}"
+OUT="$PROJECT/runs/replay-matrix/$TAG"
+mkdir -p "$OUT"
+exec > "$OUT/gpu.log" 2>&1
+echo "HOST=$(hostname) DATE=$(date -u) JOB=$PBS_JOBID PROJECT=$PROJECT BAG=$BAG"
+GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+  | awk -F', ' '$2 < 30000 {print $1, $2, $3}' | sort -k3,3n -k2,2n | head -1 | awk '{print $1}')
+echo "GPU_SELECTED=$GPU"
+export CUDA_VISIBLE_DEVICES="$GPU"
+export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID"
+export NAVSIMU_ROS_DOMAIN_ID="${NAVSIMU_ROS_DOMAIN_ID:-86}"
+export NAVSIMU_GZ_PARTITION="${NAVSIMU_GZ_PARTITION:-navsimu_gpu_replay}"
+export NAVSIMU_REPLAY_BAG="$BAG"
+cand() {
+  local name="$1"; local rate="$2"; shift 2
+  local args=""
+  for p in "$@"; do args="$args --adapter-param '$p'"; done
+  mkdir -p "$OUT/$name"
+  timeout 4500 "$PROJECT/scripts/cluster/bwrap_exec.sh" \
+    "python scripts/cluster/replay_phase0.py --bag '$BAG' --out-dir '$OUT/$name' --rate $rate --timeout 4200 $args" \
+    > "$OUT/$name/runner.log" 2>&1
+  local rc=$?
+  echo "CANDIDATE_DONE $name rc=$rc"
+  if [ -f "$OUT/$name/stats.json" ]; then
+    python3 - "$OUT/$name/stats.json" <<'PY'
+import json,sys
+s=json.load(open(sys.argv[1]))
+keys=['ate_rmse_m_raw','max_xy_error_m','final_xy_error_m','n_poses','n_gt','fraction_tracking_after_first_tracking','status_counts','adapter_vo_jumps','adapter_map_jumps','adapter_max_vo_speed','adapter_max_map_speed','adapter_pose_jump_warnings','adapter_params','save_map']
+print('STATS', {k:s.get(k) for k in keys})
+PY
+  fi
+}
+cand baseline 1.0
+cand planar 1.0 slam_planar_constraints:=true
+cand slamsync 1.0 slam_sync_mode:=true
+cand planar_sync 1.0 slam_planar_constraints:=true slam_sync_mode:=true
+cand no_async_sba 1.0 async_sba:=false
+cand planar_no_async_sba 1.0 slam_planar_constraints:=true async_sba:=false
+cand no_motion_model 1.0 use_motion_model:=false
+cand noslam 1.0 use_slam:=false
+cand rate05_baseline 0.5
+rm -rf "$NAVSIMU_NVLIB"
+echo "MATRIX_DONE $(date -u)"
