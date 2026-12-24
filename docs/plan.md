@@ -887,3 +887,17 @@ git tag -a v0.1.0 -m "v0.1.0: warehouse exploration prototype"
 git tag --list "v0.1.*"
 ```
 Expected: `v0.1.0` exists and points at the Step 5 commit. Subsequent bug-fix releases use `v0.1.1`, `v0.1.2`, …; minor/major version changes follow `v<major>.<minor>.0`.
+
+---
+
+## Post-attempt-20 Recovery Addendum (2026-12-24)
+
+Attempt 20 / TEST-0065 passed `FINISHED`, zero collisions, both maps saved, and map/replay outputs, but failed the coverage gate (64.18% / 82.45% / 81.88% vs >= 95%) and the localization gate (ATE 0.620 / 0.783 / 0.395 m vs <= 0.25 m). `v0.1.0` is not tagged.
+
+The current follow-up work is **`docs/plan-acceptance-recovery.md`** with rationale in `docs/acceptance-recovery-design-addendum.md`. It supersedes the 12 m radial dead-zone portions of Tasks 3-6 above and adds:
+
+- **Workstream A (coverage):** cluster-only goal retirement with no radial dead zones, `scripts/coverage_diff.py` diagnosis on archived attempt-20 maps, physical-footprint radius audit, one diagnostic seed before full acceptance.
+- **Workstream B (localization):** sequential/dedicated acceptance runs, optional MCAP sensor-bag recording, offline cuVSLAM A/B replay from the same bag, and three sequential acceptance runs.
+- **Task C:** archive final outputs, update README/CHANGELOG/failure.md, and tag `v0.1.0` only after all three seeds pass every gate.
+
+Hard gates, seed count, reference-map isolation, and the single-localizer architecture are unchanged. Do not start the release tag until the recovery plan is complete.

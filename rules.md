@@ -33,6 +33,8 @@ Read this file before changing anything. `approach.md` explains the system in pl
 - Pure logic tests (mapper, frontier planner, mission state machine, map file format, evaluator metrics) may run wherever the allowed Python packages are available. ROS/Gazebo/cuVSLAM integration and acceptance runs happen only on the Ubuntu runtime host.
 - The cuVSLAM Phase 0 gate in `docs/plan.md` must pass before mapper or planner work is validated in simulation. A failing Phase 0 gate blocks later phases; it is not bypassed with a second localizer.
 - Tuning a starting numeric parameter in configuration is allowed when a test fails; record before/after values and the observed result in `failure.md`. A behaviour bug is fixed in code with a regression test before rerunning acceptance.
+- Long-run localization settings changes require an offline replay comparison before live acceptance: same recorded sensor bag, one supported setting at a time, reporting ATE, per-time error, tracking-loss intervals, and map-jump counts. Replay is evaluation-only and never a robot runtime input.
+- Acceptance seeds run sequentially or on dedicated, non-shared resources. Never submit the three seeds concurrently on a shared runtime host.
 
 ## 4. Fixed architecture rules
 
@@ -40,6 +42,8 @@ These come from the approved design. Change them only by updating `docs/design.m
 
 - Wheeled Clearpath robot in `clearpath_simulator` (`jazzy`) on the `warehouse` world; robot spawns at the warehouse centre.
 - The robot may be given the warehouse's outer rectangular **envelope dimensions only** (`warehouse_x_min_m/x_max_m/y_min_m/y_max_m`, configured identically in `mapper.yaml` and `navsimu.yaml`) as a hard boundary: cells outside are clipped to blocked for navigation/frontier/gain and excluded from progress area. Do not supply interior layout, shelves, doorway locations, or the reference map to any robot-stack node; interior geometry must still be sensor-discovered.
+- **Known envelope, no radial dead zones.** The clipped envelope is the only exterior boundary. Do not use a 12 m or other radial no-frontier zone to exclude valid interior viewpoints. After a zero-progress success or an invalid viewpoint, retire only that goal's specific frontier cells (plus the 1 m viewpoint blacklist). `INF`-beam fraction may be logged as a diagnostic but must not exclude viewpoints or cancel goals.
+- **Evaluator radius is physical.** The coverage reachable mask uses the robot's measured physical footprint radius from the generated collision geometry, not planner safety clearance, Nav2 inflation, or a conveniently chosen value.
 - Sensors: front RGB-D camera, 360° 2D LiDAR, IMU, wheel odometry. The exploration stack consumes the canonical `/navsimu/...` topics listed in `docs/design.md`.
 - cuVSLAM (Multisensor: RGB-D + IMU) is the **only** localization authority and the only publisher of `map → odom → base_link`. No `slam_toolbox`, AMCL, or wheel-odometry pose authority. The Isaac ROS 4.5 RGB-D wrapper is only a fallback inside the adapter, not a second SLAM system.
 - cuVSLAM gives camera poses and visual landmarks, not a navigation floor plan. Our custom occupancy mapper builds the 2D grid; our custom frontier planner chooses goals; Nav2 plans the path and drives; our mission state machine decides when to stop.
