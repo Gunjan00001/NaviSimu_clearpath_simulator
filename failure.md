@@ -29,7 +29,7 @@ _Last updated: 2026-12-24_
 | Result | Count |
 |---|---|
 | PASS | 16 |
-| FAIL | 50 |
+| FAIL | 51 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -108,6 +108,7 @@ _Last updated: 2026-12-24_
 | TEST-0068 | 2026-12-24 | dc2edfe | `jiit-gpu01` PBS job 22699 (3 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.1 diagnostic full bag capture, seed 11 | `RECORD_BAG=1`, cluster-only retirement + envelope + radius 0.31, save timeout extended | FAIL (INCOMPLETE at 1800 s: coverage 71.24% <95%, ATE 1.489 m >0.25, 157 losses/45 map jumps, 0 collisions, both maps saved; 43.5 GiB MCAP bag captured: 60,226 RGB, 60,235 depth, 60,238 info, 198,787 IMU, 94,660 GT, 3 tf_static) |
 | TEST-0069 | 2026-12-24 | c2e4343 + replay options | `jiit-gpu01` PBS job 22740 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 replay smoke, rate 5.3, 45 s wall | Fast replay trial from bag start (no startup wait) | FAIL (invalid accelerated diagnostic: missed startup stationary window and input 30 fps exceeded ~5 fps shared-A100 adapter throughput; 107 poses, ATE 5.456 m, no tracking; fixed by rate 1.0 + start offset + skip-save-map) |
 | TEST-0070 | 2026-12-24 | working tree replay options | `jiit-gpu01` PBS job 22741 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 replay validation segment: offset 55 s, duration 200 s, rate 1.0, skip save | `replay_phase0.py --skip-save-map --start-offset 55 --playback-duration 200` | PASS (replay runner works: 1028 poses, ATE 0.0065 m / max 0.016 m over t_sim 17.9-53.6, 99.17% tracking after first, 0 vo/map jumps, 900 pairs, 13/915 RGB drops, 214 s wall; confirms rate 1.0 reproduces live adapter cadence) |
+| TEST-0071 | 2026-12-24/25 | 9bebb60 (fix 8207e98) | `jiit-gpu01` PBS job 22742 (3 cpu/1 gpu, stopped at 10:42), Ubuntu 24.04 rootfs, A100 | B2.3 replay matrix at rate 1.0 (baseline, planar, slamsync; stopped before no_async completed) | Full-bag replay rate 1.0 with `replay_phase0.py --skip-save-map --start-offset 54` | FAIL (invalid: adapter throughput ~4.2-5.0 fps vs 5.66 fps bag input dropped 12-47% frames; leaked adapter nodes from prior candidates compounded contention; baseline ATE 16.33 m / 62 map jumps / tracking 0.756; planar 67.10 m / 0.129; slamsync 82.11 m / 0.186; fixed by process-group cleanup + rate 0.5 matrix) |
 
 ## Entry template
 
@@ -1419,4 +1420,25 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** Rate 1.0 reproduces the live adapter frame cadence; 200 s record at rate 1 takes 214 s wall (approx 0.94x speed including init). Full bag remaining 10,616 s at rate 1 will take ~2.97 h per candidate; shared A100 keeps adapter at ~5.1-5.3 fps, so faster playback would drop frames. Run full-bag candidate settings sequentially in a 24 h GPU job, with diagnostic-only entries on a fixed ~950 s simulated segment (41/45 map jumps) to fit walltime, and log deviations.
 - **Fix / next:** Launch `scripts/cluster/run_replay_matrix_gpu.pbs` as TEST-0071: full-bag baseline, planar, slamsync, no-async-sba, no-motion-model; short-long-segment noslam diagnostic and rate-0.5 latency diagnostic.
 - **Next step / retest ID:** TEST-0071 — B2.3 replay A/B matrix.
+
+### TEST-0071 — B2.3 replay matrix at rate 1.0 (FAIL: frame-starvation invalidates full-bag runs)
+
+- **Date (UTC):** 2026-12-24 21:37 → 2026-12-25 08:20
+- **Result:** FAIL (invalid replay experiments; diagnostic only)
+- **Commit:** 9bebb60 + working-tree `run_replay_matrix_gpu.pbs`; fix 8207e98
+- **Host:** `jiit-gpu01` PBS job **22742** (3 CPUs/1 GPU, 24 h walltime; qdel at 10:42 elapsed), Ubuntu 24.04 rootfs, A100 shared GPUs
+- **Plan area / phase:** B2.3 long-bag replay matrix, rate 1.0
+- **Command / check:** `qsub -v REPLAY_TAG=rec-bag-s11-matrix1,BAG_PATH=<44 GiB bag>,... scripts/cluster/run_replay_matrix_gpu.pbs`; each candidate `replay_phase0.py --bag <bag> --rate 1.0 --skip-save-map --start-offset 54` full bag.
+- **Expected:** Full-bag replay reproduces live missions' ~60k frame pairs; baseline ATE near live bag capture 1.49 m; candidate settings compared without frame loss.
+- **Actual:** Three candidates completed before stop; all had severe frame starvation and divergence:
+  - **baseline:** ATE RMSE **16.3335 m**, max 27.60 m, final 27.33 m; `n_poses=44551` (expected ~59.6k), `rgb_rx=46034`, `rgb_drop=1630` (3.5%), `pairs=44400`; tracking fraction **0.7556**; `vo_jumps=15`, `map_jumps=62`, max VO/map speed 5.06/30.03 m/s; trajectory lost at pair ~27,300 (vo stuck at `(14.335,-25.296)`).
+  - **planar** (`slam_planar_constraints:=true`): ATE **67.1047 m**, `n_poses=30511`, `rgb_rx=32635`, `rgb_drop=2335`, `pairs=30300`, tracking 0.1294, `vo_jumps=12`, `map_jumps=27`.
+  - **slamsync** (`slam_sync_mode:=true`): ATE **82.1105 m**, `n_poses=44043`, `rgb_rx=44738`, `rgb_drop=937`, `pairs=43800`, tracking 0.1863, `vo_jumps=25`, `map_jumps=33`.
+  - The job was stopped at 08:20 UTC while `no_async_sba` was running; `noslam`/`rate05` diagnostics never ran.
+- **Cause / diagnosis:** Two compounding bugs in the replay harness:
+  1. **Orphaned adapter nodes:** `replay_phase0.py` sent SIGINT only to the `ros2 run` CLI wrapper; its Python node child survived and remained on the GPU after each candidate. `ps` showed four live `navsimu_explorer/.../cuvslam_adapter` children under the same PBS job (plus an older orphan PID 3228027 from Dec 24 06:26 UTC, killed during cleanup), each consuming CPU/GPU. Contention escalated from baseline → planar → slamsync.
+  2. **Rate 1.0 too fast for shared-GPU throughput:** even the single-adapter baseline processed only ~4.2–5.0 fps wall while the bag delivered 5.66 pairs/s wall (recorded cadence), dropping ~12% of frames from the start and up to ~24% overall; cuVSLAM lost track/diverged. Rate 0.5 gives 2.83 pairs/s with a ~2× margin.
+- **Evidence:** `runs/replay-matrix/rec-bag-s11-matrix1/{gpu.log,baseline,planar,slamsync}/{stats.json,error_timeseries.csv,adapter.log,runner.log}`; `ps` evidence recorded in task notes; stopped job 22742.
+- **Fix:** commit 8207e98 — adapter and bag launched with `start_new_session=True`; new pure `navsimu_eval.replay.terminate_process_group()` kills the full process group (plus orphan-child regression test, 90 pytest pass); matrix script has stale-adapter cleanup and per-candidate kill sweep. New matrix runs at common playback rate **0.5** (shared-GPU safe), 3 parallel single-GPU workers on 3 CPUs, full bag for all production-candidate settings, diagnostics on a 5000 s-record (~950 s sim, 41/45 map jumps) prefix; rate-0.25 baseline diagnostic replaces the rate-0.5 latency check relative to the new common rate. Docs/README deviation note added with results.
+- **Next step / retest ID:** TEST-0072 — rate-0.5 segment validation after process-group fix.
 

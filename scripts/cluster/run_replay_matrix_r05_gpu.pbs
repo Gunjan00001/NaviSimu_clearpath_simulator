@@ -1,0 +1,133 @@
+#!/bin/bash
+#PBS -N navsimu-replay-r05
+#PBS -q gpu
+#PBS -l select=1:ncpus=3:ngpus=1:mem=48gb
+#PBS -l walltime=24:00:00
+#PBS -j oe
+# Offline cuVSLAM long-bag replay matrix at playback rate 0.5 (one PBS job,
+# three parallel single-GPU workers on distinct GPUs, 3 CPUs total).
+#
+# Rate 0.5 gives 2.83 frame-pairs/s wall vs ~4-5 fps single-core adapter
+# throughput on the shared A100, so no sensor frames are dropped. Rate 1.0
+# drops ~25% of frames on the shared node (TEST-0071) and invalidates A/B.
+# Full-bag candidate runs cover the entire ~1988 s simulated/10,616 s recorded
+# bag from offset 54 s. Diagnostic-only runs replay a 5000 s recorded prefix
+# (~950 s simulated, 41/45 map jumps): use_slam=false and baseline at
+# rate 0.25 as the slower-playback latency control.
+set -u
+PROJECT="${NAVSIMU_PROJECT:-${PBS_O_WORKDIR:-$(pwd)}}"
+TAG="${REPLAY_TAG:-r05-matrix}"
+BAG="${BAG_PATH:?set BAG_PATH to the sensors bag directory (containing metadata.yaml)}"
+OUT="$PROJECT/runs/replay-matrix/$TAG"
+mkdir -p "$OUT"
+exec > "$OUT/gpu.log" 2>&1
+echo "HOST=$(hostname) DATE=$(date -u) JOB=$PBS_JOBID PROJECT=$PROJECT TAG=$TAG"
+echo "BAG=$BAG"
+unset CUDA_VISIBLE_DEVICES
+START_OFFSET="${START_OFFSET:-54}"
+FULL_TIMEOUT="${FULL_TIMEOUT:-21800}"
+FULL_PHASE_TIMEOUT="${FULL_PHASE_TIMEOUT:-21600}"
+DIAG_DURATION="${DIAG_DURATION:-5000}"
+PY="$PROJECT/.pixi/envs/default/bin/python"
+
+# Kill any stale replay adapters left from earlier replay-matrix runs (never
+# touches Gazebo/acceptance adapters whose map_save_dir is under runs/acceptance).
+for pid in $(pgrep -u "$USER" -f "cuvslam_adapter.*map_save_dir=$PROJECT/runs/replay-matrix" 2>/dev/null || true); do
+  echo "STALE_ADAPTER pid=$pid $(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null | cut -c1-160)"
+  kill -INT "$pid" 2>/dev/null || true
+done
+sleep 2
+for pid in $(pgrep -u "$USER" -f "cuvslam_adapter.*map_save_dir=$PROJECT/runs/replay-matrix" 2>/dev/null || true); do
+  kill -KILL "$pid" 2>/dev/null || true
+done
+
+mapfile -t GPUS < <(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+  | awk -F', ' '$2 < 70000 {print $1, $2, $3}' | sort -k3,3n -k2,2n | awk '{print $1}' | head -3)
+if [ "${#GPUS[@]}" -lt 3 ]; then
+  mapfile -t GPUS < <(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+    | sort -t, -k3,3n -k2,2n | awk -F', ' '{print $1}' | head -3)
+fi
+echo "GPUS=${GPUS[*]}"
+
+print_stats() {
+  local name="$1"
+  if [ -f "$OUT/$name/stats.json" ]; then
+    "$PY" - "$OUT/$name/stats.json" "$name" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+keys = [
+    'wall_elapsed_s', 'ate_rmse_m_raw', 'max_xy_error_m', 'final_xy_error_m',
+    'n_poses', 'n_gt', 'fraction_tracking_after_first_tracking', 'status_counts',
+    'adapter_vo_jumps', 'adapter_map_jumps', 'adapter_max_vo_speed',
+    'adapter_max_map_speed', 'adapter_pose_jump_warnings',
+    'adapter_pairs_reported', 'adapter_rgb_rx', 'adapter_rgb_drop',
+    'adapter_params', 'bag_rc', 'adapter_rc', 'play_cmd',
+]
+print('STATS', sys.argv[2], {k: s.get(k) for k in keys})
+PY
+  else
+    echo "STATS $name MISSING stats.json"
+  fi
+}
+
+run_worker() {
+  local name="$1" gpu="$2" domain="$3" rate="$4" timeout_s="$5" phase_timeout="$6" duration="$7"
+  shift 7
+  local args=""
+  local p
+  for p in "$@"; do args="$args --adapter-param '$p'"; done
+  local seg=""
+  if [ "$duration" -gt 0 ]; then seg="--playback-duration $duration"; fi
+  mkdir -p "$OUT/$name"
+  echo "CANDIDATE_START $name gpu=$gpu domain=$domain rate=$rate duration=${duration:-full} params=$* at $(date -u)" >&2
+  (
+    exec >> "$OUT/gpu.log" 2>&1
+    export CUDA_VISIBLE_DEVICES="$gpu"
+    export CUDA_DEVICE_ORDER=PCI_BUS_ID
+    export NAVSIMU_ROS_DOMAIN_ID="$domain"
+    export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID-$name"
+    export NAVSIMU_GZ_PARTITION="navsimu_gpu_replay_${TAG}_${name}"
+    timeout "$timeout_s" "$PROJECT/scripts/cluster/bwrap_exec.sh" \
+      "python scripts/cluster/replay_phase0.py --bag '$BAG' --out-dir '$OUT/$name' --rate $rate --timeout $phase_timeout --skip-save-map --start-offset $START_OFFSET $seg $args" \
+      > "$OUT/$name/runner.log" 2>&1
+    rc=$?
+    # Belt-and-braces cleanup of any adapter still carrying this output path.
+    for pid in $(pgrep -u "$USER" -f "cuvslam_adapter.*map_save_dir=$OUT/$name" 2>/dev/null || true); do
+      kill -INT "$pid" 2>/dev/null || true
+      sleep 1
+      kill -KILL "$pid" 2>/dev/null || true
+    done
+    rm -rf "/tmp/navsimu-nvidia-libs-$PBS_JOBID-$name"
+    echo "$rc" > "$OUT/$name/rc"
+    echo "CANDIDATE_DONE $name rc=$rc at $(date -u)"
+  ) &
+  echo $!
+}
+
+# ---------------- Wave 1: baseline, planar constraints, slam sync mode --------
+w1a=$(run_worker baseline "${GPUS[0]}" 89 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0)
+w1b=$(run_worker planar "${GPUS[1]}" 90 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 slam_planar_constraints:=true)
+w1c=$(run_worker slamsync "${GPUS[2]}" 92 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 slam_sync_mode:=true)
+for p in $w1a $w1b $w1c; do wait "$p" || true; done
+print_stats baseline
+print_stats planar
+print_stats slamsync
+
+# ---------------- Wave 2: no async SBA, no motion model, diagnostics --------
+w2a=$(run_worker no_async_sba "${GPUS[0]}" 93 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 async_sba:=false)
+w2b=$(run_worker no_motion_model "${GPUS[1]}" 94 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 use_motion_model:=false)
+(
+  p=$(run_worker noslam_diag "${GPUS[2]}" 95 0.5 10800 10500 "$DIAG_DURATION" use_slam:=false)
+  wait "$p" || true
+  print_stats noslam_diag
+  p=$(run_worker rate025_baseline_diag "${GPUS[2]}" 96 0.25 20800 20500 "$DIAG_DURATION")
+  wait "$p" || true
+  print_stats rate025_baseline_diag
+) &
+w2c=$!
+for p in $w2a $w2b $w2c; do wait "$p" || true; done
+print_stats no_async_sba
+print_stats no_motion_model
+
+rm -rf "/tmp/navsimu-nvidia-libs-$PBS_JOBID" "/tmp/navsimu-nvidia-libs-$PBS_JOBID"-*
+echo "MATRIX_DONE $(date -u)"
