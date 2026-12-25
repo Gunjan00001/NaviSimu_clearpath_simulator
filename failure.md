@@ -28,7 +28,7 @@ _Last updated: 2026-12-24_
 
 | Result | Count |
 |---|---|
-| PASS | 18 |
+| PASS | 19 |
 | FAIL | 51 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -111,6 +111,7 @@ _Last updated: 2026-12-24_
 | TEST-0071 | 2026-12-24/25 | 9bebb60 (fix 8207e98) | `jiit-gpu01` PBS job 22742 (3 cpu/1 gpu, stopped at 10:42), Ubuntu 24.04 rootfs, A100 | B2.3 replay matrix at rate 1.0 (baseline, planar, slamsync; stopped before no_async completed) | Full-bag replay rate 1.0 with `replay_phase0.py --skip-save-map --start-offset 54` | FAIL (invalid: adapter throughput ~4.2-5.0 fps vs 5.66 fps bag input dropped 12-47% frames; leaked adapter nodes from prior candidates compounded contention; baseline ATE 16.33 m / 62 map jumps / tracking 0.756; planar 67.10 m / 0.129; slamsync 82.11 m / 0.186; fixed by process-group cleanup + rate 0.5 matrix) |
 | TEST-0072 | 2026-12-25 | f73b407 + replay fix 8207e98 | `jiit-gpu01` PBS job 22767 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 rate-0.5 replay validation after process-group cleanup fix | `replay_rate=0.5`, start offset 54 s, 300 s bag prefix (~57 s sim), `--skip-save-map` | PASS (REPLAY_OK; 609.15 s wall; ATE RMSE 0.0105 m, max 0.0204 m, 1581 poses, 100% tracking after first, 0 VO/map jumps, 1502 rgb_rx / 1500 pairs / 1 rgb_drop; adapter process exited rc=0 and `ps` confirmed no orphan adapters) |
 | TEST-0073 | 2026-12-25 | 3c6e54a (r05 matrix script a00f5da) | `jiit-gpu01` PBS job 22769 (3 cpu/3 parallel workers on GPUs 1/5/2), Ubuntu 24.04 rootfs, A100 | B2.3 full-bag replay wave 1 at rate 0.5: baseline / planar / slamsync | `replay_phase0.py --skip-save-map --start-offset 54` full bag, rate 0.5 | PASS (replay comparison: baseline ATE 0.3615 m, 16 map jumps; slamsync 0.1062 m, 15 jumps, 99.96% tracking, 17/60017 RGB drops — candidate leader; planar 16.3899 m rejected; wave 2 still running) |
+| TEST-0074 | 2026-12-25 | 391e405 (matrix a00f5da/3c6e54a) | `jiit-gpu01` PBS job 22769 (3 cpu; 3 parallel workers, GPUs 1/5/2), Ubuntu 24.04 rootfs, A100 | B2.3/B2.4 wave-2 full-bag candidates + diagnostics; select/apply winner | rate 0.5 full-bag `async_sba=false`, `use_motion_model=false`; 5000 s prefix `use_slam=false` rate 0.5 and baseline rate 0.25 | PASS (replay selection: slamsync remains winner 0.1062 m; no_async 0.2058 m valid but worse; no_motion 1.386 m rejected; diagnostics no loss; applied `slam_sync_mode: true` + adapter default + assertion, 90 tests; confirmation replay job 22801 running) |
 
 ## Entry template
 
@@ -1476,4 +1477,25 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** At rate 0.5 the replay processes the exact recorded frame cadence (~2.83 pairs/s wall vs 5.66 at rate 1.0) with zero starvation (baseline/slamsync `n_poses` within 0.04% of 60k). Blocking/deterministic SLAM updates (`sync_mode=true`) remove the late-run map-jump drift that drives baseline ATE from 0.14 m (first 1000 s) to 0.49 m (last 1000 s), keeping ATE 0.106 m over the full 1988 s. Planar pose-graph constraints destabilize this RGB-D-only setup.
 - **Fix / next:** Keep production config unchanged until wave 2 completes; `slam_sync_mode:=true` is the current candidate leader. Then apply winner to `cuvslam.yaml` with a config test, re-confirm replay, and proceed to non-headless sequential acceptance.
 - **Next step / retest ID:** TEST-0074 — wave 2 (`async_sba=false`, `use_motion_model=false`) + diagnostics; final candidate selection.
+
+### TEST-0074 — B2.3/B2.4 wave 2, diagnostics and selection of `slam_sync_mode=true` (PASS: replay selection; not acceptance)
+
+- **Date (UTC):** 2026-12-25 14:29–22:50
+- **Result:** PASS (replay A/B comparison and candidate selection; not an acceptance gate pass)
+- **Commit:** matrix script `a00f5da`/`3c6e54a`; applied winner in `391e405`
+- **Host:** `jiit-gpu01` PBS job **22769** (3 CPUs, 48 GB, three parallel workers), Ubuntu 24.04 rootfs, A100 shared node. Wave 1: TEST-0073. Wave 2: no_async_sba GPU 1 / domain 93, no_motion_model GPU 5 / domain 94, diagnostics GPU 2 / domains 95, 96.
+- **Plan area / phase:** `docs/plan-acceptance-recovery.md` Tasks B2.3/B2.4 (run matrix; select/apply candidate only if lower ATE and jumps without tracking/frame loss; confirm once).
+- **Command / check:** `python scripts/cluster/replay_phase0.py --bag <44 GiB bag> --rate 0.5 --skip-save-map --start-offset 54 [--playback-duration 5000]` (full bag for candidate settings; diagnostic prefix 5000 s record for use_slam=false, rate 0.25 for baseline latency control). `python -m pytest -q`.
+- **Expected:** Complete matrix; winner lowers ATE and map-jump count without tracking or frame loss; apply winning settings with config assertion; re-run winning replay once to confirm.
+- **Actual:**
+  - **`async_sba:=false` (full bag, rate 0.5):** wall 21,241.3 s; ATE **0.2058 m** (<0.25), max 0.7772 m, final 0.0806 m; `n_poses=60168`; tracking **0.9998** (`INITIALIZING` 3, `LOST` 6, `TRACKING` 38560); `vo_jumps=0`, `map_jumps=18`; max VO/map speed 1.11/9.99; `pairs=60000`, `rgb_rx=60018`, `rgb_drop=18`; `bag_rc=0`, `adapter_rc=0`. Valid but worse than `slam_sync_mode=true` on ATE (0.2058 vs 0.1062 m) and map jumps (18 vs 15) → not selected.
+  - **`use_motion_model:=false` (full bag):** wall 21,241.1 s; ATE **1.3860 m**, max 2.1273 m, final 2.1253 m; `n_poses=60077`; tracking 0.9993 (`LOST` 27); `vo_jumps=8`, `map_jumps=45`; max speeds 2.95/17.04; `pairs=60000`, `rgb_rx=60015`, `rgb_drop=15` → **rejected**.
+  - **`use_slam:=false` (diagnostic 5000 s prefix, rate 0.5):** wall 10,011.8 s; t_sim 17.4–860.5; ATE **0.1754 m**, max 0.3588 m, final 0.2075 m; `n_poses=25552`; tracking **1.0**; 0 VO/map jumps; `pairs=25500`, `rgb_rx=25501`, `rgb_drop=1`. Diagnostic only (not a production candidate).
+  - **baseline rate 0.25 latency diagnostic (5000 s prefix):** wall 20,008.9 s; t_sim 17.127–860.574; ATE **0.2041 m**, max 0.64 m, final 0.2949 m; `n_poses=25560`; tracking 1.0 (`LOST` 4); `vo_jumps=1`, `map_jumps=13`; `pairs=25500`, `rgb_rx=25500`, `rgb_drop=0`. Same prefix on full-bag baseline at rate 0.5: ATE 0.1260 m, max 0.3093 m, final 0.1136 m, `n_poses=25552`. Both are frame-loss-free; the slower play changes async SLAM timing (diagnostic only, not a production config), confirming why production uses synchronous SLAM.
+  - **Selection:** **`slam_sync_mode:=true`** is the winner from TEST-0073: full bag ATE **0.1062 m** (vs baseline 0.3615 m), max 0.4355 m, final 0.0707 m, map jumps **15** (vs 16), VO jumps 1 (vs 0), tracking **0.9996** (same as baseline), `n_poses=60107`, `rgb_rx=60017`, `rgb_drop=17`, zero frame-loss failure. `async_sba=false` (0.2058 m) passes ATE but has more map jumps and higher ATE; planar 16.39 m and no-motion-model 1.386 m rejected.
+  - **Applied in `391e405`:** `cuvslam.yaml` `slam_sync_mode: true` (with evidence comment); adapter default `'slam_sync_mode': True` (replay invokes node without YAML) and init log now includes `slam_sync_mode=True, planar_constraints=False`; `test_safety_config.py` asserts `slam_sync_mode is True` and `slam_planar_constraints is False`; `docs/design.md` §3.3 updated. `pytest -q`: **90 passed**; compileall and YAML parse pass.
+  - **Confirm replay:** PBS job **22801** started 22:45 UTC (2 CPUs/1 GPU, walltime 7 h, rate 0.5, offset 54, no `--adapter-param`, domain 98) using the applied defaults; adapter log confirms `slam_sync_mode=True, planar_constraints=False`. Expected completion **~04:45 UTC Dec 26**.
+- **Evidence:** `runs/replay-matrix/rec-bag-s11-r05-matrix1/{gpu.log,no_async_sba,no_motion_model,noslam_diag,rate025_baseline_diag,slamsync,planar,baseline}/{stats.json,error_timeseries.csv,adapter.log,runner.log}`; `runs/replay-matrix/confirm-slamsync-full1/{gpu.log,adapter.log}`; run job 22769.
+- **Cause / diagnosis:** Full-bag A/B at lossless rate 0.5 shows async SLAM corrections accumulate late-run drift (baseline ATE 0.14 m in first 1000 s → 0.49 m in final 1000 s); synchronous SLAM keeps ATE flat (~0.106 m in both halves) and removes map-jump drift. Slower playback changes async timing but is not frame-limited; synchronous mode is robust and was selected.
+- **Next step / retest ID:** TEST-0075 — confirmation full-bag replay with applied config (job 22801); then TEST-0076 non-headless sequential acceptance seeds 11/22/33.
 

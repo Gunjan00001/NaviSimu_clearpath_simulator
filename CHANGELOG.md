@@ -136,8 +136,12 @@ this file summarizes what changed, why, and the commit/test reference for each f
   rate 0.5 (2.83 pairs/s) validated lossless (0.0105 m ATE over 300 s prefix, 1 rgb drop/1502).
   Wave-1 full-bag results: baseline ATE **0.3615 m** (16 map jumps), `slam_planar_constraints=true`
   **16.39 m** (rejected), **`slam_sync_mode=true` 0.1062 m** (15 jumps, 99.96% tracking, zero frame
-  loss) — current production-candidate leader. Wave 2 (`async_sba=false`,
-  `use_motion_model=false`, `use_slam=false` and rate-0.25 diagnostics) runs through job 22769.
+  loss). Wave 2 completed (`391e405`, TEST-0074): `async_sba=false` 0.2058 m / 18 jumps (valid but
+  worse than slamsync), `use_motion_model=false` 1.386 m / 45 jumps (rejected); diagnostic prefixes
+  `use_slam=false` 0.1754 m (0 jumps) and baseline rate-0.25 0.2041 m (0 frame drops, async timing
+  shift only). **`slam_sync_mode=true` is selected and applied** in `cuvslam.yaml` and the adapter
+  default (init log shows `slam_sync_mode=True`), with config assertion and docs update; full-bag
+  confirmation replay job 22801 runs at rate 0.5 through ~04:45 UTC Dec 26.
 - **Non-headless policy** (`9bebb60`, working-tree): new Gazebo simulations must be non-headless.
   `scripts/run_acceptance.py` defaults `headless:=false` and blocks without `DISPLAY`;
   `scripts/cluster/run_acceptance_gui.sh` runs sequential acceptance over SSH X11 forwarding.
