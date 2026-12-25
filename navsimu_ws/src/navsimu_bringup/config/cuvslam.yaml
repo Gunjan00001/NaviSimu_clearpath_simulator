@@ -30,7 +30,11 @@ cuvslam_adapter:
     async_sba: true
     use_motion_model: true
     use_slam: true
-    slam_sync_mode: false
+    # cuVSLAM Slam.Config.sync_mode (TEST-0073/0074): blocking/deterministic SLAM
+    # processing removed late-run map-jump drift in the full-bag replay.
+    # ATE 0.1062 m vs 0.3615 m with async SLAM, map jumps 15 vs 16, 60,107 poses,
+    # 99.96% tracking and 17/60,017 RGB drops (zero frame-loss failure).
+    slam_sync_mode: true
     # cuVSLAM Slam.Config.planar_constraints (exposed by 17.0.1; default off).
     # Candidate for long-run planar pose-graph constraint validation by replay
     # before changing the production value.

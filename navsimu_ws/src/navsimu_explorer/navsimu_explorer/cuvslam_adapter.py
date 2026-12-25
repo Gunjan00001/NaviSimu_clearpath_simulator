@@ -171,7 +171,10 @@ class CuVSLAMAdapter(Node):
             'async_sba': True,
             'use_motion_model': True,
             'use_slam': True,
-            'slam_sync_mode': False,
+            # Loaded from cuvslam.yaml in production; default mirrors the
+            # selected replay winner (TEST-0073/0074). Replay_phase0 invokes
+            # this node directly without the YAML, so defaults must match.
+            'slam_sync_mode': True,
             'slam_planar_constraints': False,
             # Attach the IMU to the cuVSLAM rig (Multisensor RGB-D + IMU).
             # Disabled by default: cuVSLAM 17.0.1's experimental Multisensor
@@ -516,6 +519,7 @@ class CuVSLAMAdapter(Node):
             self.get_logger().info(
                 f'cuVSLAM Multisensor odometry+SLAM initialized ({int(self._camera_info.width)}x'
                 f'{int(self._camera_info.height)}, {mode_label}, max_map_size={self.slam_max_map_size}, '
+                f'slam_sync_mode={self.slam_sync_mode}, planar_constraints={self.slam_planar_constraints}, '
                 f'cuVSLAM {vslam.get_version()[0]})'
             )
             return True

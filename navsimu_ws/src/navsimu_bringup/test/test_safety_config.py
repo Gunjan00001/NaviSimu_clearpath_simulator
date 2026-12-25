@@ -171,7 +171,8 @@ def test_cuvslam_config_exposes_planar_constraint_switch():
     params = p["cuvslam_adapter"]["ros__parameters"]
     assert params["use_imu"] is False
     assert params["use_slam"] is True
-    assert params["slam_sync_mode"] is False
+    # Selected by full-bag replay A/B matrix (TEST-0073/0074).
+    assert params["slam_sync_mode"] is True
     assert params["slam_planar_constraints"] is False
     assert params["async_sba"] is True
     assert params["use_motion_model"] is True
