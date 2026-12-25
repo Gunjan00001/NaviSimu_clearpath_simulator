@@ -281,9 +281,18 @@ For a diagnostic seed with an MCAP sensor bag (evaluation-only), add `EXTRA_ARGS
 stored under `<run_dir>/bags/sensors` and are git-ignored. Long-bag replay A/B uses
 `scripts/cluster/replay_phase0.py --skip-save-map --start-offset 54 --adapter-param KEY:=VALUE` (e.g.
 `slam_planar_constraints:=true`), writes `error_timeseries.csv`, and parses adapter `vo_jumps`/`map_jumps`
-and frame-drop counters into `stats.json`. The sequential matrix job is
-`scripts/cluster/run_replay_matrix_gpu.pbs` (24 h walltime, rate 1.0 full bag; diagnostic-only entries on a
-fixed long initial segment to fit the shared-node walltime).
+and frame-drop counters into `stats.json`. The replay harness starts adapter/bag in their own process
+groups so shutdown cannot orphan GPU nodes on the shared A100 node.
+
+**Playback rate deviation (TEST-0071/0072):** rate 1.0 full-bag replay is invalid on the shared A100
+node because the adapter sustains only ~4.2–5.0 frame-pairs/s wall vs 5.66 delivered by the recorded bag
+(12–25% frame loss, tracking divergence). The matrix therefore uses common rate **0.5** (2.83 pairs/s,
+zero-loss validation: 0.0105 m ATE over a 300 s prefix). The job
+`scripts/cluster/run_replay_matrix_r05_gpu.pbs` runs full-bag baseline, planar-constraint, slam-sync,
+no-async-SBA and no-motion-model candidates in two 3-worker waves (~14 h total; 3 CPUs, distinct GPUs),
+plus diagnostic-only runs on a 5000 s recorded prefix (~950 s sim, 41/45 map jumps): `use_slam=false`
+at rate 0.5 and baseline at rate 0.25 as the slower-playback latency control. Log the deviation in
+`failure.md` and `CHANGELOG.md`.
 
 ## Run outputs and replay visualization
 
