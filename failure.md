@@ -28,7 +28,7 @@ _Last updated: 2026-12-24_
 
 | Result | Count |
 |---|---|
-| PASS | 16 |
+| PASS | 17 |
 | FAIL | 51 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -109,6 +109,7 @@ _Last updated: 2026-12-24_
 | TEST-0069 | 2026-12-24 | c2e4343 + replay options | `jiit-gpu01` PBS job 22740 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 replay smoke, rate 5.3, 45 s wall | Fast replay trial from bag start (no startup wait) | FAIL (invalid accelerated diagnostic: missed startup stationary window and input 30 fps exceeded ~5 fps shared-A100 adapter throughput; 107 poses, ATE 5.456 m, no tracking; fixed by rate 1.0 + start offset + skip-save-map) |
 | TEST-0070 | 2026-12-24 | working tree replay options | `jiit-gpu01` PBS job 22741 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 replay validation segment: offset 55 s, duration 200 s, rate 1.0, skip save | `replay_phase0.py --skip-save-map --start-offset 55 --playback-duration 200` | PASS (replay runner works: 1028 poses, ATE 0.0065 m / max 0.016 m over t_sim 17.9-53.6, 99.17% tracking after first, 0 vo/map jumps, 900 pairs, 13/915 RGB drops, 214 s wall; confirms rate 1.0 reproduces live adapter cadence) |
 | TEST-0071 | 2026-12-24/25 | 9bebb60 (fix 8207e98) | `jiit-gpu01` PBS job 22742 (3 cpu/1 gpu, stopped at 10:42), Ubuntu 24.04 rootfs, A100 | B2.3 replay matrix at rate 1.0 (baseline, planar, slamsync; stopped before no_async completed) | Full-bag replay rate 1.0 with `replay_phase0.py --skip-save-map --start-offset 54` | FAIL (invalid: adapter throughput ~4.2-5.0 fps vs 5.66 fps bag input dropped 12-47% frames; leaked adapter nodes from prior candidates compounded contention; baseline ATE 16.33 m / 62 map jumps / tracking 0.756; planar 67.10 m / 0.129; slamsync 82.11 m / 0.186; fixed by process-group cleanup + rate 0.5 matrix) |
+| TEST-0072 | 2026-12-25 | f73b407 + replay fix 8207e98 | `jiit-gpu01` PBS job 22767 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 rate-0.5 replay validation after process-group cleanup fix | `replay_rate=0.5`, start offset 54 s, 300 s bag prefix (~57 s sim), `--skip-save-map` | PASS (REPLAY_OK; 609.15 s wall; ATE RMSE 0.0105 m, max 0.0204 m, 1581 poses, 100% tracking after first, 0 VO/map jumps, 1502 rgb_rx / 1500 pairs / 1 rgb_drop; adapter process exited rc=0 and `ps` confirmed no orphan adapters) |
 
 ## Entry template
 
@@ -1441,4 +1442,18 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/replay-matrix/rec-bag-s11-matrix1/{gpu.log,baseline,planar,slamsync}/{stats.json,error_timeseries.csv,adapter.log,runner.log}`; `ps` evidence recorded in task notes; stopped job 22742.
 - **Fix:** commit 8207e98 — adapter and bag launched with `start_new_session=True`; new pure `navsimu_eval.replay.terminate_process_group()` kills the full process group (plus orphan-child regression test, 90 pytest pass); matrix script has stale-adapter cleanup and per-candidate kill sweep. New matrix runs at common playback rate **0.5** (shared-GPU safe), 3 parallel single-GPU workers on 3 CPUs, full bag for all production-candidate settings, diagnostics on a 5000 s-record (~950 s sim, 41/45 map jumps) prefix; rate-0.25 baseline diagnostic replaces the rate-0.5 latency check relative to the new common rate. Docs/README deviation note added with results.
 - **Next step / retest ID:** TEST-0072 — rate-0.5 segment validation after process-group fix.
+
+### TEST-0072 — B2.2 rate 0.5 replay validation + process-group cleanup (PASS)
+
+- **Date (UTC):** 2026-12-25
+- **Result:** PASS (replay harness validation; not acceptance)
+- **Commit:** f73b407 (matrix script) + 8207e98 (session/process-group replay termination)
+- **Host:** `jiit-gpu01` PBS job **22767** (2 CPUs/1 GPU, 20 min wall), Ubuntu 24.04 rootfs, A100 shared node
+- **Plan area / phase:** B2.2 replay runner after TEST-0071 fix; playback-rate validation for B2.3
+- **Command / check:** `qsub -l select=1:ncpus=2:ngpus=1:mem=16gb -l walltime=00:20:00 -v RUN_TAG=smoke-r05-seg300,BAG_PATH=<bag>,REPLAY_RATE=0.5,REPLAY_TIMEOUT_S=640,SKIP_SAVE_MAP=1,START_OFFSET=54,PLAYBACK_DURATION=300,NAVSIMU_ROS_DOMAIN_ID=88 scripts/cluster/run_replay_case_gpu.pbs`
+- **Expected:** rate 0.5 gives ~2.83 frame-pairs/s wall, zero frame loss over 10 min; ATE stays cm-level; adapter and bag process groups fully cleaned up.
+- **Actual:** `REPLAY_OK`; wall elapsed **609.15 s** for 300 s recorded bag (2× at rate 0.5); **ATE RMSE 0.0105 m**, max 0.0204 m, final 0.0194 m; 1581 poses; statuses `INITIALIZING 3, LOST 1, TRACKING 1024`; **fraction tracking after first = 1.0**; `vo_jumps=0`, `map_jumps=0`, max vo/map speed 0.55 m/s; `pairs=1500`, `rgb_rx=1502`, `rgb_drop=1`, `depth_drop=0`; `adapter_rc=0`, `bag_rc=0`. Immediately after job end `ps` on `jiit-gpu01` showed **no** `cuvslam_adapter`/`replay_phase0`/`ros2 bag play` processes for this user.
+- **Evidence:** `runs/replay-matrix/smoke-r05-seg300/{stats.json,error_timeseries.csv,adapter.log,bag_play.log,gpu.log,runner.log}`.
+- **Cause / diagnosis:** 12% margin loss at rate 1.0 (5.66 pairs/s input vs ~5 fps GPU time-sliced adapter) is eliminated at rate 0.5 with 2× headroom; process-group cleanup verified. The replay matrix therefore uses common rate **0.5** for A/B, 3 parallel single-GPU workers within one 3-CPU PBS job (full candidates 5.9 h each; wave 1 3 settings, wave 2 2 settings + diagnostics), full bag for production candidates and a 5000 s recorded prefix (~950 s sim = 41/45 map jumps) for diagnostic-only `use_slam=false` and rate-0.25 latency control.
+- **Next step / retest ID:** TEST-0073 — 3-worker rate-0.5 B2.3 replay matrix (`run_replay_matrix_r05_gpu.pbs`).
 
