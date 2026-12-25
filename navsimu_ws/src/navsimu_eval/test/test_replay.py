@@ -87,3 +87,34 @@ def test_acceptance_harness_is_non_headless_and_requires_display(monkeypatch, ca
     rc = mod.main(["--seeds", "11"])
     captured = capsys.readouterr()
     assert rc == 2 and "DISPLAY" in captured.err
+
+
+def test_terminate_process_group_kills_orphaned_child():
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+    from navsimu_eval.replay import terminate_process_group
+    script = (
+        "import subprocess, sys, time\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(c.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    child_pid = int(proc.stdout.readline().strip())
+    terminate_process_group(proc, signal.SIGINT, wait_s=1.0)
+    deadline = time.time() + 3.0
+    alive = True
+    while time.time() < deadline:
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert not alive

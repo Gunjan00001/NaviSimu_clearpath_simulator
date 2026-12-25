@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import math
+import os
 import re
+import signal
+import subprocess
 
 import numpy as np
 
@@ -56,3 +59,40 @@ def parse_adapter_jump_summary(log_text: str) -> dict:
         "max_map_speed": float(mmax[-1]) if mmax else None,
         "pose_jump_warnings": int(pose_warn),
     }
+
+
+def terminate_process_group(proc, sig, wait_s: float = 5.0) -> None:
+    """Stop a subprocess started with start_new_session=True and all its children.
+
+    ``ros2 run`` launches the actual node as a child; signalling only the CLI
+    process leaves orphaned nodes running (observed in the replay matrix).
+    Signalling the whole process group avoids that leak.
+    """
+    pid = getattr(proc, "pid", None)
+    if pid is None:
+        return
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        try:
+            proc.send_signal(sig)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        pass
+    # Always sweep any remaining group members, even if the leader exited.
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        pass
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass

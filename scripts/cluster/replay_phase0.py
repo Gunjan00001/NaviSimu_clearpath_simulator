@@ -25,7 +25,7 @@ from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from navsimu_eval.replay import error_timeseries, parse_adapter_jump_summary
+from navsimu_eval.replay import error_timeseries, parse_adapter_jump_summary, terminate_process_group
 
 
 def yaw_from_q(x, y, z, w):
@@ -124,6 +124,7 @@ def main():
         adapter_cmd.extend(['-p', override])
     adapter = subprocess.Popen(
         adapter_cmd, stdout=adapter_log, stderr=subprocess.STDOUT, env=env,
+        start_new_session=True,
     )
     # The rosbag2 player can publish the one-shot /tf_static samples before
     # DDS discovery completes with the adapter. Republish the recorded static
@@ -154,6 +155,7 @@ def main():
     print('PLAY_CMD ' + ' '.join(play_cmd), flush=True)
     bag = subprocess.Popen(
         play_cmd, stdout=bag_log, stderr=subprocess.STDOUT, env=env,
+        start_new_session=True,
     )
 
     t0 = time.monotonic()
@@ -167,11 +169,7 @@ def main():
                 break
     bag_rc = bag.poll()
     if bag_rc is None:
-        bag.terminate()
-        try:
-            bag.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            bag.kill()
+        terminate_process_group(bag, signal.SIGTERM, wait_s=3.0)
         bag_rc = -999
     spin_for(node, 1.0)
 
@@ -220,12 +218,9 @@ def main():
 
     # Terminate adapter
     spin_for(node, 0.5)
-    if adapter.poll() is None:
-        adapter.send_signal(signal.SIGINT)
-        try:
-            adapter.wait(timeout=6)
-        except subprocess.TimeoutExpired:
-            adapter.kill()
+    # Kill the whole session/group: ros2 run spawns the adapter node as a
+    # child, and signalling only the CLI leaves orphaned adapters on the GPU.
+    terminate_process_group(adapter, signal.SIGINT, wait_s=6.0)
     adapter_log.close()
     bag_log.close()
     adapter_rc = adapter.returncode
