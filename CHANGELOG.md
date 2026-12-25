@@ -110,6 +110,38 @@ this file summarizes what changed, why, and the commit/test reference for each f
   including aborted attempts and root causes; release tag `v0.1.0` is created only after three clean
   seeds pass all gates on the final tested config.
 
+## Acceptance Recovery (2026-12-24 → 25)
+
+- **Cluster-only retirement + envelope** (`9ef9e98`, TEST-0066/0067): removed the radial 12 m
+  `dead_zones` and INF-beam mission exclusion; every failed/unproductive goal retires only its own
+  frontier cluster plus a 1 m viewpoint blacklist. Envelope clipping remains the sole exterior
+  boundary. Coverage diagnostic (`scripts/coverage_diff.py`) explained attempt-20 missed regions as
+  unvisited cells inside retired dead-zone circles.
+- **Physical footprint radius** (`9ef9e98`, TEST-0066): measured J100 collision footprint from the
+  generated URDF = **0.3092 m** (wheel corners) → evaluator default `--robot-radius 0.31` (same 7-cell
+  reference mask, 433,669 reachable cells).
+- **A4 diagnostic** (`dc2edfe`, TEST-0067): single seed 11 with fixes reached **82.2%** coverage
+  (from 64.2% attempt 20) with 0 collisions, but ATE 1.925 m and save-map timeout at 1200 s wall;
+  save waits extended to 3600 s wall / 600 s sim.
+- **B1/B2 replay tooling** (`08b6a80`, `dc2edfe`, `8207e98`, `3c6e54a`):
+  optional MCAP diagnostic bag capture; replay runner `--adapter-param`, `--skip-save-map`,
+  `--start-offset`, `--playback-duration`, `error_timeseries.csv`, adapter jump/frame-drop stats;
+  exposed cuVSLAM 17.0.1 `slam_planar_constraints`; adapter/bag launched in own process groups and
+  fully swept on shutdown (orphan adapters invalidated the first matrix, TEST-0071).
+- **Long diagnostic bag** (`dc2edfe`, TEST-0068): 43.5 GiB MCAP (60,226 RGB / 60,235 depth / 60,238
+  info / 198,787 IMU / 94,660 GT messages, 10,670 s wall, sim 17.1–2004.9). Recording run itself
+  failed gates (71.2% coverage, ATE 1.489 m, 157 losses) but provides a full sensor stream for A/B.
+- **Rate-0.5 long-bag replay** (`3c6e54a`, TEST-0072/0073): on the shared A100 node the adapter
+  sustains ~4.2–5.0 pairs/s wall, so rate 1.0 (5.66 pairs/s) dropped 12–25% frames and diverged;
+  rate 0.5 (2.83 pairs/s) validated lossless (0.0105 m ATE over 300 s prefix, 1 rgb drop/1502).
+  Wave-1 full-bag results: baseline ATE **0.3615 m** (16 map jumps), `slam_planar_constraints=true`
+  **16.39 m** (rejected), **`slam_sync_mode=true` 0.1062 m** (15 jumps, 99.96% tracking, zero frame
+  loss) — current production-candidate leader. Wave 2 (`async_sba=false`,
+  `use_motion_model=false`, `use_slam=false` and rate-0.25 diagnostics) runs through job 22769.
+- **Non-headless policy** (`9bebb60`, working-tree): new Gazebo simulations must be non-headless.
+  `scripts/run_acceptance.py` defaults `headless:=false` and blocks without `DISPLAY`;
+  `scripts/cluster/run_acceptance_gui.sh` runs sequential acceptance over SSH X11 forwarding.
+
 ## Test Count Progression
 
 | Stage | Tests |
@@ -117,6 +149,7 @@ this file summarizes what changed, why, and the commit/test reference for each f
 | Foundation pure logic/config | 68 |
 | Mapper yaw/margin + solid visuals + safety updates | 69–71 |
 | Spawner + envelope + shelf texture tests | 74–81 |
-| Unique PBR textures + renderer tests (current) | **84** |
+| Unique PBR textures + renderer tests | 84 |
+| Recovery A1–A3 + replay process-group matrix (current) | **90** |
 
 Run `pixi run python -m pytest -q` to verify.

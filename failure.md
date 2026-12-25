@@ -28,7 +28,7 @@ _Last updated: 2026-12-24_
 
 | Result | Count |
 |---|---|
-| PASS | 17 |
+| PASS | 18 |
 | FAIL | 51 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -110,6 +110,7 @@ _Last updated: 2026-12-24_
 | TEST-0070 | 2026-12-24 | working tree replay options | `jiit-gpu01` PBS job 22741 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 replay validation segment: offset 55 s, duration 200 s, rate 1.0, skip save | `replay_phase0.py --skip-save-map --start-offset 55 --playback-duration 200` | PASS (replay runner works: 1028 poses, ATE 0.0065 m / max 0.016 m over t_sim 17.9-53.6, 99.17% tracking after first, 0 vo/map jumps, 900 pairs, 13/915 RGB drops, 214 s wall; confirms rate 1.0 reproduces live adapter cadence) |
 | TEST-0071 | 2026-12-24/25 | 9bebb60 (fix 8207e98) | `jiit-gpu01` PBS job 22742 (3 cpu/1 gpu, stopped at 10:42), Ubuntu 24.04 rootfs, A100 | B2.3 replay matrix at rate 1.0 (baseline, planar, slamsync; stopped before no_async completed) | Full-bag replay rate 1.0 with `replay_phase0.py --skip-save-map --start-offset 54` | FAIL (invalid: adapter throughput ~4.2-5.0 fps vs 5.66 fps bag input dropped 12-47% frames; leaked adapter nodes from prior candidates compounded contention; baseline ATE 16.33 m / 62 map jumps / tracking 0.756; planar 67.10 m / 0.129; slamsync 82.11 m / 0.186; fixed by process-group cleanup + rate 0.5 matrix) |
 | TEST-0072 | 2026-12-25 | f73b407 + replay fix 8207e98 | `jiit-gpu01` PBS job 22767 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 rate-0.5 replay validation after process-group cleanup fix | `replay_rate=0.5`, start offset 54 s, 300 s bag prefix (~57 s sim), `--skip-save-map` | PASS (REPLAY_OK; 609.15 s wall; ATE RMSE 0.0105 m, max 0.0204 m, 1581 poses, 100% tracking after first, 0 VO/map jumps, 1502 rgb_rx / 1500 pairs / 1 rgb_drop; adapter process exited rc=0 and `ps` confirmed no orphan adapters) |
+| TEST-0073 | 2026-12-25 | 3c6e54a (r05 matrix script a00f5da) | `jiit-gpu01` PBS job 22769 (3 cpu/3 parallel workers on GPUs 1/5/2), Ubuntu 24.04 rootfs, A100 | B2.3 full-bag replay wave 1 at rate 0.5: baseline / planar / slamsync | `replay_phase0.py --skip-save-map --start-offset 54` full bag, rate 0.5 | PASS (replay comparison: baseline ATE 0.3615 m, 16 map jumps; slamsync 0.1062 m, 15 jumps, 99.96% tracking, 17/60017 RGB drops — candidate leader; planar 16.3899 m rejected; wave 2 still running) |
 
 ## Entry template
 
@@ -1456,4 +1457,23 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/replay-matrix/smoke-r05-seg300/{stats.json,error_timeseries.csv,adapter.log,bag_play.log,gpu.log,runner.log}`.
 - **Cause / diagnosis:** 12% margin loss at rate 1.0 (5.66 pairs/s input vs ~5 fps GPU time-sliced adapter) is eliminated at rate 0.5 with 2× headroom; process-group cleanup verified. The replay matrix therefore uses common rate **0.5** for A/B, 3 parallel single-GPU workers within one 3-CPU PBS job (full candidates 5.9 h each; wave 1 3 settings, wave 2 2 settings + diagnostics), full bag for production candidates and a 5000 s recorded prefix (~950 s sim = 41/45 map jumps) for diagnostic-only `use_slam=false` and rate-0.25 latency control.
 - **Next step / retest ID:** TEST-0073 — 3-worker rate-0.5 B2.3 replay matrix (`run_replay_matrix_r05_gpu.pbs`).
+
+### TEST-0073 — B2.3 rate-0.5 full-bag replay matrix, wave 1 (PASS: slamsync leads; planar rejected)
+
+- **Date (UTC):** 2026-12-25 08:35–14:29 (wave 1); job 22769 continues with wave 2
+- **Result:** PASS (replay A/B comparison; not an acceptance gate pass)
+- **Commit:** 3c6e54a + a00f5da (`scripts/cluster/run_replay_matrix_r05_gpu.pbs`)
+- **Host:** `jiit-gpu01` PBS job **22769** (3 CPUs / 3 parallel single-GPU workers on GPUs 1, 5, 2; 48 GB; 24 h wall), Ubuntu 24.04 rootfs, A100 shared node
+- **Plan area / phase:** `docs/plan-acceptance-recovery.md` Task B2.3 (offline cuVSLAM replay A/B), rate 0.5 baseline after TEST-0071/0072
+- **Command / check:** `work baseline gpu=1 domain=89 0.5 ...`, `work planar gpu=5 domain=90 0.5 ... slam_planar_constraints:=true`, `work slamsync gpu=2 domain=92 0.5 ... slam_sync_mode:=true`; each `python scripts/cluster/replay_phase0.py --bag <44 GiB bag> --out-dir runs/replay-matrix/rec-bag-s11-r05-matrix1/<name> --rate 0.5 --skip-save-map --start-offset 54` over the full bag.
+- **Expected:** Reproduce near-live frame counts (~60k pairs) with no frame starvation; compare long-run ATE/map jumps without tracking loss; select a supported cuVSLAM setting only if it lowers ATE and jumps without losing tracking/frames.
+- **Actual:** All three completed cleanly in **21,241 s (5 h 54 m)** wall each, `bag_rc=0`, `adapter_rc=0`, full ~60k frames for baseline/slamsync:
+  - **baseline:** ATE RMSE **0.3615 m**, max 0.6136 m, final 0.4676 m; `n_poses=60128`; tracking after first **0.9996** (`INITIALIZING` 3, `LOST` 15, `TRACKING` 37874); `vo_jumps=0`, `map_jumps=16`; max VO/map speed 0.92/8.47 m/s; `pairs=60000`, `rgb_rx=60011`, `rgb_drop=11`; window ATE (0–1000 s sim) **0.1428 m**, (1000–2000 s) **0.4883 m** (drift grows).
+  - **`slam_sync_mode:=true`:** ATE RMSE **0.1062 m** (below 0.25 gate in replay), max 0.4355 m, final 0.0707 m; `n_poses=60107`; tracking **0.9996** (`INITIALIZING` 4, `LOST` 15, `TRACKING` 38382); `vo_jumps=1`, `map_jumps=15`; max VO/map speed 2.49/8.78 m/s; `pairs=60000`, `rgb_rx=60017`, `rgb_drop=17`; window ATE **0.1055 / 0.1068 m** (stable across both halves).
+  - **`slam_planar_constraints:=true`:** ATE RMSE **16.3899 m**, max 24.5465 m, final 24.5448 m; `n_poses=56592`; tracking 0.9911 (`INITIALIZING` 3, `LOST` 305, `TRACKING` 34151); `vo_jumps=11`, `map_jumps=27`; max VO/map speed 4.1/20.94 m/s; `pairs=56400`, `rgb_rx=56574`, `rgb_drop=174`; window ATE 1.183 / 23.1149 m → **rejected** (worsens tracking/drift).
+  - Wave 2 started 14:29:34 UTC in the same job: full-bag `async_sba:=false` (GPU 1, domain 93), full-bag `use_motion_model:=false` (GPU 5, domain 94), and diagnostic prefix (5000 s recorded ≈ 950 s sim, 41/45 map jumps) `use_slam:=false` rate 0.5 (GPU 2, domain 95) followed by baseline rate 0.25 (GPU 2, domain 96); expected finish ~20:25 / ~22:50 UTC.
+- **Evidence:** `runs/replay-matrix/rec-bag-s11-r05-matrix1/{gpu.log,baseline,slamsync,planar}/{stats.json,error_timeseries.csv,adapter.log,runner.log,rc}`; wave-2 dirs live under the same job output.
+- **Cause / diagnosis:** At rate 0.5 the replay processes the exact recorded frame cadence (~2.83 pairs/s wall vs 5.66 at rate 1.0) with zero starvation (baseline/slamsync `n_poses` within 0.04% of 60k). Blocking/deterministic SLAM updates (`sync_mode=true`) remove the late-run map-jump drift that drives baseline ATE from 0.14 m (first 1000 s) to 0.49 m (last 1000 s), keeping ATE 0.106 m over the full 1988 s. Planar pose-graph constraints destabilize this RGB-D-only setup.
+- **Fix / next:** Keep production config unchanged until wave 2 completes; `slam_sync_mode:=true` is the current candidate leader. Then apply winner to `cuvslam.yaml` with a config test, re-confirm replay, and proceed to non-headless sequential acceptance.
+- **Next step / retest ID:** TEST-0074 — wave 2 (`async_sba=false`, `use_motion_model=false`) + diagnostics; final candidate selection.
 

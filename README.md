@@ -2,7 +2,7 @@
 
 A wheeled Clearpath robot starts at the centre of a simulated warehouse with no map, explores every reachable area using only its sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
 
-**Status (branch `build/foundation`):** NaviSimu implements the full warehouse exploration stack: Gazebo Harmonic + Clearpath J100 sensor overlay, cuVSLAM 17.0.1 RGB-D-only localization with startup-keyframe gate, custom LiDAR occupancy mapper, frontier/mission planner with cluster-only retirement and warehouse-envelope clipping, Nav2 RotationShim+DWB control and collision safety chain, offline evaluator, and final map/replay rendering. **Verified on this cluster:** 89 unit/config tests pass; full-stack runs exercise the real robot stack on GPU; `failure.md` records every failure and fix through TEST-0070, and `CHANGELOG.md` summarizes all engineering changes. **Latest acceptance result (attempt 20, archived):** all three seeds `FINISHED`, 0 collisions, both maps saved, and required `map.png`/`replay.mp4`, but failed coverage (64.2%/82.5%/81.9% vs ≥95%) and localization (ATE 0.620/0.783/0.395 m vs ≤0.25 m). Recovery A1-A4 implemented cluster-only retirement and 0.31 m footprint radius; diagnostic seed 11 reached 82.2% coverage with ATE 1.925 m (TEST-0067), and a 43.5 GiB long diagnostic MCAP bag was captured (TEST-0068). Offline cuVSLAM replay A/B matrix is running as TEST-0071; `v0.1.0` is **not tagged yet**.
+**Status (branch `build/foundation`):** NaviSimu implements the full warehouse exploration stack: Gazebo Harmonic + Clearpath J100 sensor overlay, cuVSLAM 17.0.1 RGB-D-only localization with startup-keyframe gate, custom LiDAR occupancy mapper, frontier/mission planner with cluster-only retirement and warehouse-envelope clipping, Nav2 RotationShim+DWB control and collision safety chain, offline evaluator, and final map/replay rendering. **Verified on this cluster:** 90 unit/config tests pass; full-stack runs exercise the real robot stack on GPU; `failure.md` records every failure and fix through TEST-0073, and `CHANGELOG.md` summarizes all engineering changes. **Latest acceptance result (attempt 20, archived):** all three seeds `FINISHED`, 0 collisions, both maps saved, and required `map.png`/`replay.mp4`, but failed coverage (64.2%/82.5%/81.9% vs ≥95%) and localization (ATE 0.620/0.783/0.395 m vs ≤0.25 m). Recovery A1-A4 implemented cluster-only retirement and 0.31 m footprint radius; diagnostic seed 11 reached 82.2% coverage with ATE 1.925 m (TEST-0067), and a 43.5 GiB long diagnostic MCAP bag was captured (TEST-0068). Offline cuVSLAM full-bag replay A/B at common rate 0.5 (TEST-0073, job 22769) found **`slam_sync_mode:=true`** leading at ATE 0.1062 m vs baseline 0.3615 m with 99.96% tracking and 15 vs 16 map jumps; remaining candidates/diagnostics are still running. `v0.1.0` is **not tagged yet**.
 
 ## Start here
 
@@ -26,7 +26,7 @@ cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A cu
 ## Local checks (no ROS/Gazebo needed)
 
 ```bash
-pixi run python -m pytest -q             # 89 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder/replay
+pixi run python -m pytest -q             # 90 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder/replay
 pixi run python -m compileall -q navsimu_ws/src scripts
 python -m compileall -q navsimu_ws/src scripts
 python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
