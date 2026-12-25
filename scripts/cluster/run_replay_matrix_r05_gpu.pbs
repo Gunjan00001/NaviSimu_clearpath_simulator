@@ -70,7 +70,7 @@ PY
   fi
 }
 
-run_worker() {
+work() {
   local name="$1" gpu="$2" domain="$3" rate="$4" timeout_s="$5" phase_timeout="$6" duration="$7"
   shift 7
   local args=""
@@ -79,55 +79,56 @@ run_worker() {
   local seg=""
   if [ "$duration" -gt 0 ]; then seg="--playback-duration $duration"; fi
   mkdir -p "$OUT/$name"
-  echo "CANDIDATE_START $name gpu=$gpu domain=$domain rate=$rate duration=${duration:-full} params=$* at $(date -u)" >&2
-  (
-    exec >> "$OUT/gpu.log" 2>&1
-    export CUDA_VISIBLE_DEVICES="$gpu"
-    export CUDA_DEVICE_ORDER=PCI_BUS_ID
-    export NAVSIMU_ROS_DOMAIN_ID="$domain"
-    export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID-$name"
-    export NAVSIMU_GZ_PARTITION="navsimu_gpu_replay_${TAG}_${name}"
-    timeout "$timeout_s" "$PROJECT/scripts/cluster/bwrap_exec.sh" \
-      "python scripts/cluster/replay_phase0.py --bag '$BAG' --out-dir '$OUT/$name' --rate $rate --timeout $phase_timeout --skip-save-map --start-offset $START_OFFSET $seg $args" \
-      > "$OUT/$name/runner.log" 2>&1
-    rc=$?
-    # Belt-and-braces cleanup of any adapter still carrying this output path.
-    for pid in $(pgrep -u "$USER" -f "cuvslam_adapter.*map_save_dir=$OUT/$name" 2>/dev/null || true); do
-      kill -INT "$pid" 2>/dev/null || true
-      sleep 1
-      kill -KILL "$pid" 2>/dev/null || true
-    done
-    rm -rf "/tmp/navsimu-nvidia-libs-$PBS_JOBID-$name"
-    echo "$rc" > "$OUT/$name/rc"
-    echo "CANDIDATE_DONE $name rc=$rc at $(date -u)"
-  ) &
-  echo $!
+  echo "CANDIDATE_START $name gpu=$gpu domain=$domain rate=$rate duration=${duration:-full} params=$* at $(date -u)"
+  local CUDA_VISIBLE_DEVICES="$gpu"
+  local CUDA_DEVICE_ORDER=PCI_BUS_ID
+  local NAVSIMU_ROS_DOMAIN_ID="$domain"
+  local NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID-$name"
+  local NAVSIMU_GZ_PARTITION="navsimu_gpu_replay_${TAG}_${name}"
+  export CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER NAVSIMU_ROS_DOMAIN_ID NAVSIMU_NVLIB NAVSIMU_GZ_PARTITION
+  timeout "$timeout_s" "$PROJECT/scripts/cluster/bwrap_exec.sh" \
+    "python scripts/cluster/replay_phase0.py --bag '$BAG' --out-dir '$OUT/$name' --rate $rate --timeout $phase_timeout --skip-save-map --start-offset $START_OFFSET $seg $args" \
+    > "$OUT/$name/runner.log" 2>&1
+  local rc=$?
+  # Belt-and-braces cleanup of any adapter still carrying this output path.
+  for pid in $(pgrep -u "$USER" -f "cuvslam_adapter.*map_save_dir=$OUT/$name" 2>/dev/null || true); do
+    kill -INT "$pid" 2>/dev/null || true
+    sleep 1
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  rm -rf "/tmp/navsimu-nvidia-libs-$PBS_JOBID-$name"
+  echo "$rc" > "$OUT/$name/rc"
+  echo "CANDIDATE_DONE $name rc=$rc at $(date -u)"
 }
 
 # ---------------- Wave 1: baseline, planar constraints, slam sync mode --------
-w1a=$(run_worker baseline "${GPUS[0]}" 89 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0)
-w1b=$(run_worker planar "${GPUS[1]}" 90 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 slam_planar_constraints:=true)
-w1c=$(run_worker slamsync "${GPUS[2]}" 92 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 slam_sync_mode:=true)
+work baseline "${GPUS[0]}" 89 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 &
+w1a=$!
+work planar "${GPUS[1]}" 90 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 slam_planar_constraints:=true &
+w1b=$!
+work slamsync "${GPUS[2]}" 92 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 slam_sync_mode:=true &
+w1c=$!
 for p in $w1a $w1b $w1c; do wait "$p" || true; done
 print_stats baseline
 print_stats planar
 print_stats slamsync
 
 # ---------------- Wave 2: no async SBA, no motion model, diagnostics --------
-w2a=$(run_worker no_async_sba "${GPUS[0]}" 93 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 async_sba:=false)
-w2b=$(run_worker no_motion_model "${GPUS[1]}" 94 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 use_motion_model:=false)
-(
-  p=$(run_worker noslam_diag "${GPUS[2]}" 95 0.5 10800 10500 "$DIAG_DURATION" use_slam:=false)
-  wait "$p" || true
+work no_async_sba "${GPUS[0]}" 93 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 async_sba:=false &
+w2a=$!
+work no_motion_model "${GPUS[1]}" 94 0.5 "$FULL_TIMEOUT" "$FULL_PHASE_TIMEOUT" 0 use_motion_model:=false &
+w2b=$!
+diag_chain() {
+  work noslam_diag "${GPUS[2]}" 95 0.5 10800 10500 "$DIAG_DURATION" use_slam:=false
   print_stats noslam_diag
-  p=$(run_worker rate025_baseline_diag "${GPUS[2]}" 96 0.25 20800 20500 "$DIAG_DURATION")
-  wait "$p" || true
+  work rate025_baseline_diag "${GPUS[2]}" 96 0.25 20800 20500 "$DIAG_DURATION"
   print_stats rate025_baseline_diag
-) &
+}
+diag_chain &
 w2c=$!
 for p in $w2a $w2b $w2c; do wait "$p" || true; done
 print_stats no_async_sba
 print_stats no_motion_model
 
-rm -rf "/tmp/navsimu-nvidia-libs-$PBS_JOBID" "/tmp/navsimu-nvidia-libs-$PBS_JOBID"-*
+rm -rf "/tmp/navsimu-nvidia-libs-$PBS_JOBID"-*
 echo "MATRIX_DONE $(date -u)"
