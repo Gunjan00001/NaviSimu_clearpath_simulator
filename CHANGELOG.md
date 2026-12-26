@@ -4,6 +4,12 @@ This is the consolidated engineering history of the NaviSimu v0.1.0 prototype on
 Every experiment, failure, blocker, and retest is preserved append-only in [`failure.md`](failure.md);
 this file summarizes what changed, why, and the commit/test reference for each fix.
 
+## Current Decision & Proposed Plan (2026-12-26)
+
+- **B3 stop accepted:** all supported cuVSLAM 17.0.1 settings were tested; none passes live acceptance. Latest live attempts 21/22 failed coverage and localization; `v0.1.0` is not tagged.
+- **Proposed next plan:** `docs/plan-localization-pose-graph.md` — one planar pose-graph smoother inside the cuVSLAM adapter (cuVSLAM VO + gated SLAM observations + relative wheel odometry + planar IMU yaw rate, outlier-closure rejection, bounded continuous `map → odom`). Awaits user approval of the design amendment before code changes.
+- **Known bag gap:** retained 44 GiB diagnostic bag lacks `/navsimu/wheel_odom`; bag recording will include it and a new long bag will be captured for replay validation.
+
 ## Runtime, Build-up & Safety Chain
 
 - **Stamped command chain** (`1ee42c3`, `f006858`): end-to-end `geometry_msgs/TwistStamped` through
