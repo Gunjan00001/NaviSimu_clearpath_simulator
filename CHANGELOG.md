@@ -155,7 +155,11 @@ the 0.25 m long-run replay gate). Config/default/log/test/docs updated; non-head
 even with sync mode off). Fixed by clearing Gazebo GUI state per seed in `run_acceptance.py` and capping
 physics wall pacing at `real_time_factor: 0.15` in `bringup.yaml` (generated world patch via
 `cap_real_time_factor()`, launch arg + tests; simulated dynamics/stamps unchanged; 4.5 pairs/s wall,
-93 tests pass). Next: TEST-0078 non-headless seed 11 with the cap.
+93 tests pass). TEST-0078 (non-headless seed 11 with cap 0.15, async_sba=false/sync=false) tracked cleanly (7 losses,
+2 RGB drops, 57,300 pairs, 528 m path) but failed: INCOMPLETE at 1800 s, coverage **77.12%**, ATE
+**2.352 m** from a late 10 m async-SLAM map jump at t=1750 and ~4.8 m raw-VO drift; occupancy misses
+west/north areas even though GT path traversed the warehouse, confirming coverage loss is map
+warping. Restored matrix winner **sync_mode=true + async_sba=true** for TEST-0079 under RTF cap.
 - **Non-headless policy** (`9bebb60`, working-tree): new Gazebo simulations must be non-headless.
   `scripts/run_acceptance.py` defaults `headless:=false` and blocks without `DISPLAY`;
   `scripts/cluster/run_acceptance_gui.sh` runs sequential acceptance over SSH X11 forwarding.

@@ -171,11 +171,11 @@ def test_cuvslam_config_exposes_planar_constraint_switch():
     params = p["cuvslam_adapter"]["ros__parameters"]
     assert params["use_imu"] is False
     assert params["use_slam"] is True
-    # async_sba=False selected from full-bag replay (TEST-0074); sync_mode=True
-    # was rejected on live non-headless acceptance (TEST-0076).
-    assert params["slam_sync_mode"] is False
+    # Matrix winner sync_mode=true + baseline async_sba=true, retested live
+    # under RTF cap 0.15 (TEST-0078 async_sba=false failed; TEST-0079 sync test).
+    assert params["slam_sync_mode"] is True
     assert params["slam_planar_constraints"] is False
-    assert params["async_sba"] is False
+    assert params["async_sba"] is True
     assert params["use_motion_model"] is True
 
 

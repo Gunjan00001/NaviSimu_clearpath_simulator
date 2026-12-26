@@ -166,16 +166,16 @@ class CuVSLAMAdapter(Node):
             'imu_frequency_hz': 100.0,
             # cuVSLAM Slam.Config.max_map_size: 0 keeps every keyframe (no pruning).
             'slam_max_map_size': 0,
-            # Odometry bundle-adjustment mode: full-bag replay selected
-            # async_sba=False (ATE 0.2058 m vs 0.3615 m baseline; TEST-0074).
-            'async_sba': False,
+            # Odometry bundle-adjustment mode: matrix winner uses default true;
+            # async_sba=false failed live ATE under RTF cap (TEST-0078).
+            'async_sba': True,
             'use_motion_model': True,
             'use_slam': True,
-            # Loaded from cuvslam.yaml in production. sync_mode=True was
-            # rejected after live non-headless acceptance lost tracking hundreds
-            # of times (TEST-0076); replay_phase0 invokes this node directly
-            # without the YAML, so defaults mirror production.
-            'slam_sync_mode': False,
+            # Loaded from cuvslam.yaml in production. sync_mode=True is the
+            # replay A/B winner; live failure at uncapped RTF (TEST-0076) is
+            # retested under the 0.15 RTF cap (TEST-0079). replay_phase0 invokes
+            # this node directly without the YAML, so defaults mirror production.
+            'slam_sync_mode': True,
             'slam_planar_constraints': False,
             # Attach the IMU to the cuVSLAM rig (Multisensor RGB-D + IMU).
             # Disabled by default: cuVSLAM 17.0.1's experimental Multisensor
