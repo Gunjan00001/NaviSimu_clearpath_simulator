@@ -179,6 +179,7 @@ untagged.
 | Mapper yaw/margin + solid visuals + safety updates | 69–71 |
 | Spawner + envelope + shelf texture tests | 74–81 |
 | Unique PBR textures + renderer tests | 84 |
-| Recovery A1–A3 + replay process-group matrix (current) | **90** |
+| Recovery A1–A3 + replay process-group matrix | 90 |
+| RTF cap/GUI cleanup/B3 stop audit (current) | **93** |
 
 Run `pixi run python -m pytest -q` to verify.
