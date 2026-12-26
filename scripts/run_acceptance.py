@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -41,6 +42,25 @@ def _stop_process_group(proc: subprocess.Popen, sig: int, wait_s: float) -> None
             pass
 
 
+def clear_gazebo_gui_state(tmp_root: str = "/tmp") -> None:
+    """Remove stale Gazebo GUI state that can hang a fresh non-headless launch.
+
+    A GUI killed with its parent can leave ~/.gz/gui state behind; the next
+    gz sim gui then sits at 'requesting list of world names' forever (observed
+    after aborting a failed acceptance seed, TEST-0077). Safe between seeds
+    because the previous launch process is fully stopped first.
+    """
+    for rel in (".gz/gui", ".gz/auto_default.log"):
+        path = os.path.join(tmp_root, rel)
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            elif os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+
 def build_launch_cmd(args, seed: int, run_dir: Path) -> list[str]:
     """Build the full_mission launch command. Defaults to non-headless (GUI)."""
     return [
@@ -65,6 +85,7 @@ def run_seed(args, seed: int, stamp: str) -> dict:
     run_dir = out_root / f'acceptance-{stamp}-seed{seed}'
     run_dir.mkdir(parents=True, exist_ok=False)
     log_path = run_dir / 'launch.log'
+    clear_gazebo_gui_state()
     cmd = build_launch_cmd(args, seed, run_dir)
     result = {
         'seed': seed,

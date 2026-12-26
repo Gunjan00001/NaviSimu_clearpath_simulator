@@ -35,6 +35,14 @@
 world: warehouse
 headless: false
 seed: 11
+simulation:
+  # Cap gz physics wall-clock pacing (SDF <real_time_factor>). Simulated dynamics
+  # and the 30 Hz RGB-D / 100 Hz IMU stamps are unchanged, but on the shared A100
+  # node the single-core cuVSLAM adapter sustains ~8 camera pairs/s wall. At
+  # RTF 0.15 the 30 Hz camera arrives at 4.5 pairs/s wall (TEST-0077), keeping the
+  # adapter ahead of the stream; unthrottled non-headless runs at RTF ~0.4 drove
+  # 483-1213 localization losses/seed (TEST-0076).
+  real_time_factor: 0.15
 spawn:
   x: 0.0          # replace with the supplied warehouse map centre when the supplied map arrives
   y: 0.0

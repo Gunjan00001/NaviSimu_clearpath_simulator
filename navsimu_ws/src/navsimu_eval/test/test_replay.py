@@ -118,3 +118,20 @@ def test_terminate_process_group_kills_orphaned_child():
             break
         time.sleep(0.05)
     assert not alive
+
+
+def test_clear_gazebo_gui_state_removes_stale_gui_files(tmp_path):
+    import importlib.util
+    from pathlib import Path as _Path
+    repo = _Path(__file__).resolve().parents[4]
+    spec = importlib.util.spec_from_file_location("run_acceptance_cleanup", repo / "scripts" / "run_acceptance.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    gui = tmp_path / ".gz" / "gui"
+    (gui / "nested").mkdir(parents=True)
+    (gui / "nested" / "state.ini").write_text("x", encoding="utf-8")
+    log = tmp_path / ".gz" / "auto_default.log"
+    log.write_text("stale", encoding="utf-8")
+    mod.clear_gazebo_gui_state(str(tmp_path))
+    assert not gui.exists() and not log.exists()
+    mod.clear_gazebo_gui_state(str(tmp_path))  # idempotent

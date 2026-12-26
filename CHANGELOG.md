@@ -149,8 +149,13 @@ cadence + synchronous SLAM callbacks produced 483/1213/1018 localization losses 
 (coverage 64.9%/37.7%/40.5%, ATE 0.69/0.59/0.58 m; maps/outputs/0 collisions still OK). Sync mode
 reverted; **`async_sba=false` + `slam_sync_mode=false` selected** (`odometry` replay ATE 0.2058 m,
 99.98% tracking, no frame-loss; map jumps 18 vs 16 baseline — only remaining supported setting under
-the 0.25 m long-run replay gate). Config/default/log/test/docs updated; non-headless seed 11 first
-(TEST-0077).
+the 0.25 m long-run replay gate). Config/default/log/test/docs updated; non-headless seed 11 retry (TEST-0077) exposed two runtime issues: stale
+`/tmp/.gz/gui` after an aborted GUI job hangs the next launch, and non-headless RTF ~0.35–0.40 drives the
+30 Hz camera at ~11–14 pairs/s wall vs ~8 pairs/s single-core adapter capacity (48 losses by sim 97.5 s
+even with sync mode off). Fixed by clearing Gazebo GUI state per seed in `run_acceptance.py` and capping
+physics wall pacing at `real_time_factor: 0.15` in `bringup.yaml` (generated world patch via
+`cap_real_time_factor()`, launch arg + tests; simulated dynamics/stamps unchanged; 4.5 pairs/s wall,
+93 tests pass). Next: TEST-0078 non-headless seed 11 with the cap.
 - **Non-headless policy** (`9bebb60`, working-tree): new Gazebo simulations must be non-headless.
   `scripts/run_acceptance.py` defaults `headless:=false` and blocks without `DISPLAY`;
   `scripts/cluster/run_acceptance_gui.sh` runs sequential acceptance over SSH X11 forwarding.

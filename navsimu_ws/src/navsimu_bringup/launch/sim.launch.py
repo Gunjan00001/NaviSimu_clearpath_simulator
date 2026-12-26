@@ -65,6 +65,17 @@ def _launch_setup(context, *args, **kwargs):
     y = _value(context, 'y')
     yaw = _value(context, 'yaw')
     z = str(spawn_cfg.get('z', 0.15))
+    rtf_text = _value(context, 'real_time_factor').strip()
+    try:
+        real_time_factor = float(rtf_text)
+    except ValueError as exc:
+        raise RuntimeError(
+            f'sim.launch.py: real_time_factor must be a number in (0, 1], got {rtf_text!r}'
+        ) from exc
+    if not (0.0 < real_time_factor <= 1.0):
+        raise RuntimeError(
+            f'sim.launch.py: real_time_factor must be in (0, 1], got {real_time_factor!r}'
+        )
 
     seed_text = _value(context, 'seed').strip()
     try:
@@ -131,6 +142,7 @@ def _launch_setup(context, *args, **kwargs):
         spec.loader.exec_module(mod)
         texture_uris = mod.write_feature_textures(setup_worlds, 24)
         world_sdf = mod.add_solid_shelf_visuals(world_sdf, texture_uris=texture_uris)
+        world_sdf = mod.cap_real_time_factor(world_sdf, real_time_factor)
 
     patched_world = os.path.join(setup_worlds, f'{world_name}_navsimu.sdf')
     with open(patched_world, 'w', encoding='utf-8') as handle:
@@ -350,6 +362,11 @@ def generate_launch_description():
         DeclareLaunchArgument('x', default_value=str(spawn_cfg.get('x', 0.0))),
         DeclareLaunchArgument('y', default_value=str(spawn_cfg.get('y', 0.0))),
         DeclareLaunchArgument('yaw', default_value=str(spawn_cfg.get('yaw', 0.0))),
+        DeclareLaunchArgument(
+            'real_time_factor',
+            default_value=str((cfg.get('simulation') or {}).get('real_time_factor', 1.0)),
+            description='Gazebo physics wall-clock cap in (0, 1]; see config/bringup.yaml',
+        ),
         DeclareLaunchArgument(
             'setup_path', default_value='',
             description='Clearpath setup directory (default: repo-local clearpath_setup)',

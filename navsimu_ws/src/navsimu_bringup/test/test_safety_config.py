@@ -177,3 +177,9 @@ def test_cuvslam_config_exposes_planar_constraint_switch():
     assert params["slam_planar_constraints"] is False
     assert params["async_sba"] is False
     assert params["use_motion_model"] is True
+
+
+def test_bringup_simulation_real_time_factor_cap_configured():
+    p = yaml.safe_load((CONFIG / "bringup.yaml").read_text(encoding="utf-8"))
+    cap = p["simulation"]["real_time_factor"]
+    assert 0.0 < float(cap) <= 0.2, "RTF cap must keep 30 Hz camera below adapter throughput"

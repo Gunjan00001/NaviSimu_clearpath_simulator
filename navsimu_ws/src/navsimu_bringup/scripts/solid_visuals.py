@@ -201,3 +201,34 @@ def add_solid_shelf_visuals(
     if close < 0:
         return world_sdf
     return world_sdf[:close] + '\n' + ''.join(additions) + world_sdf[close:]
+
+
+def cap_real_time_factor(world_sdf: str, factor: float) -> str:
+    """Set the world SDF physics <real_time_factor> to a positive cap <= 1.
+
+    Gazebo's physics system throttles wall-clock execution to this factor; the
+    simulated clock and physics step stay unchanged. Used to keep the 30 Hz
+    camera stream within the single-core cuVSLAM adapter throughput on the
+    shared GPU node for non-headless runs (TEST-0077).
+    """
+    try:
+        value = float(factor)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'real_time_factor must be a number in (0, 1], got {factor!r}') from exc
+    if not (0.0 < value <= 1.0):
+        raise ValueError(f'real_time_factor must be in (0, 1], got {value!r}')
+    replacement = f'<real_time_factor>{value:.6g}</real_time_factor>'
+    pattern = re.compile(r'<real_time_factor>\s*[^<]+?\s*</real_time_factor>')
+    if pattern.search(world_sdf):
+        return pattern.sub(replacement, world_sdf, count=1)
+    m = re.search(r'<physics\b[^>]*>', world_sdf)
+    if not m:
+        raise ValueError('world SDF has no <physics> or <real_time_factor> element')
+    tag = m.group(0)
+    if tag.rstrip().endswith('/>'):
+        open_tag = tag.rstrip()[:-2].rstrip() + '>'
+        return (
+            world_sdf[:m.start()] + open_tag + '\n      ' + replacement
+            + '\n    </physics>' + world_sdf[m.end():]
+        )
+    return world_sdf[:m.end()] + '\n      ' + replacement + world_sdf[m.end():]
