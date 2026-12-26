@@ -159,7 +159,14 @@ physics wall pacing at `real_time_factor: 0.15` in `bringup.yaml` (generated wor
 2 RGB drops, 57,300 pairs, 528 m path) but failed: INCOMPLETE at 1800 s, coverage **77.12%**, ATE
 **2.352 m** from a late 10 m async-SLAM map jump at t=1750 and ~4.8 m raw-VO drift; occupancy misses
 west/north areas even though GT path traversed the warehouse, confirming coverage loss is map
-warping. Restored matrix winner **sync_mode=true + async_sba=true** for TEST-0079 under RTF cap.
+warping. Restored matrix winner **sync_mode=true + async_sba=true** for TEST-0079 under RTF cap: **FAIL** (INCOMPLETE
+at 1800 s + 1080 s save, coverage 71.61%, ATE 2.594 m, 36 losses, 10 map jumps, map-vs-VO 8.7 m;
+0 collisions/maps/artifacts OK). **Recovery plan B3 stop condition reached:** no supported cuVSLAM
+17.0.1 setting passes live acceptance; RTF cap fixed frame starvation but long-run false loop
+closures/map drift remain and raw VO drifts ~4.8 m. Attempts 21 and 22 archived under
+`docs/acceptance/attempt21`/`attempt22`; `docs/acceptance-recovery-b3-report.md` records evidence,
+API limits and the **not-yet-approved** single planar pose-graph smoother amendment. `v0.1.0` remains
+untagged.
 - **Non-headless policy** (`9bebb60`, working-tree): new Gazebo simulations must be non-headless.
   `scripts/run_acceptance.py` defaults `headless:=false` and blocks without `DISPLAY`;
   `scripts/cluster/run_acceptance_gui.sh` runs sequential acceptance over SSH X11 forwarding.

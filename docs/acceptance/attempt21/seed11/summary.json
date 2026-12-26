@@ -1,0 +1,26 @@
+{
+  "blacklisted_viewpoints": [
+    [
+      -2.95,
+      -1.45
+    ]
+  ],
+  "exit_reason": "FAILED_SAFE",
+  "known_free_area_m2": 851.733,
+  "maps_saved": {
+    "cuvslam": true,
+    "cuvslam_error": null,
+    "occupancy": true,
+    "occupancy_error": null
+  },
+  "path_length_m": 64.209,
+  "sim_duration_s": 1440.798,
+  "terminal_state": "FAILED_SAFE",
+  "tracking_losses": 483,
+  "warehouse_bounds_m": {
+    "x_max": 15.1,
+    "x_min": -15.1,
+    "y_max": 25.2,
+    "y_min": -25.0
+  }
+}
