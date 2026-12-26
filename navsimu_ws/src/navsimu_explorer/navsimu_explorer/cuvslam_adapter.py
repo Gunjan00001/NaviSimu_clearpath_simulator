@@ -171,11 +171,11 @@ class CuVSLAMAdapter(Node):
             'async_sba': True,
             'use_motion_model': True,
             'use_slam': True,
-            # Loaded from cuvslam.yaml in production. sync_mode=True is the
-            # replay A/B winner; live failure at uncapped RTF (TEST-0076) is
-            # retested under the 0.15 RTF cap (TEST-0079). replay_phase0 invokes
-            # this node directly without the YAML, so defaults mirror production.
-            'slam_sync_mode': True,
+            # Loaded from cuvslam.yaml in production. The planar pose-graph
+            # recovery plan requires asynchronous cuVSLAM SLAM (never block the
+            # live adapter on sync optimization; TEST-0076/0079). replay_phase0
+            # invokes this node without the YAML, so defaults mirror production.
+            'slam_sync_mode': False,
             'slam_planar_constraints': False,
             # Attach the IMU to the cuVSLAM rig (Multisensor RGB-D + IMU).
             # Disabled by default: cuVSLAM 17.0.1's experimental Multisensor

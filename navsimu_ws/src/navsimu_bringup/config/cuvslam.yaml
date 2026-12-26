@@ -34,11 +34,10 @@ cuvslam_adapter:
     async_sba: true
     use_motion_model: true
     use_slam: true
-    # cuVSLAM Slam.Config.sync_mode: full-bag replay A/B winner (TEST-0073/0074:
-    # ATE 0.1062 m vs 0.3615 m baseline, 15 vs 16 map jumps; confirm 0.2473 m
-    # TEST-0075). Live TEST-0076 failed only at uncapped RTF ~0.46 with 483+
-    # tracking losses; retested with RTF cap 0.15 (TEST-0079).
-    slam_sync_mode: true
+    # Production with the planar pose-graph smoother uses asynchronous cuVSLAM
+    # SLAM (docs/plan-localization-pose-graph.md §2.3): never block the adapter
+    # at live frame rate. TEST-0076/0079 rejected sync_mode=true live.
+    slam_sync_mode: false
     # cuVSLAM Slam.Config.planar_constraints (exposed by 17.0.1; default off).
     # Candidate for long-run planar pose-graph constraint validation by replay
     # before changing the production value.

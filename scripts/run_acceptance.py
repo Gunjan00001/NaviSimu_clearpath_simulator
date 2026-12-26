@@ -21,6 +21,15 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# Diagnostic sensor bag topics (evaluation-only; never robot runtime input).
+# /navsimu/wheel_odom is needed for planar pose-graph replay validation
+# (docs/plan-localization-pose-graph.md Task 1); the older 44 GiB bag lacks it.
+DIAGNOSTIC_BAG_TOPICS = (
+    '/clock', '/navsimu/camera/rgb', '/navsimu/camera/depth',
+    '/navsimu/camera/info', '/navsimu/imu', '/navsimu/wheel_odom',
+    '/tf_static', '/navsimu/ground_truth/pose',
+)
+
 
 def _stop_process_group(proc: subprocess.Popen, sig: int, wait_s: float) -> None:
     if proc.poll() is not None:
@@ -101,15 +110,10 @@ def run_seed(args, seed: int, stamp: str) -> dict:
     bag_path = run_dir / 'bags' / 'sensors'
     if args.record_bag:
         bag_path.parent.mkdir(parents=True, exist_ok=True)
-        bag_topics = [
-            '/clock', '/navsimu/camera/rgb', '/navsimu/camera/depth',
-            '/navsimu/camera/info', '/navsimu/imu', '/tf_static',
-            '/navsimu/ground_truth/pose',
-        ]
         bag_cmd = [
             'ros2', 'bag', 'record', '-s', 'mcap',
             '--storage-preset-profile', 'zstd_fast', '-o', str(bag_path),
-        ] + bag_topics
+        ] + list(DIAGNOSTIC_BAG_TOPICS)
         with open(run_dir / 'bag_record.log', 'w', encoding='utf-8') as bag_log:
             bag_proc = subprocess.Popen(
                 bag_cmd, cwd=str(REPO_ROOT), stdout=bag_log, stderr=subprocess.STDOUT,

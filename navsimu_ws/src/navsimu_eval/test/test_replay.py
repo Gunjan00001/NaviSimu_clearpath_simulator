@@ -135,3 +135,21 @@ def test_clear_gazebo_gui_state_removes_stale_gui_files(tmp_path):
     mod.clear_gazebo_gui_state(str(tmp_path))
     assert not gui.exists() and not log.exists()
     mod.clear_gazebo_gui_state(str(tmp_path))  # idempotent
+
+
+def test_diagnostic_bag_topics_include_wheel_odom():
+    import importlib.util
+    from pathlib import Path as _Path
+    repo = _Path(__file__).resolve().parents[4]
+    spec = importlib.util.spec_from_file_location("run_acceptance_bag", repo / "scripts" / "run_acceptance.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    topics = set(mod.DIAGNOSTIC_BAG_TOPICS)
+    assert "/navsimu/wheel_odom" in topics
+    for required in (
+        "/clock", "/navsimu/camera/rgb", "/navsimu/camera/depth",
+        "/navsimu/camera/info", "/navsimu/imu", "/tf_static",
+        "/navsimu/ground_truth/pose",
+    ):
+        assert required in topics
+    assert len(mod.DIAGNOSTIC_BAG_TOPICS) == len(topics)
