@@ -143,8 +143,14 @@ this file summarizes what changed, why, and the commit/test reference for each f
   default (init log shows `slam_sync_mode=True`), with config assertion and docs update; full-bag
   confirmation replay job 22801 completed at rate 0.5 (TEST-0075, `391e405`/`ab865fb`): **ATE 0.2473 m**
 (≤0.25), 15 map jumps, 0 VO jumps, 99.92% tracking, 60,035 poses, 18/60,019 RGB drops, no frame-loss;
-run-to-run ATE varied 0.106–0.247 m across two full-bag sync-mode passes. Next: non-headless sequential
-acceptance (TEST-0076) via `scripts/cluster/run_acceptance_gui.sh`.
+run-to-run ATE varied 0.106–0.247 m across two full-bag sync-mode passes. **Live non-headless acceptance
+attempt 21 (TEST-0076, `4ef30fe`) failed 0/3 with `slam_sync_mode=true`:** RTF 0.37–0.46 live frame
+cadence + synchronous SLAM callbacks produced 483/1213/1018 localization losses and 17–64 m paths
+(coverage 64.9%/37.7%/40.5%, ATE 0.69/0.59/0.58 m; maps/outputs/0 collisions still OK). Sync mode
+reverted; **`async_sba=false` + `slam_sync_mode=false` selected** (`odometry` replay ATE 0.2058 m,
+99.98% tracking, no frame-loss; map jumps 18 vs 16 baseline — only remaining supported setting under
+the 0.25 m long-run replay gate). Config/default/log/test/docs updated; non-headless seed 11 first
+(TEST-0077).
 - **Non-headless policy** (`9bebb60`, working-tree): new Gazebo simulations must be non-headless.
   `scripts/run_acceptance.py` defaults `headless:=false` and blocks without `DISPLAY`;
   `scripts/cluster/run_acceptance_gui.sh` runs sequential acceptance over SSH X11 forwarding.

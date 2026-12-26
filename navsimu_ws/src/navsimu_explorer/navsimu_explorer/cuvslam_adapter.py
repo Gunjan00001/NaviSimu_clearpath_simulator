@@ -166,15 +166,16 @@ class CuVSLAMAdapter(Node):
             'imu_frequency_hz': 100.0,
             # cuVSLAM Slam.Config.max_map_size: 0 keeps every keyframe (no pruning).
             'slam_max_map_size': 0,
-            # Experimental/diagnostic toggle for odometry bundle adjustment;
-            # default matches the pinned Tracker wrapper (async_sba=True).
-            'async_sba': True,
+            # Odometry bundle-adjustment mode: full-bag replay selected
+            # async_sba=False (ATE 0.2058 m vs 0.3615 m baseline; TEST-0074).
+            'async_sba': False,
             'use_motion_model': True,
             'use_slam': True,
-            # Loaded from cuvslam.yaml in production; default mirrors the
-            # selected replay winner (TEST-0073/0074). Replay_phase0 invokes
-            # this node directly without the YAML, so defaults must match.
-            'slam_sync_mode': True,
+            # Loaded from cuvslam.yaml in production. sync_mode=True was
+            # rejected after live non-headless acceptance lost tracking hundreds
+            # of times (TEST-0076); replay_phase0 invokes this node directly
+            # without the YAML, so defaults mirror production.
+            'slam_sync_mode': False,
             'slam_planar_constraints': False,
             # Attach the IMU to the cuVSLAM rig (Multisensor RGB-D + IMU).
             # Disabled by default: cuVSLAM 17.0.1's experimental Multisensor
@@ -519,7 +520,8 @@ class CuVSLAMAdapter(Node):
             self.get_logger().info(
                 f'cuVSLAM Multisensor odometry+SLAM initialized ({int(self._camera_info.width)}x'
                 f'{int(self._camera_info.height)}, {mode_label}, max_map_size={self.slam_max_map_size}, '
-                f'slam_sync_mode={self.slam_sync_mode}, planar_constraints={self.slam_planar_constraints}, '
+                f'slam_sync_mode={self.slam_sync_mode}, async_sba={self.async_sba}, '
+                f'planar_constraints={self.slam_planar_constraints}, '
                 f'cuVSLAM {vslam.get_version()[0]})'
             )
             return True

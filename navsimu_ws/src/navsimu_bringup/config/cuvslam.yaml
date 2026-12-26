@@ -27,14 +27,17 @@ cuvslam_adapter:
     imu_frequency_hz: 100.0
     # 0 = keep every SLAM keyframe (no pruning during a 30 minute run).
     slam_max_map_size: 0
-    async_sba: true
+    # cuVSLAM OdometryConfig.async_sba (TEST-0074): full-bag rate-0.5 replay gave
+    # ATE 0.2058 m (<=0.25) with 99.98% tracking, 6 LOST transitions, 18 map jumps,
+    # 60,168 poses and 18/60,018 RGB drops; baseline async_sba=true ATE 0.3615 m.
+    async_sba: false
     use_motion_model: true
     use_slam: true
-    # cuVSLAM Slam.Config.sync_mode (TEST-0073/0074): blocking/deterministic SLAM
-    # processing removed late-run map-jump drift in the full-bag replay.
-    # ATE 0.1062 m vs 0.3615 m with async SLAM, map jumps 15 vs 16, 60,107 poses,
-    # 99.96% tracking and 17/60,017 RGB drops (zero frame-loss failure).
-    slam_sync_mode: true
+    # cuVSLAM Slam.Config.sync_mode: true gave replay ATE 0.1062 m (TEST-0073/0074)
+    # but live non-headless acceptance had 483-1213 tracking losses/PAUSE_RECOVERY
+    # (TEST-0076) because synchronous SLAM blocks the adapter at live frame rate.
+    # Reverted to async SLAM for production.
+    slam_sync_mode: false
     # cuVSLAM Slam.Config.planar_constraints (exposed by 17.0.1; default off).
     # Candidate for long-run planar pose-graph constraint validation by replay
     # before changing the production value.
