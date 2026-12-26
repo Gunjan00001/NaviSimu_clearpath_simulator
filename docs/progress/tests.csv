@@ -1,0 +1,7 @@
+stage,label,tests
+foundation,Foundation,68
+mapper_visuals,Mapper + visuals + safety,71
+spawner_textures,Spawner + envelope + textures,81
+pbr_renderer,Unique PBR + renderer,84
+recovery_a,Recovery A + replay matrix,90
+b3_stop,RTF cap + B3 stop audit,93

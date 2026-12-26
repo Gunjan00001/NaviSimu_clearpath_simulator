@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="360" viewBox="0 0 940 360" role="img">
+<rect width="940" height="360" rx="14" fill="#ffffff"/>
+<text x="70.0" y="30.0" font-family="Segoe UI, Arial, sans-serif" font-size="20" fill="#1f2937" text-anchor="start" font-weight="700">Unit / config test suite growth</text>
+<text x="70.0" y="51.0" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">Local tests passing as the stack was built and hardened (not a substitute for live acceptance)</text>
+<line x1="70" y1="282.0" x2="905" y2="282.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="60.0" y="286.0" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end" font-weight="normal">60</text>
+<line x1="70" y1="229.5" x2="905" y2="229.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="60.0" y="233.5" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end" font-weight="normal">70</text>
+<line x1="70" y1="177.0" x2="905" y2="177.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="60.0" y="181.0" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end" font-weight="normal">80</text>
+<line x1="70" y1="124.5" x2="905" y2="124.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="60.0" y="128.5" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end" font-weight="normal">90</text>
+<line x1="70" y1="72.0" x2="905" y2="72.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="60.0" y="76.0" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end" font-weight="normal">100</text>
+<polyline points="70.0,240.0 237.0,224.2 404.0,171.8 571.0,156.0 738.0,124.5 905.0,108.8" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linejoin="round"/>
+<circle cx="70.0" cy="240.0" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="70.0" y="228.0" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">68</text>
+<text x="70.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Foundation</text>
+<circle cx="237.0" cy="224.2" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="237.0" y="212.2" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">71</text>
+<text x="237.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Mapper + visuals + safety</text>
+<circle cx="404.0" cy="171.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="404.0" y="159.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">81</text>
+<text x="404.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Spawner + envelope + textures</text>
+<circle cx="571.0" cy="156.0" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="571.0" y="144.0" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">84</text>
+<text x="571.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Unique PBR + renderer</text>
+<circle cx="738.0" cy="124.5" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="738.0" y="112.5" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">90</text>
+<text x="738.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Recovery A + replay matrix</text>
+<circle cx="905.0" cy="108.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="905.0" y="96.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">93</text>
+<text x="905.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">RTF cap + B3 stop audit</text>
+<text x="18" y="177.0" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle" transform="rotate(-90 18 177.0)">tests passing</text>
+</svg>

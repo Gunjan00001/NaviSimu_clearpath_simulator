@@ -6,6 +6,16 @@ A wheeled Clearpath robot starts at the centre of a simulated warehouse with no 
 
 **Next plan — PROPOSED, awaiting approval:** **`docs/plan-localization-pose-graph.md`** (also linked from `docs/plan.md`). It proposes one planar pose-graph smoother inside the cuVSLAM adapter using cuVSLAM raw visual odometry, gated cuVSLAM SLAM-pose observations, wheel-odometry relative motion, and planar IMU yaw-rate; rejects false 10 m loop closures and publishes a continuous bounded `map → odom` correction. cuVSLAM stays the only visual SLAM/TF owner, gates and seed count stay unchanged, and no ground truth/reference map enters the robot. Before implementation, the `docs/design.md` + `rules.md` amendment needs approval and the diagnostic bag recording must add `/navsimu/wheel_odom` (the retained 44 GiB bag lacks it); then pure-core tests, offline replay gates (ATE ≤0.25 m, no tracking cascade/unphysical jumps), one live seed, and three sequential acceptance seeds before tagging `v0.1.0`.
 
+## Progress graphs
+
+![Coverage progress by acceptance run](docs/progress/coverage.svg)
+
+![Localization ATE progress by acceptance run](docs/progress/ate.svg)
+
+![Unit and config test suite growth](docs/progress/tests.svg)
+
+Only archived live acceptance attempts 20–22 are plotted; earlier aborted debug attempts are recorded in `failure.md`. Current position: **0/3 seeds passing**, best coverage **82.45%** (target ≥95%), best ATE **0.395 m** (target ≤0.25 m), **93** unit/config tests passing. Graphs are regenerated with `python scripts/plot_progress.py` from `docs/progress/attempts.csv` and `docs/progress/tests.csv` after each new attempt.
+
 ## Start here
 
 1. **`rules.md`** — project boundaries, localization rule, architecture constraints, coding and release rules.
