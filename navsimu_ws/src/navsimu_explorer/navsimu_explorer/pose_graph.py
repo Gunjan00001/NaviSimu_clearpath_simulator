@@ -172,6 +172,30 @@ class SlamDiagnostic:
     accepted: bool
 
 
+def pose2d_from_matrix(matrix) -> Pose2D:
+    """Project a 4x4 homogeneous base pose to (x, y, yaw)."""
+    m = np.asarray(matrix, dtype=np.float64)
+    if m.shape != (4, 4) or not np.isfinite(m).all():
+        raise ValueError("matrix must be a finite 4x4 transform")
+    return Pose2D(float(m[0, 3]), float(m[1, 3]), math.atan2(float(m[1, 0]), float(m[0, 0])))
+
+
+def matrix_from_pose2d(p: Pose2D) -> np.ndarray:
+    """Lift a 2D pose to a 4x4 transform on the spawn plane (z=0, level)."""
+    if not _is_finite_pose(p):
+        raise ValueError("pose must be finite")
+    c, s = math.cos(p.yaw), math.sin(p.yaw)
+    m = np.eye(4, dtype=np.float64)
+    m[0, 0], m[0, 1], m[1, 0], m[1, 1] = c, -s, s, c
+    m[0, 3], m[1, 3] = p.x, p.y
+    return m
+
+
+def yaw_from_quaternion(x: float, y: float, z: float, w: float) -> float:
+    """Extract planar yaw from an xyzw quaternion."""
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
 def integrate_gyro_yaw(
     samples: list[tuple[float, float]] | tuple[tuple[float, float], ...],
     t_start: float,

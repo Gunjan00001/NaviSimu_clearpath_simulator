@@ -52,6 +52,9 @@ from .pose_graph import (
     Pose2D,
     PoseGraphConfig,
     integrate_gyro_yaw,
+    matrix_from_pose2d,
+    pose2d_from_matrix,
+    yaw_from_quaternion,
 )
 
 _ZERO_TIME = Time()
@@ -83,26 +86,6 @@ def _invert(t: np.ndarray) -> np.ndarray:
 
 def _xyzw(t: np.ndarray) -> np.ndarray:
     return Rotation.from_matrix(t[:3, :3]).as_quat()
-
-
-def _pose2d_from_matrix(t: np.ndarray) -> Pose2D:
-    """Project a 4x4 base pose to the smoother's 2D pose (x, y, yaw)."""
-    t = np.asarray(t, dtype=np.float64)
-    return Pose2D(float(t[0, 3]), float(t[1, 3]), math.atan2(float(t[1, 0]), float(t[0, 0])))
-
-
-def _matrix_from_pose2d(p: Pose2D) -> np.ndarray:
-    """Lift a 2D smoother pose to a 4x4 transform on the spawn plane (z=0)."""
-    c, s = math.cos(p.yaw), math.sin(p.yaw)
-    t = np.eye(4, dtype=np.float64)
-    t[0, 0], t[0, 1], t[1, 0], t[1, 1] = c, -s, s, c
-    t[0, 3], t[1, 3] = p.x, p.y
-    return t
-
-
-def _yaw_from_ros_quaternion(q) -> float:
-    x, y, z, w = float(q.x), float(q.y), float(q.z), float(q.w)
-    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
 def _stamp_seconds(stamp) -> float:
@@ -527,7 +510,7 @@ class CuVSLAMAdapter(Node):
             return
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
-        yaw = _yaw_from_ros_quaternion(q)
+        yaw = yaw_from_quaternion(q.x, q.y, q.z, q.w)
         if not all(math.isfinite(v) for v in (p.x, p.y, yaw)):
             self._diag['wheel_invalid'] += 1
             return
@@ -975,7 +958,7 @@ class CuVSLAMAdapter(Node):
         if self.pose_graph_enabled:
             prev_acc = len(self._smoother.accepted_slam)
             prev_rej = len(self._smoother.rejected_slam)
-            vo2d = _pose2d_from_matrix(t_odom_base)
+            vo2d = pose2d_from_matrix(t_odom_base)
             if self._pg_last_node_stamp_s is None:
                 # Node 0 fixed at (0,0,0); no SLAM candidate on the origin node.
                 self._smoother.add_node(
@@ -1001,7 +984,7 @@ class CuVSLAMAdapter(Node):
                     )
                     slam_cand = None
                     if t_slam_aligned_base is not None and self._slam_aligner.initialized:
-                        slam_cand = _pose2d_from_matrix(t_slam_aligned_base)
+                        slam_cand = pose2d_from_matrix(t_slam_aligned_base)
                     self._smoother.add_node(
                         stamp_s, vo2d, wheel_pose=self._sample_wheel_pose(stamp_s),
                         gyro_yaw_delta=gyro_delta, slam_candidate=slam_cand,
@@ -1023,7 +1006,7 @@ class CuVSLAMAdapter(Node):
                         f'reason={self._smoother.rejection_reason}); marking localization LOST'
                     )
                 return
-            t_map_base = _matrix_from_pose2d(smoothed)
+            t_map_base = matrix_from_pose2d(smoothed)
         else:
             # Until IMU gravity init and SLAM are ready, follow cuVSLAM
             # odometry (same tracker, start-base frame). Never latch the aligner

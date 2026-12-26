@@ -208,3 +208,21 @@ def test_cuvslam_pose_graph_parameters_parse_and_disabled_until_replay():
     assert params["use_slam"] is True
     assert params["async_sba"] is True
     assert params["use_imu"] is False
+
+
+def test_single_tf_broadcaster_and_pose_graph_adapter_wiring():
+    # The adapter lives in the sibling navsimu_explorer package.
+    adapter = PKG.parent / "navsimu_explorer" / "navsimu_explorer" / "cuvslam_adapter.py"
+    src = adapter.read_text(encoding="utf-8")
+    assert src.count("TransformBroadcaster(") == 1
+    assert src.count("TransformBroadcaster(self)") == 1
+    assert "create_subscription(Odometry, self.wheel_odom_topic, self._on_wheel_odom" in src
+    assert "PlanarPoseGraphSmoother" in src and "pose2d_from_matrix" in src
+    assert "if self.pose_graph_enabled:" in src
+    assert "self._smoother.current_map_pose(vo2d" in src
+    # No other robot-stack python source broadcasts dynamic TF.
+    for p in PKG.parent.rglob("*.py"):
+        if "external" in p.parts or p == adapter or p.name.startswith("test_"):
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        assert "TransformBroadcaster(" not in text

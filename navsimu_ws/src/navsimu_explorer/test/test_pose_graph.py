@@ -14,8 +14,11 @@ from navsimu_explorer.pose_graph import (
     compose_pose,
     integrate_gyro_yaw,
     inverse_pose,
+    matrix_from_pose2d,
+    pose2d_from_matrix,
     relative_pose,
     wrap_angle,
+    yaw_from_quaternion,
 )
 
 
@@ -275,3 +278,14 @@ def test_integrate_gyro_yaw_ignores_unrelated_old_gap():
     samples = [(0.0, 0.5), (5.0, 0.4), (5.1, 0.4), (5.2, 0.4)]
     yaw = integrate_gyro_yaw(samples, 5.0, 5.2, max_gap_s=0.15)
     assert abs(yaw - 0.08) < 1e-9
+
+
+def test_pose2d_matrix_and_quaternion_helpers():
+    p = Pose2D(1.5, -2.25, 0.7)
+    m = matrix_from_pose2d(p)
+    got = pose2d_from_matrix(m)
+    np.testing.assert_allclose([got.x, got.y, got.yaw], [p.x, p.y, p.yaw], atol=1e-12)
+    # yaw from quaternion around z only
+    half = 0.7 / 2.0
+    q = (0.0, 0.0, math.sin(half), math.cos(half))
+    assert abs(yaw_from_quaternion(*q) - 0.7) < 1e-12
