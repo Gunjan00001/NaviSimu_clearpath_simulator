@@ -141,7 +141,10 @@ this file summarizes what changed, why, and the commit/test reference for each f
   `use_slam=false` 0.1754 m (0 jumps) and baseline rate-0.25 0.2041 m (0 frame drops, async timing
   shift only). **`slam_sync_mode=true` is selected and applied** in `cuvslam.yaml` and the adapter
   default (init log shows `slam_sync_mode=True`), with config assertion and docs update; full-bag
-  confirmation replay job 22801 runs at rate 0.5 through ~04:45 UTC Dec 26.
+  confirmation replay job 22801 completed at rate 0.5 (TEST-0075, `391e405`/`ab865fb`): **ATE 0.2473 m**
+(≤0.25), 15 map jumps, 0 VO jumps, 99.92% tracking, 60,035 poses, 18/60,019 RGB drops, no frame-loss;
+run-to-run ATE varied 0.106–0.247 m across two full-bag sync-mode passes. Next: non-headless sequential
+acceptance (TEST-0076) via `scripts/cluster/run_acceptance_gui.sh`.
 - **Non-headless policy** (`9bebb60`, working-tree): new Gazebo simulations must be non-headless.
   `scripts/run_acceptance.py` defaults `headless:=false` and blocks without `DISPLAY`;
   `scripts/cluster/run_acceptance_gui.sh` runs sequential acceptance over SSH X11 forwarding.

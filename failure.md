@@ -28,7 +28,7 @@ _Last updated: 2026-12-24_
 
 | Result | Count |
 |---|---|
-| PASS | 19 |
+| PASS | 20 |
 | FAIL | 51 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -112,6 +112,7 @@ _Last updated: 2026-12-24_
 | TEST-0072 | 2026-12-25 | f73b407 + replay fix 8207e98 | `jiit-gpu01` PBS job 22767 (2 cpu/1 gpu), Ubuntu 24.04 rootfs, A100 | B2.2 rate-0.5 replay validation after process-group cleanup fix | `replay_rate=0.5`, start offset 54 s, 300 s bag prefix (~57 s sim), `--skip-save-map` | PASS (REPLAY_OK; 609.15 s wall; ATE RMSE 0.0105 m, max 0.0204 m, 1581 poses, 100% tracking after first, 0 VO/map jumps, 1502 rgb_rx / 1500 pairs / 1 rgb_drop; adapter process exited rc=0 and `ps` confirmed no orphan adapters) |
 | TEST-0073 | 2026-12-25 | 3c6e54a (r05 matrix script a00f5da) | `jiit-gpu01` PBS job 22769 (3 cpu/3 parallel workers on GPUs 1/5/2), Ubuntu 24.04 rootfs, A100 | B2.3 full-bag replay wave 1 at rate 0.5: baseline / planar / slamsync | `replay_phase0.py --skip-save-map --start-offset 54` full bag, rate 0.5 | PASS (replay comparison: baseline ATE 0.3615 m, 16 map jumps; slamsync 0.1062 m, 15 jumps, 99.96% tracking, 17/60017 RGB drops — candidate leader; planar 16.3899 m rejected; wave 2 still running) |
 | TEST-0074 | 2026-12-25 | 391e405 (matrix a00f5da/3c6e54a) | `jiit-gpu01` PBS job 22769 (3 cpu; 3 parallel workers, GPUs 1/5/2), Ubuntu 24.04 rootfs, A100 | B2.3/B2.4 wave-2 full-bag candidates + diagnostics; select/apply winner | rate 0.5 full-bag `async_sba=false`, `use_motion_model=false`; 5000 s prefix `use_slam=false` rate 0.5 and baseline rate 0.25 | PASS (replay selection: slamsync remains winner 0.1062 m; no_async 0.2058 m valid but worse; no_motion 1.386 m rejected; diagnostics no loss; applied `slam_sync_mode: true` + adapter default + assertion, 90 tests; confirmation replay job 22801 running) |
+| TEST-0075 | 2026-12-25/26 | 391e405/ab865fb | `jiit-gpu01` PBS job 22801 (2 cpu/1 gpu, 7 h walltime), Ubuntu 24.04 rootfs, A100 | B2.4 confirmation full-bag replay with applied `slam_sync_mode=true` defaults (no override params) | `replay_phase0.py --rate 0.5 --skip-save-map --start-offset 54` full bag | PASS (replay confirmation: ATE RMSE 0.2473 m ≤0.25, max 0.4382 m, 15 map jumps, 99.92% tracking, 60,035 poses, 60,019 RX / 18 RGB drops, sync mode logged; wall 21,240.8 s) |
 
 ## Entry template
 
@@ -1498,4 +1499,18 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/replay-matrix/rec-bag-s11-r05-matrix1/{gpu.log,no_async_sba,no_motion_model,noslam_diag,rate025_baseline_diag,slamsync,planar,baseline}/{stats.json,error_timeseries.csv,adapter.log,runner.log}`; `runs/replay-matrix/confirm-slamsync-full1/{gpu.log,adapter.log}`; run job 22769.
 - **Cause / diagnosis:** Full-bag A/B at lossless rate 0.5 shows async SLAM corrections accumulate late-run drift (baseline ATE 0.14 m in first 1000 s → 0.49 m in final 1000 s); synchronous SLAM keeps ATE flat (~0.106 m in both halves) and removes map-jump drift. Slower playback changes async timing but is not frame-limited; synchronous mode is robust and was selected.
 - **Next step / retest ID:** TEST-0075 — confirmation full-bag replay with applied config (job 22801); then TEST-0076 non-headless sequential acceptance seeds 11/22/33.
+
+### TEST-0075 — B2.4 confirmation full-bag replay with applied config (PASS: replay ATE 0.2473 m)
+
+- **Date (UTC):** 2026-12-25 22:45 → 2026-12-26 04:39
+- **Result:** PASS (confirmation replay with applied production config; not an acceptance gate pass)
+- **Commit:** 391e405 (applied config/default/test) + ab865fb (TEST-0074 log)
+- **Host:** `jiit-gpu01` PBS job **22801** (2 CPUs/1 GPU, 7 h walltime, domain 98, partition `navsimu_gpu_replay_confirm`), Ubuntu 24.04 rootfs, A100 shared node
+- **Plan area / phase:** `docs/plan-acceptance-recovery.md` Task B2.4 (re-run winning replay once to confirm after applying setting)
+- **Command / check:** `qsub -l select=1:ncpus=2:ngpus=1:mem=24gb -l walltime=07:00:00 -v RUN_TAG=confirm-slamsync-full1,BAG_PATH=<44 GiB bag>,REPLAY_RATE=0.5,REPLAY_TIMEOUT_S=21500,SKIP_SAVE_MAP=1,START_OFFSET=54,NAVSIMU_ROS_DOMAIN_ID=98 scripts/cluster/run_replay_case_gpu.pbs`; replay invokes `cuvslam_adapter` with **no `--adapter-param`** so the applied config/default (`slam_sync_mode: true`) is exercised; adapter init log reports `slam_sync_mode=True, planar_constraints=False`.
+- **Expected:** Full-bag replay with the applied config tracks without frame-loss and keeps ATE ≤0.25 m and low map jumps; `REPLAY_OK`.
+- **Actual:** `REPLAY_OK`; wall **21,240.77 s** (5 h 54 m; job ended 04:39 UTC); **ATE RMSE 0.2473 m** (≤0.25), max 0.4382 m, final 0.3566 m; `n_poses=60035` (99.9% of ~60k expected frames), `fraction_tracking_after_first_tracking=0.9992` (`INITIALIZING` 3, `LOST` 28, `TRACKING` 37296); `vo_jumps=0`, `map_jumps=15`, max VO/map speed 0.78/6.46 m/s; `pairs=60000`, `rgb_rx=60019`, `rgb_drop=18`, `depth_drop=0`; `bag_rc=0`, `adapter_rc=0`; `play_cmd` rate 0.5, start offset 54.0, full bag (no playback-duration).
+- **Evidence:** `runs/replay-matrix/confirm-slamsync-full1/{stats.json,error_timeseries.csv,adapter.log,bag_play.log,gpu.log,runner.log}`; adapter log line `cuVSLAM Multisensor odometry+SLAM initialized (640x480, RGB-D only (IMU not in rig), max_map_size=0, slam_sync_mode=True, planar_constraints=False, cuVSLAM 17.0.1+51631ba)`.
+- **Cause / diagnosis:** Confirms the applied setting on a clean second full-bag pass: 0.2473 m ATE (vs 0.1062 m in the matrix leader run and 0.3615 m baseline), same 15 map jumps, no VO jumps, no frame-loss, all 60k pairs processed. Run-to-run ATE variation (0.106 → 0.247 m) is within the 0.25 m gate; the confirm run overlapped the final 5 min of the matrix diagnostic job on a different GPU. Margin is tight for production acceptance, so the upcoming live non-headless acceptance remains the decisive gate.
+- **Next step / retest ID:** TEST-0076 — non-headless sequential acceptance seeds 11, 22, 33 with `slam_sync_mode=true`, evaluator radius 0.31, via `scripts/cluster/run_acceptance_gui.sh`.
 

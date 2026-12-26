@@ -25,7 +25,7 @@ GPU_SEL="${CUDA_VISIBLE_DEVICES:-}"
 if [ -z "$GPU_SEL" ]; then
   GPU_SEL=$(ssh -o BatchMode=yes jiit-gpu01 "nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits | awk -F', ' '\$2 < 30000 {print \$1, \$2, \$3}' | sort -k3,3n -k2,2n | head -1 | awk '{print \$1}'")
   if [ -z "$GPU_SEL" ]; then
-    GPU_SEL=$(ssh -o BatchMode=yes jiit-gpu01 "nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits | sort -t, -k3,3n -k2,2n | head -1 | cut -d, -f1")
+    GPU_SEL=$(ssh -o BatchMode=yes jiit-gpu01 "nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits | sort -t, -k2,2n -k3,3n | head -1 | cut -d, -f1")
   fi
 fi
 if [ -z "$GPU_SEL" ]; then
