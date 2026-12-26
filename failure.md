@@ -28,7 +28,7 @@ _Last updated: 2026-12-24_
 
 | Result | Count |
 |---|---|
-| PASS | 22 |
+| PASS | 23 |
 | FAIL | 55 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -119,6 +119,7 @@ _Last updated: 2026-12-24_
 | TEST-0079 | 2026-12-26 | e77a020 (sync_mode=true, async_sba=true, RTF cap 0.15) | non-headless GUI via `run_acceptance_gui.sh` on `jiit-gpu01` GPU 5, Ubuntu 24.04 rootfs, A100, domain 91 | B4 non-headless seed 11 retest of replay winner under RTF cap 0.15 | `SEEDS=11 RUN_TAG=accept-recovery-final4 TIME_LIMIT=1800 TIMEOUT_S=18000` | FAIL (INCOMPLETE sim 1947.8; coverage 71.61% <95%, ATE 2.594 m >0.25, 0 collisions, maps+map.png+replay.mp4 OK; 36 losses/59 TRACKING→LOST/10 map jumps; map-vs-VO 8.7 m; 93 tests; B3 stop/report + design amendment; no tag) |
 | TEST-0080 | 2026-12-26 | 4d30944 (approved pose-graph docs) | login `jiit-master`, repo-local Pixi Python 3.12 (pure logic/offline analysis) | Task 0 docs/approval + Task 2 pure planar pose-graph core + IMU axis check | `pytest -q` (11 pose-graph tests); offline old-bag gyro-vs-GT analysis | PASS (pure logic/offline: SE2 chain, 2000-node/6000-factor optimize 0.161 s, false 10 m closure rejected, pending/limiter/untrusted tests; old bag 198,787 IMU vs 94,660 GT: gyro-z corr 1.0000, scale 1.005 at 1 s, x/y ~0, sign +; 108 tests at that commit) |
 | TEST-0081 | 2026-12-26 | 9bab926 | login `jiit-master`, repo-local Pixi Python 3.12 | Task 3 adapter integration/config + replay diagnostics checks | `pytest -q` (111 tests), compileall, YAML parse | PASS (config pose-graph params parse disabled until replay, async cuVSLAM SLAM/async SBA baseline; pure conversion helpers; single TF broadcaster/wheel subscription/adapter wiring static tests; replay parser + map->odom timeseries helper tests; all 111 passed) |
+| TEST-0082 | 2026-12-26 | eeed74f (+ temporary async_sba=false capture runtime) | non-headless GUI via `run_acceptance_gui.sh` on `jiit-gpu01` GPU 1, Ubuntu 24.04 rootfs, A100, domain 92 | Task 1 new long diagnostic bag capture with `/navsimu/wheel_odom` | `EXTRA_ARGS=--record-bag SEEDS=11 RUN_TAG=bag-posegraph2 TIME_LIMIT=1800 TIMEOUT_S=23400`; RTF cap 0.15; pose graph disabled | PASS (capture verified: 39.1 GiB MCAP, 12,307.0 s wall, sim 0.5–1834 s; 55,564 RGB/depth/info, 183,359 IMU, 87,287 `/navsimu/wheel_odom` stamps 1.056–1834.062 overlapping camera 0.510–1834.074, 87,313 GT, 611,359 clock, 3 tf_static; diagnostic run itself INCOMPLETE coverage 58.08% ATE 0.662 m, 0 collisions, maps/outputs OK, 266 losses) |
 
 ## Entry template
 
@@ -1630,4 +1631,22 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** Adapter now supports `pose_graph_enabled`; when enabled it feeds VO/wheel/gyro/gated SLAM candidates at node boundaries, optimizes, publishes smoothed map pose through the rate limiter, logs accepted/rejected observations with innovation sizes and optimizer stats, and marks health untrusted/LOST on persistent inconsistency; disabled path preserves existing `SlamOriginAligner` behavior. Wheel freshness uses nearest sample within 0.25 s; gyro uses the confirmed +z integration; adapter refuses pose graph with sync mode or `use_slam=false`.
 - **Fix / next:** Start old-bag full replay with pose graph enabled (wheel absent, gyro/gating/TF continuity validated), monitor new bag capture (async_sba=false used for capture only due shared-node adapter throughput; production baseline in YAML stays true), then new-bag A/B.
 - **Next step / retest ID:** TEST-0082 — bag capture with `/navsimu/wheel_odom` + verification.
+
+### TEST-0082 — Pose-graph Task 1: new long diagnostic bag with `/navsimu/wheel_odom` (PASS: capture verified; diagnostic run fails gates)
+
+- **Date (UTC):** 2026-12-26 17:40:16–21:06
+- **Result:** PASS for the Task 1 capture deliverable (bag contains all required sensor topics including wheel odometry with overlapping timestamps); the diagnostic mission itself was `INCOMPLETE` and fails acceptance gates (expected for a recording run under shared-node load; not an acceptance attempt).
+- **Commit:** eeed74f (wheel-odom bag topic + async-SLAM production baseline) with a temporary runtime-only `async_sba: false` in `cuvslam.yaml` for this capture (restored to `async_sba: true` immediately after adapter init; production/replay baseline uses async_sba=true).
+- **Host:** non-headless GUI via `scripts/cluster/run_acceptance_gui.sh` (`ssh -Y` X11 forwarding to `jiit-gpu01` GPU 1), Ubuntu 24.04 Bubblewrap rootfs, A100 shared node, ROS domain 92, partition `navsimu_gui_bag2`, RTF cap 0.15 from `bringup.yaml`.
+- **Plan area / phase:** `docs/plan-localization-pose-graph.md` Task 1 (include wheel odometry in diagnostic bags; capture one new long bag).
+- **Command / check:** `EXTRA_ARGS=--record-bag SEEDS="11" RUN_TAG=bag-posegraph2 TIME_LIMIT=1800 TIMEOUT_S=23400 NAVSIMU_ROS_DOMAIN_ID=92 NAVSIMU_GZ_PARTITION=navsimu_gui_bag2 scripts/cluster/run_acceptance_gui.sh`; `ros2 bag info`; Python `rosbag2_py` timestamp check on `/navsimu/wheel_odom` + `/navsimu/camera/info`.
+- **Expected:** Record a full long non-headless diagnostic bag under git-ignored `runs/` containing `/navsimu/wheel_odom` (plausible message count and overlapping camera timestamps); bag content independent of production config; log result.
+- **Actual:**
+  - **Bag:** `runs/acceptance-bag-posegraph2/runs/acceptance-20261224T...` → exact path `runs/acceptance-bag-posegraph2/runs/acceptance-20261226T174016Z-seed11/bags/sensors`: **39.1 GiB** (`sensors_0.mcap` 40 GB du), duration **12,307.03 s** wall, **1,136,013 messages**.
+  - **Topics/counts:** `/clock` 611,359; `/navsimu/camera/rgb` 55,564; `/navsimu/camera/depth` 55,564; `/navsimu/camera/info` 55,564; `/navsimu/imu` 183,359; **`/navsimu/wheel_odom` 87,287**; `/navsimu/ground_truth/pose` 87,313; `/tf_static` 3.
+  - **Timestamp overlap check:** wheel stamps **1.056–1834.062 s** (87,287 msgs ≈47.6 Hz sim), camera info **0.510–1834.074 s** (55,564 ≈30.3 Hz sim), overlap **1833.0 s**; IMU 100.0 Hz sim; last wheel pose `(12.118, 5.138)`; all sensor streams cover the full mission.
+  - **Diagnostic run result (not acceptance):** `INCOMPLETE` at `sim_duration_s=1830.201`; coverage **0.580791**, ATE **0.661567 m**, 0 collisions; both maps saved; `map.png`/`replay.mp4` generated; path 139.986 m; 266 tracking losses (recording + shared-node overhead; adapter async_sba=false); first capture (`bag-posegraph1`, async_sba=true) was aborted after starvation/stall (17:25–17:40) and produced no usable bag.
+- **Evidence:** `runs/acceptance-bag-posegraph2/runs/acceptance-20261226T174016Z-seed11/{bags/sensors/{metadata.yaml,sensors_0.mcap},summary.json,report.json,map.png,replay.mp4,launch.log,bag_record.log}`; `runs/acceptance-bag-posegraph2-gui.stdout`; `ros2 bag info` + timestamp check output in session.
+- **Cause / diagnosis:** Wheel odometry is recorded at ~47.6 Hz sim with frame `odom→base_link` and overlaps all camera frames, providing the relative planar factor needed by the pose-graph replay. The recording run's low coverage/ATE are diagnostic-only (recording load + shared node; pose graph disabled). Production YAML remains async cuVSLAM SLAM + async SBA; capture's async_sba=false affects only the adapter driving the recording run, not the sensor data.
+- **Fix / next:** Launch new-bag full-bag rate-0.5 replays: baseline (`pose_graph_enabled=false`) and pose-graph (`pose_graph_enabled=true`) in parallel (jobs 22932/22933), while old-bag pose-graph replay job 22902 continues; log results as TEST-0083/0084/0085.
 
