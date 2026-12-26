@@ -289,3 +289,44 @@ def test_pose2d_matrix_and_quaternion_helpers():
     half = 0.7 / 2.0
     q = (0.0, 0.0, math.sin(half), math.cos(half))
     assert abs(yaw_from_quaternion(*q) - 0.7) < 1e-12
+
+
+def test_analytic_jacobian_matches_finite_differences_huber_linear_region():
+    from navsimu_explorer.pose_graph import _GyroEdge, _RelEdge, _SlamEdge
+    sm = PlanarPoseGraphSmoother(PoseGraphConfig(huber_delta=100.0))
+    poses = [
+        Pose2D(0.0, 0.0, 0.0), Pose2D(0.55, 0.10, 0.12),
+        Pose2D(1.00, 0.30, 0.25), Pose2D(1.45, 0.20, 0.31),
+        Pose2D(1.90, 0.40, 0.44),
+    ]
+    sm._poses = poses
+    sm._vo_poses = [Pose2D(p.x + 0.01, p.y - 0.02, p.yaw + 0.005) for p in poses]
+    sm._rel_edges = [
+        _RelEdge(0, 1, 0.50, 0.08, 0.10, 0.05, 0.02, "vo"),
+        _RelEdge(1, 2, 0.45, 0.20, 0.12, 0.005, 0.005, "wheel"),
+        _RelEdge(2, 3, 0.44, -0.05, 0.06, 0.05, 0.02, "vo"),
+    ]
+    sm._gyro_edges = [_GyroEdge(3, 4, 0.13, 0.005)]
+    sm._slam_edges = [
+        _SlamEdge(2, 1.0, Pose2D(0.99, 0.31, 0.24), 0.01, 0.01),
+        _SlamEdge(4, 2.0, Pose2D(1.91, 0.39, 0.45), 0.01, 0.01),
+    ]
+    cost, jmat, rvec, mrows = sm._residuals_and_jacobian(poses)
+    assert mrows == 3 * 3 + 1 + 3 * 2
+    jd = np.zeros((mrows, 3 * 4))
+    eps = 1e-6
+    for k in range(3 * 4):
+        node = k // 3 + 1
+        comp = k % 3
+        pp = [Pose2D(p.x, p.y, p.yaw) for p in poses]
+        p = pp[node]
+        if comp == 0:
+            p = Pose2D(p.x + eps, p.y, p.yaw)
+        elif comp == 1:
+            p = Pose2D(p.x, p.y + eps, p.yaw)
+        else:
+            p = Pose2D(p.x, p.y, p.yaw + eps)
+        pp[node] = p
+        _, _, r2, _ = sm._residuals_and_jacobian(pp)
+        jd[:, k] = (r2 - rvec) / eps
+    np.testing.assert_allclose(jmat.toarray(), jd, atol=2e-4)

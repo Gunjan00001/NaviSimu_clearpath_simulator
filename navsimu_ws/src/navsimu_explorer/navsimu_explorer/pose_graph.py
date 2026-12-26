@@ -505,7 +505,7 @@ class PlanarPoseGraphSmoother:
             w = math.sqrt(weight)
             res.extend((r[0] * w, r[1] * w, r[2] * w))
             add_entry(row, edge.node, 0, w / cfg.sigma_slam_xy)
-            add_entry(row, edge.node, 1, w / cfg.sigma_slam_xy)
+            add_entry(row + 1, edge.node, 1, w / cfg.sigma_slam_xy)
             add_entry(row + 2, edge.node, 2, w / cfg.sigma_slam_yaw)
             row += 3
 
