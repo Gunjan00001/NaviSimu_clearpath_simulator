@@ -24,12 +24,12 @@ This is the permanent record of every check, pass, failure, blocked test, and re
 
 ## Summary
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-26_
 
 | Result | Count |
 |---|---|
 | PASS | 23 |
-| FAIL | 55 |
+| FAIL | 56 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -120,6 +120,7 @@ _Last updated: 2026-12-24_
 | TEST-0080 | 2026-12-26 | 4d30944 (approved pose-graph docs) | login `jiit-master`, repo-local Pixi Python 3.12 (pure logic/offline analysis) | Task 0 docs/approval + Task 2 pure planar pose-graph core + IMU axis check | `pytest -q` (11 pose-graph tests); offline old-bag gyro-vs-GT analysis | PASS (pure logic/offline: SE2 chain, 2000-node/6000-factor optimize 0.161 s, false 10 m closure rejected, pending/limiter/untrusted tests; old bag 198,787 IMU vs 94,660 GT: gyro-z corr 1.0000, scale 1.005 at 1 s, x/y ~0, sign +; 108 tests at that commit) |
 | TEST-0081 | 2026-12-26 | 9bab926 | login `jiit-master`, repo-local Pixi Python 3.12 | Task 3 adapter integration/config + replay diagnostics checks | `pytest -q` (111 tests), compileall, YAML parse | PASS (config pose-graph params parse disabled until replay, async cuVSLAM SLAM/async SBA baseline; pure conversion helpers; single TF broadcaster/wheel subscription/adapter wiring static tests; replay parser + map->odom timeseries helper tests; all 111 passed) |
 | TEST-0082 | 2026-12-26 | eeed74f (+ temporary async_sba=false capture runtime) | non-headless GUI via `run_acceptance_gui.sh` on `jiit-gpu01` GPU 1, Ubuntu 24.04 rootfs, A100, domain 92 | Task 1 new long diagnostic bag capture with `/navsimu/wheel_odom` | `EXTRA_ARGS=--record-bag SEEDS=11 RUN_TAG=bag-posegraph2 TIME_LIMIT=1800 TIMEOUT_S=23400`; RTF cap 0.15; pose graph disabled | PASS (capture verified: 39.1 GiB MCAP, 12,307.0 s wall, sim 0.5–1834 s; 55,564 RGB/depth/info, 183,359 IMU, 87,287 `/navsimu/wheel_odom` stamps 1.056–1834.062 overlapping camera 0.510–1834.074, 87,313 GT, 611,359 clock, 3 tf_static; diagnostic run itself INCOMPLETE coverage 58.08% ATE 0.662 m, 0 collisions, maps/outputs OK, 266 losses) |
+| TEST-0083 | 2026-12-26 | 7ec4be9 (fix) | `jiit-gpu01` PBS replay jobs 22902/22933 (partial diagnostics) + pure finite-difference check on login node | Pose-graph dev replay diagnostics + Jacobian audit | New-bag posegraph/oldbag posegraph partial runs; analytic vs finite-difference Jacobian | FAIL (diagnostic: SLAM unary y-Jacobian bug wrote y-derivative into x residual row; graph biased ~0.30 m at t250–450, persistent `xy_gate` rejections 0.303–0.311 m, old bag untrusted; domino on finite-diff max error 4.856; fixed in 7ec4be9 with regression test; 113 tests pass; partial runs cancelled/invalid) |
 
 ## Entry template
 
@@ -1649,4 +1650,22 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/acceptance-bag-posegraph2/runs/acceptance-20261226T174016Z-seed11/{bags/sensors/{metadata.yaml,sensors_0.mcap},summary.json,report.json,map.png,replay.mp4,launch.log,bag_record.log}`; `runs/acceptance-bag-posegraph2-gui.stdout`; `ros2 bag info` + timestamp check output in session.
 - **Cause / diagnosis:** Wheel odometry is recorded at ~47.6 Hz sim with frame `odom→base_link` and overlaps all camera frames, providing the relative planar factor needed by the pose-graph replay. The recording run's low coverage/ATE are diagnostic-only (recording load + shared node; pose graph disabled). Production YAML remains async cuVSLAM SLAM + async SBA; capture's async_sba=false affects only the adapter driving the recording run, not the sensor data.
 - **Fix / next:** Launch new-bag full-bag rate-0.5 replays: baseline (`pose_graph_enabled=false`) and pose-graph (`pose_graph_enabled=true`) in parallel (jobs 22932/22933), while old-bag pose-graph replay job 22902 continues; log results as TEST-0083/0084/0085.
+
+### TEST-0083 — Pose-graph dev diagnostics found SLAM Jacobian row bug (FAIL: partial replay results invalid; fixed)
+
+- **Date (UTC):** 2026-12-26 22:10–22:55
+- **Result:** FAIL (development replay diagnostics; partial new-bag/old-bag pose-graph runs invalid, cancelled; not acceptance)
+- **Commit:** fix `7ec4be9` (on top of `1c83599`)
+- **Host:** `jiit-gpu01` PBS jobs `22933` (new-bag pose graph, cancelled), `22902` (old-bag pose graph, cancelled; partial dir retained as `runs/replay-matrix/oldbag-pg-r05-prejacfix`), plus pure NumPy finite-difference audit on login node Pixi Python.
+- **Plan area / phase:** Task 4 replay development/tuning before full-bag gates.
+- **Command / check:** partial new-bag pose-graph replay (`pose_graph_enabled:=true`, rate 0.5) vs new-bag GT; analytic `_residuals_and_jacobian` vs numerical derivative on mixed VO/wheel/gyro/SLAM graph.
+- **Expected:** Graph solution minimizes VO/wheel/gyro/gated-SLAM constraints; near-truth trajectory (~0.08 m at t250–450 where raw SLAM/VO are ~0.08 m); useful SLAM observations inside gate accepted; false 10 m closures rejected.
+- **Actual:**
+  - New-bag pose graph (original default sigmas) drifted to **~0.30 m error** by t250–450 while raw VO/SLAM were ~0.08 m; SLAM candidate innovations **0.303–0.311 m** were persistently rejected by the 0.30 m gate (237 accepted, 185–195 rejected).
+  - Old-bag pose graph (wheel absent) accepted 1032 early observations then dropped to 325 accepted / 1227 rejected and set `pg_untrusted=1`; repeated `xy_gate` rejections ~1.5 m; cancelled near end.
+  - Finite-difference audit: analytic vs numerical Jacobian max error **4.856** at row 7/col 7; SLAM unary **y** derivative had been written into the **x** residual row (`add_entry(row, edge.node, 1, ...)` instead of `row + 1`), leaving the y row zero and biasing every optimization.
+- **Evidence:** partial logs `runs/replay-matrix/newbag-pg-r05/` (cancelled job 22933), `runs/replay-matrix/oldbag-pg-r05-prejacfix/` (cancelled job 22902); Jacobian finite-difference output in session; regression test in `navsimu_ws/src/navsimu_explorer/test/test_pose_graph.py::test_analytic_jacobian_matches_finite_differences_huber_linear_region`.
+- **Cause / diagnosis:** Pure optimizer Jacobian bug; unit tests before this lacked a multi-factor finite-difference check in the Huber-linear region, so the bug survived. Once fixed, default weights may already be adequate; tuning jobs 22938–22940 (default sigmas, looser wheel/gyro, looser all) were relaunched on the corrected code with the new-bag development prefix (2100 s record ≈310 s sim, rate 0.5). Baseline job 22932 (pose graph disabled) unaffected and still running for full raw-SLAM ATE.
+- **Fix:** `7ec4be9` corrects the SLAM Jacobian y-row and adds the finite-difference regression test (14 pose-graph tests, **113 full tests pass**). Prior partial pose-graph outputs are not used as validation evidence.
+- **Next step / retest ID:** TEST-0084 — corrected pose-graph tuning prefix results (jobs 22938–22940); then freeze config and run full-bag baseline vs pose-graph validation.
 
