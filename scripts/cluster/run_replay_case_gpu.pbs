@@ -20,10 +20,15 @@ exec > "$OUT/gpu.log" 2>&1
 unset CUDA_VISIBLE_DEVICES
 echo "HOST=$(hostname) DATE=$(date -u) JOB=$PBS_JOBID PROJECT=$PROJECT TAG=$TAG"
 echo "BAG=$BAG RATE=$RATE TIMEOUT=$REPLAY_TIMEOUT PARAMS=${ADAPTER_PARAMS:-} SKIP_SAVE_MAP=${SKIP_SAVE_MAP:-0}"
-GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
-  | awk -F', ' '$2 < 30000 {print $1, $2, $3}' | sort -k3,3n -k2,2n | head -1 | awk '{print $1}')
-if [ -z "$GPU" ]; then GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
-  | sort -t, -k3,3n -k2,2n | head -1 | cut -d, -f1); fi
+GPU="${GPU_INDEX:-}"
+if [ -z "$GPU" ]; then
+  GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+    | awk -F', ' '$2 < 30000 {print $1, $2, $3}' | sort -k3,3n -k2,2n | head -1 | awk '{print $1}')
+fi
+if [ -z "$GPU" ]; then
+  GPU=$(nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits \
+    | sort -t, -k2,2n -k3,3n | head -1 | cut -d, -f1)
+fi
 echo "GPU_SELECTED=$GPU"
 export CUDA_VISIBLE_DEVICES="$GPU"
 export NAVSIMU_NVLIB="/tmp/navsimu-nvidia-libs-$PBS_JOBID"
