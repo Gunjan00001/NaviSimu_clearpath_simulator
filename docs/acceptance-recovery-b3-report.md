@@ -76,6 +76,14 @@ visual/SLAM source, no second SLAM):
    validate first with offline replay A/B, then sequential non-headless seeds 11/22/33, before
    considering `v0.1.0`.
 
+## What remains (not done; requires approval)
+
+1. **Approve or reject the design amendment** above (single planar pose-graph smoother; cuVSLAM remains the only visual/SLAM source; no second SLAM; no gate changes).
+2. If approved: implement the smoother with unit/integration tests, then validate first with offline rate-0.5 replay A/B on the retained 44 GiB bag (target ATE <=0.25 m with no tracking loss/frame starvation).
+3. Run sequential **non-headless** acceptance seeds 11/22/33 with the approved config and RTF cap 0.15; verify every gate (`FINISHED`, coverage >=95%, ATE <=0.25 m, 0 collisions, both maps loadable, `map.png` + `replay.mp4`). Confirm coverage recovers once map-pose warping is removed; if `INCOMPLETE` at 1800 s persists, address the specific frontier/planner evidence without relaxing gates.
+4. On 3/3 pass only: archive final outputs (native cuVSLAM DB stays local; `cuvslam_map.txt` checksum in git), update `failure.md`/`CHANGELOG.md`/`README.md`, tag and push **`v0.1.0`**.
+5. Current state: **0/3 seeds passing**, **no `v0.1.0` tag**, no jobs running, working tree clean except pre-existing untracked `gpu.md`.
+
 ## Evidence
 
 - `failure.md` TEST-0076…TEST-0079; `docs/acceptance/attempt21/`, `docs/acceptance/attempt22/`.
