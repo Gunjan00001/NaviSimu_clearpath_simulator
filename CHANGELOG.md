@@ -10,6 +10,13 @@ this file summarizes what changed, why, and the commit/test reference for each f
 - **Proposed next plan:** `docs/plan-localization-pose-graph.md` — one planar pose-graph smoother inside the cuVSLAM adapter (cuVSLAM VO + gated SLAM observations + relative wheel odometry + planar IMU yaw rate, outlier-closure rejection, bounded continuous `map → odom`). Awaits user approval of the design amendment before code changes.
 - **Known bag gap:** retained 44 GiB diagnostic bag lacks `/navsimu/wheel_odom`; bag recording will include it and a new long bag will be captured for replay validation.
 
+## Pose-Graph Recovery Plan — In Progress (2026-12-26, approved)
+
+- **Task 0 done (`4d30944`):** `docs/design.md` §3.4, `rules.md`, `docs/plan.md` record the approved single planar pose-graph smoother inside the cuVSLAM adapter (VO + relative wheel + planar gyro yaw + gated cuVSLAM SLAM candidates; no second SLAM/TF; no GT/reference/scan inputs; 0.30 m/0.10 rad gate; Huber; 0.15 m/s & 0.15 rad/s map→odom limiter; 0.75 m/5 s pending rejection → LOST; async cuVSLAM SLAM, async SBA, `use_imu: false`, non-headless RTF 0.15, evaluator radius 0.31 m). Gates/seeds unchanged; old B3 report kept as history.
+- **Task 1 (`eeed74f`, capture in progress):** diagnostic bag topics now include `/navsimu/wheel_odom` (constant + test); old 44 GiB bag lacks it. Non-headless RTF-capped bag capture seed 11 running with `--record-bag` (pose graph disabled; async_sba=false for capture only to keep the shared-node adapter within capacity; production YAML stays async_sba=true). First capture with async_sba=true starved/stalled tracking, aborted; capture config deviation recorded here/failure.md.
+- **Task 2 (`4d30944`, TEST-0080):** pure `navsimu_explorer/pose_graph.py` + 11 tests pass (SE2, VO/wheel drift bound, gyro heading, 10 m false closure rejection, small accepted correction + limiter, pending/untrusted, missing-factor freshness, no GT/scan inputs, 2000-node/6000-factor optimize 0.161 s). Offline old-bag IMU check: gyro z corr 1.0000 with GT yaw, sign +, scale ≈1.005 @1 s; x/y ≈0. 111 tests total after Task 3.
+- **Task 3 (`4d30944`, `9bab926`, TEST-0081):** adapter reads all pose-graph params (disabled by default), subscribes `/navsimu/wheel_odom`, integrates IMU gyro-z separately from cuVSLAM rig, gates SLAM candidates, optimizes on node add, publishes smoothed map pose via limiter, logs accepted/rejected candidates + optimizer/pending/raw-jump diagnostics, marks LOST if untrusted; replay monitor records vo_pose and map→odom step timeseries; replay log parser extended. 111 pytest pass, compileall/YAML clean.
+
 ## Runtime, Build-up & Safety Chain
 
 - **Stamped command chain** (`1ee42c3`, `f006858`): end-to-end `geometry_msgs/TwistStamped` through
