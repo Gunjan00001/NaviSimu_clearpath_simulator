@@ -182,3 +182,16 @@ def terminate_process_group(proc, sig, wait_s: float = 5.0) -> None:
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             pass
+
+
+def merged_static_transforms(messages) -> list:
+    """Flatten recorded /tf_static messages into one latched transform list.
+
+    A depth-1 transient-local writer only retains the last sample; merging all
+    static transforms into one message ensures late-joining adapters receive
+    the full static tree (camera and IMU transforms included).
+    """
+    out = []
+    for msg in messages or ():
+        out.extend(list(getattr(msg, "transforms", []) or []))
+    return out

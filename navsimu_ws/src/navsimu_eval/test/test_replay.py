@@ -197,3 +197,11 @@ def test_pose_graph_diagnostics_and_map_odom_timeseries_helpers():
     np.testing.assert_allclose(rows[:, 2], 0.0, atol=1e-6)
     np.testing.assert_allclose(rows[:, 3], 0.02, atol=1e-6)
     assert np.max(rows[1:, 4]) < 1e-9 and np.max(rows[1:, 5]) < 1e-9
+
+
+def test_merge_static_tf_messages_preserves_all_transforms():
+    from types import SimpleNamespace
+    from navsimu_eval.replay import merged_static_transforms
+    msgs = [SimpleNamespace(transforms=["a", "b"]), SimpleNamespace(transforms=["c"])]
+    assert merged_static_transforms(msgs) == ["a", "b", "c"]
+    assert merged_static_transforms([]) == []

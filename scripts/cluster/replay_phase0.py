@@ -28,6 +28,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from navsimu_eval.replay import (
     error_timeseries,
     map_odom_timeseries,
+    merged_static_transforms,
     parse_adapter_jump_summary,
     terminate_process_group,
 )
@@ -156,8 +157,13 @@ def main():
             node.tf_static_msgs.append(deserialize_message(data, TFMessage))
     print(f'loaded {len(node.tf_static_msgs)} static TF messages from bag', flush=True)
     spin_for(node, 2.5)
-    for msg in node.tf_static_msgs:
-        node.tf_static_pub.publish(msg)
+    # Merge all recorded /tf_static messages into one transient-local latched
+    # sample so late-joining adapter nodes receive every static transform even
+    # on a depth-1 durable writer (publishing 3 messages only latches the last).
+    merged_static = TFMessage()
+    merged_static.transforms.extend(merged_static_transforms(node.tf_static_msgs))
+    if merged_static.transforms:
+        node.tf_static_pub.publish(merged_static)
     spin_for(node, 0.3)
     play_cmd = ['ros2', 'bag', 'play', args.bag, '--rate', str(args.rate),
                 '--exclude-topics', '/cmd_vel']
