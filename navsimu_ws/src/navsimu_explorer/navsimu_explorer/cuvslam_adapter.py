@@ -47,6 +47,12 @@ from .localization_core import (
     anchor_base_pose,
     depth_m_to_mm,
 )
+from .pose_graph import (
+    PlanarPoseGraphSmoother,
+    Pose2D,
+    PoseGraphConfig,
+    integrate_gyro_yaw,
+)
 
 _ZERO_TIME = Time()
 
@@ -77,6 +83,26 @@ def _invert(t: np.ndarray) -> np.ndarray:
 
 def _xyzw(t: np.ndarray) -> np.ndarray:
     return Rotation.from_matrix(t[:3, :3]).as_quat()
+
+
+def _pose2d_from_matrix(t: np.ndarray) -> Pose2D:
+    """Project a 4x4 base pose to the smoother's 2D pose (x, y, yaw)."""
+    t = np.asarray(t, dtype=np.float64)
+    return Pose2D(float(t[0, 3]), float(t[1, 3]), math.atan2(float(t[1, 0]), float(t[0, 0])))
+
+
+def _matrix_from_pose2d(p: Pose2D) -> np.ndarray:
+    """Lift a 2D smoother pose to a 4x4 transform on the spawn plane (z=0)."""
+    c, s = math.cos(p.yaw), math.sin(p.yaw)
+    t = np.eye(4, dtype=np.float64)
+    t[0, 0], t[0, 1], t[1, 0], t[1, 1] = c, -s, s, c
+    t[0, 3], t[1, 3] = p.x, p.y
+    return t
+
+
+def _yaw_from_ros_quaternion(q) -> float:
+    x, y, z, w = float(q.x), float(q.y), float(q.z), float(q.w)
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
 def _stamp_seconds(stamp) -> float:
@@ -221,6 +247,31 @@ class CuVSLAMAdapter(Node):
             # are bracketed and never extrapolate past the latest camera pose.
             'tf_refresh_period_s': 0.02,
             'tf_refresh_max_age_s': 0.40,
+            # Planar pose-graph smoother (docs/plan-localization-pose-graph.md).
+            # Disabled by default until replay proof; only relative VO/wheel/
+            # gyro factors and gated cuVSLAM SLAM-pose candidates are inputs.
+            'wheel_odom_topic': '/navsimu/wheel_odom',
+            'pose_graph_enabled': False,
+            'pose_graph_node_spacing_m': 0.5,
+            'pose_graph_node_max_dt_s': 1.0,
+            'pose_graph_sigma_vo_xy': 0.05,
+            'pose_graph_sigma_vo_yaw': 0.02,
+            'pose_graph_sigma_wheel_xy': 0.005,
+            'pose_graph_sigma_wheel_yaw': 0.005,
+            'pose_graph_sigma_gyro_yaw': 0.005,
+            'pose_graph_sigma_slam_xy': 0.10,
+            'pose_graph_sigma_slam_yaw': 0.05,
+            'pose_graph_slam_accept_xy_m': 0.30,
+            'pose_graph_slam_accept_yaw_rad': 0.10,
+            'pose_graph_huber_delta': 1.5,
+            'pose_graph_max_iterations': 5,
+            'pose_graph_optimize_period_s': 1.0,
+            'pose_graph_correction_xy_rate_mps': 0.15,
+            'pose_graph_correction_yaw_rate_radps': 0.15,
+            'pose_graph_max_pending_xy_m': 0.75,
+            'pose_graph_max_pending_time_s': 5.0,
+            'pose_graph_wheel_max_dt_s': 0.25,
+            'pose_graph_gyro_max_gap_s': 0.25,
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
@@ -263,6 +314,36 @@ class CuVSLAMAdapter(Node):
         self.tf_refresh_period_s = float(p('tf_refresh_period_s'))
         self.tf_refresh_max_age_s = float(p('tf_refresh_max_age_s'))
         self.imu_ready_timeout_s = float(p('imu_ready_timeout_s'))
+        self.wheel_odom_topic = str(p('wheel_odom_topic'))
+        self.pose_graph_enabled = bool(p('pose_graph_enabled'))
+        self._pose_graph_cfg = PoseGraphConfig(
+            node_spacing_m=float(p('pose_graph_node_spacing_m')),
+            node_max_dt_s=float(p('pose_graph_node_max_dt_s')),
+            sigma_vo_xy=float(p('pose_graph_sigma_vo_xy')),
+            sigma_vo_yaw=float(p('pose_graph_sigma_vo_yaw')),
+            sigma_wheel_xy=float(p('pose_graph_sigma_wheel_xy')),
+            sigma_wheel_yaw=float(p('pose_graph_sigma_wheel_yaw')),
+            sigma_gyro_yaw=float(p('pose_graph_sigma_gyro_yaw')),
+            sigma_slam_xy=float(p('pose_graph_sigma_slam_xy')),
+            sigma_slam_yaw=float(p('pose_graph_sigma_slam_yaw')),
+            slam_accept_xy_m=float(p('pose_graph_slam_accept_xy_m')),
+            slam_accept_yaw_rad=float(p('pose_graph_slam_accept_yaw_rad')),
+            huber_delta=float(p('pose_graph_huber_delta')),
+            max_iterations=int(p('pose_graph_max_iterations')),
+            optimize_period_s=float(p('pose_graph_optimize_period_s')),
+            correction_xy_rate_mps=float(p('pose_graph_correction_xy_rate_mps')),
+            correction_yaw_rate_radps=float(p('pose_graph_correction_yaw_rate_radps')),
+            max_pending_xy_m=float(p('pose_graph_max_pending_xy_m')),
+            max_pending_time_s=float(p('pose_graph_max_pending_time_s')),
+            wheel_max_dt_s=float(p('pose_graph_wheel_max_dt_s')),
+            gyro_max_gap_s=float(p('pose_graph_gyro_max_gap_s')),
+        )
+        if self.pose_graph_enabled and (self.slam_sync_mode or not self.use_slam):
+            raise RuntimeError(
+                'pose_graph_enabled requires asynchronous cuVSLAM SLAM '
+                '(slam_sync_mode:=false) and use_slam:=true'
+            )
+        self._smoother = PlanarPoseGraphSmoother(self._pose_graph_cfg)
         self._noise = (
             float(p('gyro_noise_density')),
             float(p('gyro_random_walk')),
@@ -286,7 +367,18 @@ class CuVSLAMAdapter(Node):
         self._slam = None
         self._vslam = None
         self._slam_aligner = SlamOriginAligner()
+        self._smoother = PlanarPoseGraphSmoother(self._pose_graph_cfg)
         self._T_base_from_cam: np.ndarray | None = None
+        self._wheel_odom_samples: collections.deque = collections.deque(maxlen=512)
+        self._last_wheel_rx_stamp_ns: int | None = None
+        # IMU gyro is integrated for pose-graph yaw factors even though the IMU
+        # is never added to the cuVSLAM rig (use_imu stays false). Offline bag
+        # check (TEST-0080): imu_0_link +z matches base_link +yaw, sign +1.
+        self._gyro_samples: collections.deque = collections.deque(maxlen=2048)
+        self._pg_last_node_stamp_s: float | None = None
+        self._pg_last_node_vo: Pose2D | None = None
+        self._prev_raw_diag_pose = None
+        self._pg_untrusted_logged = False
         self._camera_info: CameraInfo | None = None
         self._depth_frames = DepthFrameBuffer(tolerance_s=self.depth_sync_tolerance_s, max_frames=64)
         self._pending_rgb: list[tuple[int, float, object, np.ndarray, float]] = []
@@ -318,6 +410,9 @@ class CuVSLAMAdapter(Node):
             'slam_track_errors': 0,
             'last_vo_xy': None, 'last_map_xy': None,
             'max_img_gap_s': 0.0, 'max_imu_gap_s': 0.0,
+            'wheel_rx': 0, 'wheel_invalid': 0, 'wheel_late': 0,
+            'raw_map_jumps': 0, 'raw_max_map_speed': 0.0, 'raw_last_map_xy': None,
+            'pose_graph_opt_ms': 0.0, 'pose_graph_iters': 0,
         }
 
         if self.diag_state_csv:
@@ -354,6 +449,13 @@ class CuVSLAMAdapter(Node):
         self.create_subscription(Image, self.depth_topic, self._on_depth, sensor_qos)
         self.create_subscription(Image, self.rgb_topic, self._on_rgb, sensor_qos)
         self.create_subscription(Imu, self.imu_topic, self._on_imu, imu_qos)
+        wheel_qos = QoSProfile(
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=100,
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.VOLATILE,
+        )
+        self.create_subscription(Odometry, self.wheel_odom_topic, self._on_wheel_odom, wheel_qos)
         # Keep the potentially blocking save_map service callback off the
         # subscription/timer callback group so camera/IMU tracking continues
         # while the map is being written (MultiThreadedExecutor below).
@@ -411,6 +513,55 @@ class CuVSLAMAdapter(Node):
                 self._warned_imu = True
             return
         self._imu_queue.append((stamp, a.x, a.y, a.z, g.x, g.y, g.z))
+        # Separate gyro buffer for planar pose-graph yaw-rate factors; never
+        # fed into the cuVSLAM rig while use_imu is false.
+        self._gyro_samples.append((stamp * 1e-9, float(g.z)))
+
+    def _on_wheel_odom(self, msg: Odometry) -> None:
+        stamp_ns = _stamp_ns(msg.header.stamp)
+        if not math.isfinite(stamp_ns * 1e-9):
+            self._diag['wheel_invalid'] += 1
+            return
+        if self._last_wheel_rx_stamp_ns is not None and stamp_ns <= self._last_wheel_rx_stamp_ns:
+            self._diag['wheel_late'] += 1
+            return
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw = _yaw_from_ros_quaternion(q)
+        if not all(math.isfinite(v) for v in (p.x, p.y, yaw)):
+            self._diag['wheel_invalid'] += 1
+            return
+        self._last_wheel_rx_stamp_ns = stamp_ns
+        self._wheel_odom_samples.append((stamp_ns * 1e-9, Pose2D(float(p.x), float(p.y), float(yaw))))
+        self._diag['wheel_rx'] += 1
+
+    def _sample_wheel_pose(self, stamp_s: float) -> Pose2D | None:
+        """Nearest fresh wheel-odom pose at ``stamp_s``; None if stale/missing."""
+        max_dt = self._pose_graph_cfg.wheel_max_dt_s
+        best = None
+        for sample_stamp, pose in reversed(self._wheel_odom_samples):
+            dt = abs(sample_stamp - stamp_s)
+            if dt <= max_dt and (best is None or dt < best[0]):
+                best = (dt, pose)
+            if sample_stamp < stamp_s - max_dt:
+                break
+        return None if best is None else best[1]
+
+    def _log_new_slam_observations(self, prev_accepted: int, prev_rejected: int, stamp_s: float) -> None:
+        acc = self._smoother.accepted_slam
+        rej = self._smoother.rejected_slam
+        for rec in acc[prev_accepted:]:
+            self.get_logger().info(
+                f'pose graph SLAM observation accepted at t={rec.stamp_s:.3f} node={rec.node}: '
+                f'innovation_xy={rec.innovation_xy:.3f} innovation_yaw={rec.innovation_yaw:.3f} '
+                f'nodes={self._smoother.node_count}'
+            )
+        for rec in rej[prev_rejected:]:
+            self.get_logger().warn(
+                f'pose graph SLAM observation rejected at t={rec.stamp_s:.3f} node={rec.node}: '
+                f'innovation_xy={rec.innovation_xy:.3f} innovation_yaw={rec.innovation_yaw:.3f} '
+                f'reason={rec.reason} nodes={self._smoother.node_count}'
+            )
 
     # -------------------------------------------------------------- tracker init
     def _latest_tf(self, target: str, source: str) -> np.ndarray | None:
@@ -645,7 +796,18 @@ class CuVSLAMAdapter(Node):
                     f"vo={d['last_vo_xy']} map={d['last_map_xy']} "
                     f"max_vo_speed={d['max_vo_speed']:.2f} max_map_speed={d['max_map_speed']:.2f} "
                     f"vo_jumps={d['vo_jumps']} map_jumps={d['map_jumps']} "
-                    f"slam_track_errors={d['slam_track_errors']}"
+                    f"slam_track_errors={d['slam_track_errors']} "
+                    f"raw_map_jumps={d['raw_map_jumps']} raw_max_map_speed={d['raw_max_map_speed']:.2f} "
+                    f"wheel_rx={d['wheel_rx']} wheel_invalid={d['wheel_invalid']} wheel_late={d['wheel_late']} "
+                    f"pg_nodes={self._smoother.node_count} "
+                    f"pg_acc={len(self._smoother.accepted_slam)} pg_rej={len(self._smoother.rejected_slam)} "
+                    f"pg_pending_xy={self._smoother.pending_xy:.3f} "
+                    f"pg_pending_yaw={self._smoother.pending_yaw:.3f} "
+                    f"pg_opt_ms={self._smoother.optimization_stats['optimize_time_s'] * 1000.0:.2f} "
+                    f"pg_iters={self._smoother.optimization_stats['iterations']} "
+                    f"pg_cost={self._smoother.optimization_stats['cost']:.4f} "
+                    f"pg_resid={self._smoother.optimization_stats['residual']:.4f} "
+                    f"pg_untrusted={int(self._smoother.untrusted)}"
                 )
         self._pending_rgb = remaining[-64:]
 
@@ -793,22 +955,80 @@ class CuVSLAMAdapter(Node):
         # Express poses in the base_link start frame so map/odom are identity
         # at the robot's initial pose (required by mapper/evaluator).
         t_odom_base = anchor_base_pose(t_odom_rig, self._T_base_from_cam)
+        stamp_s = _stamp_seconds(stamp_msg)
+        t_slam_aligned_base = None
         if self._startup_ready and slam_pose is not None:
             t_map_rig = _pose_matrix(slam_pose)
             t_slam_raw_base = anchor_base_pose(t_map_rig, self._T_base_from_cam)
             was_initialized = self._slam_aligner.initialized
-            t_map_base = self._slam_aligner.update(t_odom_base, t_slam_raw_base)
+            t_slam_aligned_base = self._slam_aligner.update(t_odom_base, t_slam_raw_base)
             if not was_initialized and self._slam_aligner.initialized:
                 off = self._slam_aligner.offset
                 self.get_logger().info(
                     'cuVSLAM SLAM pose initialized; aligned its origin to odometry start frame '
                     f'(offset t=({off[0, 3]:+.3f}, {off[1, 3]:+.3f}, {off[2, 3]:+.3f}))'
                 )
+        # Raw SLAM map pose (origin-aligned) is the candidate observation for the
+        # smoother and the comparison baseline; when aligner is not initialized
+        # the existing path follows cuVSLAM odometry.
+        t_raw_map_base = t_slam_aligned_base if t_slam_aligned_base is not None else t_odom_base
+        if self.pose_graph_enabled:
+            prev_acc = len(self._smoother.accepted_slam)
+            prev_rej = len(self._smoother.rejected_slam)
+            vo2d = _pose2d_from_matrix(t_odom_base)
+            if self._pg_last_node_stamp_s is None:
+                # Node 0 fixed at (0,0,0); no SLAM candidate on the origin node.
+                self._smoother.add_node(
+                    stamp_s, vo2d, wheel_pose=self._sample_wheel_pose(stamp_s),
+                    gyro_yaw_delta=None, slam_candidate=None,
+                )
+                self._pg_last_node_stamp_s = stamp_s
+                self._pg_last_node_vo = vo2d
+            else:
+                dt_node = stamp_s - self._pg_last_node_stamp_s
+                dist_node = math.hypot(
+                    vo2d.x - self._pg_last_node_vo.x, vo2d.y - self._pg_last_node_vo.y
+                )
+                if dt_node > 0.0 and (
+                    dist_node >= self._pose_graph_cfg.node_spacing_m
+                    or dt_node >= self._pose_graph_cfg.node_max_dt_s
+                ):
+                    gyro_delta = integrate_gyro_yaw(
+                        list(self._gyro_samples),
+                        self._pg_last_node_stamp_s,
+                        stamp_s,
+                        self._pose_graph_cfg.gyro_max_gap_s,
+                    )
+                    slam_cand = None
+                    if t_slam_aligned_base is not None and self._slam_aligner.initialized:
+                        slam_cand = _pose2d_from_matrix(t_slam_aligned_base)
+                    self._smoother.add_node(
+                        stamp_s, vo2d, wheel_pose=self._sample_wheel_pose(stamp_s),
+                        gyro_yaw_delta=gyro_delta, slam_candidate=slam_cand,
+                    )
+                    opt_stats = self._smoother.optimize()
+                    self._diag['pose_graph_opt_ms'] = float(opt_stats['optimize_time_s'] * 1000.0)
+                    self._diag['pose_graph_iters'] = int(opt_stats['iterations'])
+                    self._pg_last_node_stamp_s = stamp_s
+                    self._pg_last_node_vo = vo2d
+            smoothed = self._smoother.current_map_pose(vo2d, stamp_s=stamp_s)
+            self._log_new_slam_observations(prev_acc, prev_rej, stamp_s)
+            if self._smoother.untrusted:
+                self.health.mark_untrusted()
+                if not self._pg_untrusted_logged:
+                    self._pg_untrusted_logged = True
+                    self.get_logger().warn(
+                        'pose graph pending correction rejected newest SLAM candidate and '
+                        f'remains inconsistent (pending_xy={self._smoother.pending_xy:.3f} m, '
+                        f'reason={self._smoother.rejection_reason}); marking localization LOST'
+                    )
+                return
+            t_map_base = _matrix_from_pose2d(smoothed)
         else:
             # Until IMU gravity init and SLAM are ready, follow cuVSLAM
             # odometry (same tracker, start-base frame). Never latch the aligner
             # before gravity init because it snaps initial keyframe poses.
-            t_map_base = t_odom_base
+            t_map_base = t_raw_map_base
         t_map_odom = t_map_base @ _invert(t_odom_base)
 
         # Lightweight pose-plausibility diagnostics: distinguish cuVSLAM
@@ -842,6 +1062,26 @@ class CuVSLAMAdapter(Node):
                         f'vo_jumps={d["vo_jumps"]} map_jumps={d["map_jumps"]}'
                     )
         self._prev_diag_pose = (stamp_ns, vo_xy, map_xy)
+        # Raw cuVSLAM SLAM map-pose speed/jump count (comparison diagnostic;
+        # not the published map pose when the smoother is enabled).
+        raw_xy = (float(t_raw_map_base[0, 3]), float(t_raw_map_base[1, 3]))
+        d['raw_last_map_xy'] = (round(raw_xy[0], 3), round(raw_xy[1], 3))
+        prev_raw = self._prev_raw_diag_pose
+        if prev_raw is not None:
+            dt_raw = (stamp_ns - prev_raw[0]) * 1e-9
+            if dt_raw > 0.005:
+                raw_speed = math.hypot(raw_xy[0] - prev_raw[1][0], raw_xy[1] - prev_raw[1][1]) / dt_raw
+                if raw_speed > d['raw_max_map_speed']:
+                    d['raw_max_map_speed'] = raw_speed
+                if raw_speed > 1.2:
+                    d['raw_map_jumps'] += 1
+                    if d['raw_map_jumps'] <= 10 or d['raw_map_jumps'] % 20 == 0:
+                        self.get_logger().warn(
+                            f'raw SLAM map jump at t={stamp_s:.2f}: raw_map_speed={raw_speed:.2f} '
+                            f'raw_map={d["raw_last_map_xy"]} raw_map_jumps={d["raw_map_jumps"]} '
+                            f'pose_graph_enabled={self.pose_graph_enabled}'
+                        )
+        self._prev_raw_diag_pose = (stamp_ns, raw_xy)
 
         stamp = stamp_msg
         stamp_s = _stamp_seconds(stamp)

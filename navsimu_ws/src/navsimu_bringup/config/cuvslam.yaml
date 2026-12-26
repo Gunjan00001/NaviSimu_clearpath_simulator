@@ -61,3 +61,30 @@ cuvslam_adapter:
     # scan-time TF lookups are bracketed.
     tf_refresh_period_s: 0.02
     tf_refresh_max_age_s: 0.40
+    # Optional steps for scanning stale TF. Kept below 0.5 s localization loss.
+    # Planar pose-graph smoother (docs/plan-localization-pose-graph.md,
+    # approved 2026-12-26). Disabled by default until offline replay proof.
+    # Inputs are relative VO/wheel/gyro factors and gated cuVSLAM SLAM pose
+    # candidates only; never GT/reference/scan data.
+    wheel_odom_topic: /navsimu/wheel_odom
+    pose_graph_enabled: false
+    pose_graph_node_spacing_m: 0.5
+    pose_graph_node_max_dt_s: 1.0
+    pose_graph_sigma_vo_xy: 0.05
+    pose_graph_sigma_vo_yaw: 0.02
+    pose_graph_sigma_wheel_xy: 0.005
+    pose_graph_sigma_wheel_yaw: 0.005
+    pose_graph_sigma_gyro_yaw: 0.005
+    pose_graph_sigma_slam_xy: 0.10
+    pose_graph_sigma_slam_yaw: 0.05
+    pose_graph_slam_accept_xy_m: 0.30
+    pose_graph_slam_accept_yaw_rad: 0.10
+    pose_graph_huber_delta: 1.5
+    pose_graph_max_iterations: 5
+    pose_graph_optimize_period_s: 1.0
+    pose_graph_correction_xy_rate_mps: 0.15
+    pose_graph_correction_yaw_rate_radps: 0.15
+    pose_graph_max_pending_xy_m: 0.75
+    pose_graph_max_pending_time_s: 5.0
+    pose_graph_wheel_max_dt_s: 0.25
+    pose_graph_gyro_max_gap_s: 0.25

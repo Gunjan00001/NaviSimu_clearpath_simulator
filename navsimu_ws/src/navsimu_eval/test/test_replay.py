@@ -1,3 +1,6 @@
+import math
+
+import numpy as np
 import importlib.util
 from pathlib import Path
 
@@ -153,3 +156,44 @@ def test_diagnostic_bag_topics_include_wheel_odom():
     ):
         assert required in topics
     assert len(mod.DIAGNOSTIC_BAG_TOPICS) == len(topics)
+
+
+def test_pose_graph_diagnostics_and_map_odom_timeseries_helpers():
+    from navsimu_eval.replay import map_odom_timeseries, parse_adapter_jump_summary
+    log = (
+        "info: cuVSLAM input: pairs=600 ... pg_nodes=120 pg_acc=4 pg_rej=2 "
+        "pg_pending_xy=0.050 pg_pending_yaw=-0.010 pg_opt_ms=12.50 pg_iters=3 "
+        "pg_cost=0.25 pg_resid=0.100 pg_untrusted=0 raw_map_jumps=7 raw_max_map_speed=12.34 "
+        "wheel_rx=500 wheel_invalid=1 wheel_late=2 vo_jumps=0 map_jumps=0\n"
+        "warn: pose graph SLAM observation rejected at t=10.0 node=3: "
+        "innovation_xy=9.5 innovation_yaw=0.05 reason=xy_gate nodes=4\n"
+        "info: pose graph SLAM observation accepted at t=8.0 node=2: "
+        "innovation_xy=0.05 innovation_yaw=0.01 nodes=3\n"
+    )
+    d = parse_adapter_jump_summary(log)
+    assert d["pose_graph_nodes"] == 120 and d["pose_graph_accepted_slam"] == 4
+    assert d["pose_graph_rejected_slam"] == 2 and d["pose_graph_untrusted"] is False
+    assert d["raw_map_jumps"] == 7 and d["raw_max_map_speed"] == 12.34
+    assert d["wheel_rx"] == 500 and d["slam_gate_xy_rejected_logged"] == 1
+    assert d["slam_observations_accepted_logged"] == 1
+    # map pose = odom + constant correction (+0.1m x, +0.02rad yaw)
+    map_poses = []
+    vo_poses = []
+    for i in range(4):
+        t = 1.0 + 0.1 * i
+        vo_yaw = 0.1 * i
+        vo_x = 0.5 * i
+        vo_y = 0.0
+        # map = corr(0.1, 0, 0.02) composed with vo
+        cy, sy = math.cos(0.02), math.sin(0.02)
+        map_x = 0.1 + cy * vo_x
+        map_y = sy * vo_x
+        map_yaw = vo_yaw + 0.02
+        vo_poses.append((t, vo_x, vo_y, 0.0, vo_yaw))
+        map_poses.append((t, map_x, map_y, 0.0, map_yaw))
+    rows = map_odom_timeseries(map_poses, vo_poses)
+    assert rows.shape == (4, 6)
+    np.testing.assert_allclose(rows[:, 1], 0.1, atol=1e-6)
+    np.testing.assert_allclose(rows[:, 2], 0.0, atol=1e-6)
+    np.testing.assert_allclose(rows[:, 3], 0.02, atol=1e-6)
+    assert np.max(rows[1:, 4]) < 1e-9 and np.max(rows[1:, 5]) < 1e-9

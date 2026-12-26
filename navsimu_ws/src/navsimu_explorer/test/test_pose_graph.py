@@ -1,0 +1,277 @@
+import ast
+import inspect
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+
+from navsimu_explorer.pose_graph import (
+    PlanarPoseGraphSmoother,
+    Pose2D,
+    PoseGraphConfig,
+    SlamDiagnostic,
+    compose_pose,
+    integrate_gyro_yaw,
+    inverse_pose,
+    relative_pose,
+    wrap_angle,
+)
+
+
+def _add_straight(sm, n, spacing=0.5, t0=0.0, dt=0.25, **kwargs):
+    poses = []
+    for i in range(n):
+        p = Pose2D(spacing * i, 0.0, 0.0)
+        poses.append(p)
+        sm.add_node(t0 + dt * i, p, **kwargs)
+    return poses
+
+
+def test_se2_roundtrip():
+    a = Pose2D(1.2, -0.7, 0.8)
+    b = Pose2D(0.4, 0.9, -1.3)
+    ident = compose_pose(a, inverse_pose(a))
+    assert abs(ident.x) < 1e-12 and abs(ident.y) < 1e-12 and abs(ident.yaw) < 1e-12
+    np.testing.assert_allclose(
+        [relative_pose(a, compose_pose(a, b)).x, relative_pose(a, compose_pose(a, b)).y,
+         relative_pose(a, compose_pose(a, b)).yaw],
+        [b.x, b.y, wrap_angle(b.yaw)], atol=1e-12,
+    )
+    c = relative_pose(b, a)
+    bc = compose_pose(b, c)
+    np.testing.assert_allclose([bc.x, bc.y, wrap_angle(bc.yaw - a.yaw)],
+                               [a.x, a.y, 0.0], atol=1e-12)
+    assert abs(wrap_angle(3 * math.pi)) <= math.pi + 1e-12
+    assert -math.pi < wrap_angle(math.pi + 1e-9) <= math.pi
+
+
+def test_fixed_origin_and_vo_only_chain():
+    sm = PlanarPoseGraphSmoother(PoseGraphConfig())
+    vo = [Pose2D(0, 0, 0), Pose2D(0.5, 0.0, 0.05), Pose2D(1.05, 0.12, 0.10),
+          Pose2D(1.45, 0.25, 0.15)]
+    for i, p in enumerate(vo):
+        sm.add_node(1.0 + 0.5 * i, p)
+    stats = sm.optimize()
+    assert stats["iterations"] <= 5
+    assert sm.node_count == len(vo)
+    assert sm.poses[0] == Pose2D(0, 0, 0)
+    for got, expected in zip(sm.poses, vo):
+        np.testing.assert_allclose([got.x, got.y, got.yaw],
+                                   [expected.x, expected.y, expected.yaw], atol=1e-7)
+    out = sm.current_map_pose(vo[-1], stamp_s=2.5)
+    np.testing.assert_allclose([out.x, out.y, out.yaw], [vo[-1].x, vo[-1].y, vo[-1].yaw],
+                               atol=1e-7)
+    # No corrections, no pending correction, no jumps.
+    assert sm.pending_xy < 1e-9 and abs(sm.pending_yaw) < 1e-9
+    assert not sm.untrusted
+
+
+def test_noisy_vo_plus_accurate_wheel_limits_drift():
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    n = 2000  # 1000 m at 0.5 m spacing
+    true_poses = []
+    vo_poses = []
+    x_vo = 0.0
+    for i in range(n):
+        true_poses.append(Pose2D(0.5 * i, 0.0, 0.0))
+        # 1.2% VO scale drift along the straight leg.
+        x_vo += 0.506
+        vo_poses.append(Pose2D(x_vo, 0.0, 0.0))
+        sm.add_node(0.25 * i, vo_poses[-1], wheel_pose=true_poses[-1],
+                    gyro_yaw_delta=0.0)
+    sm.optimize()
+    graph_errors = [math.hypot(p.x - t.x, p.y - t.y) for p, t in zip(sm.poses, true_poses)]
+    graph_ate = math.sqrt(sum(e * e for e in graph_errors) / n)
+    raw_vo_ate = math.sqrt(sum((v.x - t.x) ** 2 + (v.y - t.y) ** 2
+                               for v, t in zip(vo_poses, true_poses)) / n)
+    assert raw_vo_ate > 5.0
+    assert graph_ate < 1.0
+    assert graph_ate < raw_vo_ate / 5.0
+
+
+def test_gyro_yaw_factor_constrains_heading_drift():
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    n = 20
+    for i in range(n):
+        # VO yaw corrupts by 0.01 rad per node; gyro reports true zero rotation.
+        vo = Pose2D(0.5 * i, 0.0, 0.01 * i)
+        sm.add_node(0.25 * i, vo, gyro_yaw_delta=0.0)
+    sm.optimize()
+    raw_final = 0.01 * (n - 1)
+    graph_final = abs(wrap_angle(sm.poses[-1].yaw))
+    assert graph_final < abs(raw_final) * 0.5
+    assert graph_final < 0.1
+    assert abs(sm.poses[0].yaw) < 1e-12
+
+
+def test_false_10m_slam_pose_rejected():
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    vo = []
+    for i in range(6):
+        p = Pose2D(0.5 * i, 0.0, 0.0)
+        vo.append(p)
+        cand = Pose2D(10.5 + 0.5 * i, 0.0, 0.0) if i == 5 else None
+        sm.add_node(0.25 * i, p, slam_candidate=cand)
+    sm.optimize()
+    assert len(sm.rejected_slam) == 1
+    assert sm.rejected_slam[0].reason == "xy_gate"
+    assert sm.rejected_slam[0].innovation_xy > 9.0
+    assert sm.factor_counts["slam"] == 0 and len(sm.accepted_slam) == 0
+    for got, expected in zip(sm.poses, vo):
+        np.testing.assert_allclose([got.x, got.y, got.yaw],
+                                   [expected.x, expected.y, expected.yaw], atol=1e-6)
+    out = sm.current_map_pose(vo[-1], stamp_s=2.0)
+    np.testing.assert_allclose([out.x, out.y], [vo[-1].x, vo[-1].y], atol=1e-6)
+
+
+def test_consistent_small_slam_observation_accepted_and_smooths():
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    n = 10
+    true_poses = [Pose2D(0.5 * i, 0.0, 0.0) for i in range(n)]
+    vo_poses = []
+    for i in range(n):
+        # VO drifts +0.01 m per node; SLAM candidate is true pose within gate at node 9.
+        vp = Pose2D(0.5 * i + 0.01 * i, 0.0, 0.0)
+        vo_poses.append(vp)
+        cand = true_poses[i] if i == n - 1 else None
+        sm.add_node(0.25 * i, vp, slam_candidate=cand)
+        # Simulate per-frame output calls so the limiter's last-update stamp is current.
+        sm.current_map_pose(vp, stamp_s=0.25 * i)
+    sm.optimize()
+    assert len(sm.accepted_slam) == 1 and len(sm.rejected_slam) == 0
+    assert sm.factor_counts["slam"] == 1
+    # Graph pulled toward the true observation compared with raw VO.
+    assert abs(sm.poses[-1].x - vo_poses[-1].x) > 1e-4
+    assert abs(sm.poses[-1].x - true_poses[-1].x) < abs(vo_poses[-1].x - true_poses[-1].x)
+    # Limiter caps per-frame published correction change.
+    odom = Pose2D(4.6, 0.0, 0.0)
+    steps = []
+    for k in range(1, 30):
+        st = 2.25 + 0.1 * k
+        sm.current_map_pose(odom, stamp_s=st)
+        # Each frame's map->odom translation step <= 0.15 m/s * 0.1 s = 0.015 m.
+        steps.append(sm.last_correction_step_xy)
+        assert sm.last_correction_step_xy <= 0.15 * 0.1 + 1e-6
+        assert sm.last_correction_step_yaw <= 0.15 * 0.1 + 1e-6
+    assert max(steps) <= 0.15 * 0.1 + 1e-6
+    assert not sm.untrusted
+
+
+def test_persistent_uncorrectable_correction_marks_untrusted():
+    cfg = PoseGraphConfig(max_pending_xy_m=0.05, max_pending_time_s=0.5)
+    sm = PlanarPoseGraphSmoother(cfg)
+    # Since the gate is 0.30 m, test pending-limit rejection on an accepted 0.20 m correction.
+    n = 8
+    for i in range(n):
+        vp = Pose2D(0.5 * i + 0.02 * i, 0.0, 0.0)
+        cand = Pose2D(0.5 * i, 0.0, 0.0) if i == n - 1 else None
+        sm.add_node(0.5 * i, vp, slam_candidate=cand)
+    sm.optimize()
+    assert len(sm.accepted_slam) == 1
+    out = sm.current_map_pose(Pose2D(0.5 * (n - 1) + 0.02 * (n - 1), 0.0, 0.0), stamp_s=3.6)
+    assert len(sm.rejected_slam) >= 1
+    assert sm.rejected_slam[-1].reason == "pending_limit"
+    assert sm.factor_counts["slam"] == 0
+    # After rejecting the newest candidate the VO-only graph is consistent again.
+    assert not sm.untrusted
+
+    # Without a candidate to reject, a persistent graph/VO inconsistency marks untrusted.
+    cfg2 = PoseGraphConfig(max_pending_xy_m=0.05, max_pending_time_s=0.5)
+    sm2 = PlanarPoseGraphSmoother(cfg2)
+    for i in range(30):
+        sm2.add_node(0.25 * i, Pose2D(0.5 * i, 0.0, 0.0),
+                     wheel_pose=Pose2D(0.55 * i, 0.0, 0.0), gyro_yaw_delta=0.0)
+    sm2.optimize()
+    sm2.current_map_pose(Pose2D(0.5 * 29, 0.0, 0.0), stamp_s=7.25)
+    assert sm2.factor_counts["slam"] == 0
+    assert sm2.untrusted is True
+
+
+def test_missing_wheel_or_gyro_factor_does_not_use_stale_data():
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    sm.add_node(0.0, Pose2D(0, 0, 0), wheel_pose=Pose2D(0, 0, 0), gyro_yaw_delta=None)
+    sm.add_node(0.5, Pose2D(0.5, 0, 0), wheel_pose=None, gyro_yaw_delta=None)
+    sm.add_node(1.0, Pose2D(1.0, 0, 0), wheel_pose=Pose2D(1.0, 0, 0), gyro_yaw_delta=None)
+    sm.add_node(1.5, Pose2D(1.5, 0, 0), wheel_pose=Pose2D(1.5, 0, 0), gyro_yaw_delta=0.0)
+    counts = sm.factor_counts
+    assert counts["vo"] == 3
+    # Interval node0->1 missing wheel; node1->2 prev wheel is None, so no stale wheel edge.
+    # Only the final interval (both fresh) adds one wheel factor.
+    assert counts["wheel"] == 1
+    assert counts["gyro"] == 1
+    sm.optimize()
+    assert math.isfinite(sm.optimization_stats["cost"])
+    assert len(sm.poses) == 4
+
+
+def test_no_ground_truth_or_scan_inputs():
+    import navsimu_explorer.pose_graph as provided
+    src = Path(provided.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    imports = set()
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imports.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+    assert imports <= {"__future__", "dataclasses", "math", "time", "numpy", "scipy"}
+    forbidden = {"ground_truth", "gt", "reference", "reference_map", "scan", "lidar", "rclpy", "ros"}
+    assert not (names & forbidden)
+    sig = inspect.signature(PlanarPoseGraphSmoother.add_node)
+    assert list(sig.parameters) == ["self", "stamp_s", "vo_pose", "wheel_pose",
+                                    "gyro_yaw_delta", "slam_candidate"]
+    assert issubclass(SlamDiagnostic, object)
+
+
+def test_optimizer_speed_2000_nodes_6000_factors(capsys):
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    n = 2000
+    for i in range(n):
+        true = Pose2D(0.5 * i, 0.0, 0.0)
+        vo = Pose2D(0.5 * i + 0.0005 * i, 0.0, 0.0)
+        sm.add_node(0.25 * i, vo, wheel_pose=true, gyro_yaw_delta=0.0)
+    counts = sm.factor_counts
+    assert counts["vo"] == 1999 and counts["wheel"] == 1999 and counts["gyro"] == 1999
+    assert sum(counts.values()) >= 5997
+    t0 = time.perf_counter()
+    stats = sm.optimize()
+    elapsed = time.perf_counter() - t0
+    print(f"2000-node/6000-factor optimize: {elapsed:.3f}s stats={stats}")
+    captured = capsys.readouterr()
+    print(captured.out)
+    assert stats["iterations"] <= cfg.max_iterations
+    assert stats["optimize_time_s"] > 0.0
+    assert elapsed < 10.0  # generous calibration guard; timing is reported above
+
+
+def test_integrate_gyro_yaw_freshness_and_sign():
+    samples = [(0.0, 0.5), (0.5, 0.5), (1.0, 0.5)]
+    yaw = integrate_gyro_yaw(samples, 0.0, 1.0, max_gap_s=0.6)
+    assert abs(yaw - 0.5) < 1e-9
+    assert integrate_gyro_yaw(samples, 0.0, 1.0, max_gap_s=0.4) is None  # 0.5 s gaps exceed limit
+    assert integrate_gyro_yaw([(0.0, 0.5), (0.5, 0.5)], 0.0, 2.0, max_gap_s=0.25) is None
+    # Missing samples across a stale gap are rejected rather than reused.
+    stale = [(0.0, 0.5), (2.0, 0.5)]
+    assert integrate_gyro_yaw(stale, 0.0, 2.0, max_gap_s=0.25) is None
+    # Negative sign is preserved (gyro z axis matches base yaw in existing bag; sign=+1).
+    assert abs(integrate_gyro_yaw([(0.0, -0.5), (0.5, -0.5), (1.0, -0.5)], 0.0, 1.0, max_gap_s=0.6) + 0.5) < 1e-9
+
+
+def test_integrate_gyro_yaw_ignores_unrelated_old_gap():
+    # A stale gap 5 s earlier must not invalidate the fresh interval.
+    samples = [(0.0, 0.5), (5.0, 0.4), (5.1, 0.4), (5.2, 0.4)]
+    yaw = integrate_gyro_yaw(samples, 5.0, 5.2, max_gap_s=0.15)
+    assert abs(yaw - 0.08) < 1e-9

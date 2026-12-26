@@ -146,3 +146,14 @@ def test_slam_origin_aligner_latches_identity_when_slam_starts_at_origin():
     np.testing.assert_allclose(got, first, atol=1e-12)
     assert aligner.initialized
     np.testing.assert_allclose(aligner.offset, np.eye(4), atol=1e-12)
+
+
+def test_untrusted_pose_graph_latches_lost():
+    h = LocalizationHealth(lost_after_s=0.5, recover_after_s=0.5)
+    h.mark_pose(0.0)
+    h.mark_pose(0.5)
+    assert h.update(0.5) == "TRACKING"
+    h.mark_untrusted()
+    h.mark_pose(1.0)
+    h.mark_pose(2.0)
+    assert h.update(2.0) == "LOST"

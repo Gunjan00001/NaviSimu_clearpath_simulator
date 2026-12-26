@@ -1,0 +1,655 @@
+"""Pure planar pose-graph smoother for the cuVSLAM adapter.
+
+Single localization pipeline: cuVSLAM raw visual odometry supplies relative
+motion, wheel odometry and planar IMU yaw-rate supply optional relative
+constraints, and gated cuVSLAM SLAM poses supply candidate map observations.
+All graph state is 2D (x, y, yaw) in the start-anchored map frame with node 0
+fixed at (0, 0, 0). No ROS imports, no ground truth, no reference map, no
+LiDAR/scan inputs.
+
+See ``docs/plan-localization-pose-graph.md`` (§2.2, §5, §6).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.sparse import coo_matrix, identity
+from scipy.sparse.linalg import spsolve
+
+_EPS = 1e-9
+
+
+@dataclass(frozen=True)
+class Pose2D:
+    """Planar pose in the start-anchored map frame."""
+
+    x: float = 0.0
+    y: float = 0.0
+    yaw: float = 0.0
+
+
+def wrap_angle(angle: float) -> float:
+    """Wrap an angle in radians to (-pi, pi]."""
+    a = (float(angle) + math.pi) % (2.0 * math.pi) - math.pi
+    if a <= -math.pi:
+        a += 2.0 * math.pi
+    return float(a)
+
+
+def compose_pose(a: Pose2D, b: Pose2D) -> Pose2D:
+    """Return a ∘ b (b expressed in a's frame, result in the world/map frame)."""
+    c = math.cos(a.yaw)
+    s = math.sin(a.yaw)
+    return Pose2D(
+        x=a.x + c * b.x - s * b.y,
+        y=a.y + s * b.x + c * b.y,
+        yaw=wrap_angle(a.yaw + b.yaw),
+    )
+
+
+def inverse_pose(p: Pose2D) -> Pose2D:
+    """Return the inverse of a planar pose."""
+    c = math.cos(p.yaw)
+    s = math.sin(p.yaw)
+    return Pose2D(
+        x=-(c * p.x + s * p.y),
+        y=-(-s * p.x + c * p.y),
+        yaw=wrap_angle(-p.yaw),
+    )
+
+
+def relative_pose(a: Pose2D, b: Pose2D) -> Pose2D:
+    """Return b expressed in a's frame: inv(a) ∘ b."""
+    return compose_pose(inverse_pose(a), b)
+
+
+def _is_finite_pose(p: Pose2D) -> bool:
+    return bool(
+        isinstance(p, Pose2D)
+        and math.isfinite(p.x)
+        and math.isfinite(p.y)
+        and math.isfinite(p.yaw)
+    )
+
+
+@dataclass
+class PoseGraphConfig:
+    """Configuration for the single planar pose-graph smoother."""
+
+    node_spacing_m: float = 0.5
+    node_max_dt_s: float = 1.0
+    sigma_vo_xy: float = 0.05
+    sigma_vo_yaw: float = 0.02
+    sigma_wheel_xy: float = 0.005
+    sigma_wheel_yaw: float = 0.005
+    sigma_gyro_yaw: float = 0.005
+    sigma_slam_xy: float = 0.10
+    sigma_slam_yaw: float = 0.05
+    slam_accept_xy_m: float = 0.30
+    slam_accept_yaw_rad: float = 0.10
+    huber_delta: float = 1.5
+    max_iterations: int = 5
+    optimize_period_s: float = 1.0
+    correction_xy_rate_mps: float = 0.15
+    correction_yaw_rate_radps: float = 0.15
+    max_pending_xy_m: float = 0.75
+    max_pending_time_s: float = 5.0
+    wheel_max_dt_s: float = 0.25
+    gyro_max_gap_s: float = 0.25
+
+    def __post_init__(self) -> None:
+        for name in (
+            "node_spacing_m",
+            "node_max_dt_s",
+            "sigma_vo_xy",
+            "sigma_vo_yaw",
+            "sigma_wheel_xy",
+            "sigma_wheel_yaw",
+            "sigma_gyro_yaw",
+            "sigma_slam_xy",
+            "sigma_slam_yaw",
+            "slam_accept_xy_m",
+            "slam_accept_yaw_rad",
+            "correction_xy_rate_mps",
+            "correction_yaw_rate_radps",
+            "max_pending_xy_m",
+            "max_pending_time_s",
+            "wheel_max_dt_s",
+            "gyro_max_gap_s",
+        ):
+            value = float(getattr(self, name))
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be positive and finite, got {value!r}")
+        if float(self.huber_delta) <= 0.0:
+            raise ValueError("huber_delta must be positive")
+        if int(self.max_iterations) < 1:
+            raise ValueError("max_iterations must be >= 1")
+
+
+@dataclass
+class _RelEdge:
+    i: int
+    j: int
+    dx: float
+    dy: float
+    dyaw: float
+    sxy: float
+    syaw: float
+    kind: str
+
+
+@dataclass
+class _GyroEdge:
+    i: int
+    j: int
+    dyaw: float
+    syaw: float
+
+
+@dataclass
+class _SlamEdge:
+    node: int
+    stamp_s: float
+    pose: Pose2D
+    innovation_xy: float
+    innovation_yaw: float
+    edge_index: int = 0
+
+
+@dataclass
+class SlamDiagnostic:
+    node: int
+    stamp_s: float
+    candidate: Pose2D
+    innovation_xy: float
+    innovation_yaw: float
+    reason: str
+    accepted: bool
+
+
+def integrate_gyro_yaw(
+    samples: list[tuple[float, float]] | tuple[tuple[float, float], ...],
+    t_start: float,
+    t_end: float,
+    max_gap_s: float = 0.25,
+) -> float | None:
+    """Integrate gyro Z samples over ``[t_start, t_end]`` with freshness checks.
+
+    ``samples`` are ``(stamp_s, gyro_z_radps)`` pairs. Returns ``None`` if the
+    interval is invalid, shorter than two samples, or contains a gap larger
+    than ``max_gap_s`` (never reuse stale data).
+    """
+    try:
+        ts, te = float(t_start), float(t_end)
+        gap = float(max_gap_s)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(ts) and math.isfinite(te) and math.isfinite(gap)):
+        return None
+    if te <= ts or gap <= 0.0 or not samples:
+        return None
+    pts = sorted((float(t), float(w)) for t, w in samples if math.isfinite(t) and math.isfinite(w))
+    if len(pts) < 2:
+        return None
+    times_all = np.asarray([p[0] for p in pts], dtype=np.float64)
+    rates_all = np.asarray([p[1] for p in pts], dtype=np.float64)
+    # Bracket the interval with fresh samples and ignore unrelated older/newer
+    # samples (a gap outside this interval must not invalidate this update).
+    left = int(np.searchsorted(times_all, ts, side="right")) - 1
+    right = int(np.searchsorted(times_all, te, side="left"))
+    if left < 0 or right >= len(times_all):
+        return None
+    if ts - times_all[left] > gap + 1e-12 or times_all[right] - te > gap + 1e-12:
+        return None
+    times = times_all[left:right + 1]
+    rates = rates_all[left:right + 1]
+    if len(times) < 2 or np.any(np.diff(times) > gap + 1e-12):
+        return None
+    w_start = float(np.interp(ts, times, rates))
+    w_end = float(np.interp(te, times, rates))
+    inner = (times > ts) & (times < te)
+    all_t = np.concatenate(([ts], times[inner], [te]))
+    all_w = np.concatenate(([w_start], rates[inner], [w_end]))
+    if len(all_t) < 2 or np.any(np.diff(all_t) > gap + 1e-12):
+        return None
+    trap = getattr(np, "trapezoid", None)
+    if trap is None:
+        trap = np.trapz  # numpy < 2.0 fallback
+    return float(trap(all_w, all_t))
+
+
+class PlanarPoseGraphSmoother:
+    """Pure single planar pose-graph smoother (see module docstring)."""
+
+    def __init__(self, config: PoseGraphConfig | None = None) -> None:
+        self.config = config or PoseGraphConfig()
+        self.reset()
+
+    def reset(self) -> None:
+        self._poses: list[Pose2D] = []
+        self._vo_poses: list[Pose2D] = []
+        self._stamps: list[float] = []
+        self._wheel_poses: list[Pose2D | None] = []
+        self._rel_edges: list[_RelEdge] = []
+        self._gyro_edges: list[_GyroEdge] = []
+        self._slam_edges: list[_SlamEdge] = []
+        self.accepted_slam: list[SlamDiagnostic] = []
+        self.rejected_slam: list[SlamDiagnostic] = []
+        self._published_corr = Pose2D()
+        self._last_desired_corr = Pose2D()
+        self._last_update_stamp_s: float | None = None
+        self._pending_since_s: float | None = None
+        self._last_optimize_stats: dict = {
+            "iterations": 0,
+            "cost": 0.0,
+            "residual": 0.0,
+            "optimize_time_s": 0.0,
+        }
+        self.untrusted = False
+        self.last_correction_step_xy = 0.0
+        self.last_correction_step_yaw = 0.0
+        self._reject_reason: str | None = None
+
+    # ------------------------------------------------------------ properties
+    @property
+    def node_count(self) -> int:
+        return len(self._poses)
+
+    @property
+    def poses(self) -> tuple[Pose2D, ...]:
+        return tuple(self._poses)
+
+    @property
+    def stamps(self) -> tuple[float, ...]:
+        return tuple(self._stamps)
+
+    @property
+    def published_correction(self) -> Pose2D:
+        return self._published_corr
+
+    @property
+    def desired_correction(self) -> Pose2D:
+        return self._last_desired_corr
+
+    @property
+    def pending_xy(self) -> float:
+        return math.hypot(
+            self._last_desired_corr.x - self._published_corr.x,
+            self._last_desired_corr.y - self._published_corr.y,
+        )
+
+    @property
+    def pending_yaw(self) -> float:
+        return wrap_angle(self._last_desired_corr.yaw - self._published_corr.yaw)
+
+    @property
+    def factor_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {"vo": 0, "wheel": 0, "gyro": 0, "slam": 0}
+        for edge in self._rel_edges:
+            counts[edge.kind] = counts.get(edge.kind, 0) + 1
+        counts["gyro"] = len(self._gyro_edges)
+        counts["slam"] = len(self._slam_edges)
+        return counts
+
+    @property
+    def optimization_stats(self) -> dict:
+        return dict(self._last_optimize_stats)
+
+    @property
+    def rejection_reason(self) -> str | None:
+        return self._reject_reason
+
+    # ------------------------------------------------------------- graph build
+    def _desired_correction_for(self, odom_pose: Pose2D, map_pose: Pose2D) -> Pose2D:
+        return compose_pose(map_pose, inverse_pose(odom_pose))
+
+    def _append_slam_candidate(
+        self, node: int, stamp_s: float, candidate: Pose2D, predicted: Pose2D
+    ) -> None:
+        cfg = self.config
+        if not _is_finite_pose(candidate):
+            self.rejected_slam.append(
+                SlamDiagnostic(node, stamp_s, candidate, math.inf, math.inf, "nonfinite", False)
+            )
+            return
+        innov_xy = math.hypot(candidate.x - predicted.x, candidate.y - predicted.y)
+        innov_yaw = abs(wrap_angle(candidate.yaw - predicted.yaw))
+        if innov_xy <= cfg.slam_accept_xy_m + 1e-12 and innov_yaw <= cfg.slam_accept_yaw_rad + 1e-12:
+            edge = _SlamEdge(node=node, stamp_s=stamp_s, pose=candidate,
+                             innovation_xy=innov_xy, innovation_yaw=innov_yaw)
+            self._slam_edges.append(edge)
+            self.accepted_slam.append(
+                SlamDiagnostic(node, stamp_s, candidate, innov_xy, innov_yaw, "accepted", True)
+            )
+        else:
+            reason = []
+            if innov_xy > cfg.slam_accept_xy_m + 1e-12:
+                reason.append("xy_gate")
+            if innov_yaw > cfg.slam_accept_yaw_rad + 1e-12:
+                reason.append("yaw_gate")
+            self.rejected_slam.append(
+                SlamDiagnostic(node, stamp_s, candidate, innov_xy, innov_yaw, "+".join(reason), False)
+            )
+
+    def add_node(
+        self,
+        stamp_s: float,
+        vo_pose: Pose2D,
+        wheel_pose: Pose2D | None = None,
+        gyro_yaw_delta: float | None = None,
+        slam_candidate: Pose2D | None = None,
+    ) -> int:
+        """Add a graph node and its factors; returns the node id."""
+        stamp = float(stamp_s)
+        if not math.isfinite(stamp):
+            raise ValueError("node stamp must be finite")
+        if not _is_finite_pose(vo_pose):
+            raise ValueError("vo_pose must be finite")
+        if self._stamps and stamp <= self._stamps[-1]:
+            raise ValueError("node stamps must be strictly increasing")
+        if wheel_pose is not None and not _is_finite_pose(wheel_pose):
+            raise ValueError("wheel_pose must be finite when provided")
+        if gyro_yaw_delta is not None and not math.isfinite(float(gyro_yaw_delta)):
+            raise ValueError("gyro_yaw_delta must be finite when provided")
+        if slam_candidate is not None and not _is_finite_pose(slam_candidate):
+            # Treat non-finite candidates as rejected observations, not a crash.
+            pass
+
+        cfg = self.config
+        if not self._poses:
+            self._poses.append(Pose2D(0.0, 0.0, 0.0))
+            self._vo_poses.append(vo_pose)
+            self._stamps.append(stamp)
+            self._wheel_poses.append(wheel_pose)
+            # Publish the graph origin aligned to this first frame without a jump.
+            desired = self._desired_correction_for(vo_pose, self._poses[0])
+            self._published_corr = desired
+            self._last_desired_corr = desired
+            self._last_update_stamp_s = stamp
+            if slam_candidate is not None:
+                self._append_slam_candidate(0, stamp, slam_candidate, self._poses[0])
+            return 0
+
+        prev_index = len(self._poses) - 1
+        vo_rel = relative_pose(self._vo_poses[-1], vo_pose)
+        predicted = compose_pose(self._poses[-1], vo_rel)
+        node_id = len(self._poses)
+        self._poses.append(predicted)
+        self._vo_poses.append(vo_pose)
+        self._stamps.append(stamp)
+        self._wheel_poses.append(wheel_pose)
+
+        self._rel_edges.append(
+            _RelEdge(prev_index, node_id, vo_rel.x, vo_rel.y, vo_rel.yaw,
+                     cfg.sigma_vo_xy, cfg.sigma_vo_yaw, "vo")
+        )
+        prev_wheel = self._wheel_poses[prev_index]
+        if prev_wheel is not None and wheel_pose is not None:
+            wheel_rel = relative_pose(prev_wheel, wheel_pose)
+            self._rel_edges.append(
+                _RelEdge(prev_index, node_id, wheel_rel.x, wheel_rel.y, wheel_rel.yaw,
+                         cfg.sigma_wheel_xy, cfg.sigma_wheel_yaw, "wheel")
+            )
+        if gyro_yaw_delta is not None:
+            self._gyro_edges.append(
+                _GyroEdge(prev_index, node_id, float(gyro_yaw_delta), cfg.sigma_gyro_yaw)
+            )
+        if slam_candidate is not None:
+            self._append_slam_candidate(node_id, stamp, slam_candidate, predicted)
+        return node_id
+
+    # -------------------------------------------------------------- optimizer
+    def _residuals_and_jacobian(self, poses: list[Pose2D]):
+        """Return (cost, sparse Jacobian, residual vector, row_count)."""
+        cfg = self.config
+        n = len(poses)
+        nvar = 3 * max(0, n - 1)
+        rows: list[int] = []
+        cols: list[int] = []
+        vals: list[float] = []
+        res: list[float] = []
+        row = 0
+
+        def add_entry(r: int, node: int, comp: int, value: float) -> None:
+            if node <= 0 or abs(value) == 0.0:
+                return
+            rows.append(r)
+            cols.append(3 * (node - 1) + comp)
+            vals.append(value)
+
+        def add_rel_edge(edge: _RelEdge, measurement=None) -> None:
+            nonlocal row
+            pose_i = poses[edge.i]
+            pose_j = poses[edge.j]
+            dx_raw = pose_j.x - pose_i.x
+            dy_raw = pose_j.y - pose_i.y
+            c = math.cos(pose_i.yaw)
+            s = math.sin(pose_i.yaw)
+            dx = c * dx_raw + s * dy_raw
+            dy = -s * dx_raw + c * dy_raw
+            dyaw = wrap_angle(pose_j.yaw - pose_i.yaw)
+            if measurement is None:
+                measurement = (edge.dx, edge.dy, edge.dyaw)
+            ex = (dx - measurement[0]) / edge.sxy
+            ey = (dy - measurement[1]) / edge.sxy
+            eyaw = wrap_angle(dyaw - measurement[2]) / edge.syaw
+            r0 = row
+            res.extend((ex, ey, eyaw))
+            # ∂ex/∂(xi, yi, thi, xj, yj, thj)
+            add_entry(r0, edge.i, 0, -c / edge.sxy)
+            add_entry(r0, edge.i, 1, -s / edge.sxy)
+            add_entry(r0, edge.i, 2, (-s * dx_raw + c * dy_raw) / edge.sxy)
+            add_entry(r0, edge.j, 0, c / edge.sxy)
+            add_entry(r0, edge.j, 1, s / edge.sxy)
+            # ∂ey/∂...
+            add_entry(r0 + 1, edge.i, 0, s / edge.sxy)
+            add_entry(r0 + 1, edge.i, 1, -c / edge.sxy)
+            add_entry(r0 + 1, edge.i, 2, (-c * dx_raw - s * dy_raw) / edge.sxy)
+            add_entry(r0 + 1, edge.j, 0, -s / edge.sxy)
+            add_entry(r0 + 1, edge.j, 1, c / edge.sxy)
+            # yaw residual
+            add_entry(r0 + 2, edge.i, 2, -1.0 / edge.syaw)
+            add_entry(r0 + 2, edge.j, 2, 1.0 / edge.syaw)
+            row += 3
+
+        for edge in self._rel_edges:
+            add_rel_edge(edge)
+        for edge in self._gyro_edges:
+            pose_i = poses[edge.i]
+            pose_j = poses[edge.j]
+            ey = wrap_angle(wrap_angle(pose_j.yaw - pose_i.yaw) - edge.dyaw) / edge.syaw
+            res.append(ey)
+            add_entry(row, edge.i, 2, -1.0 / edge.syaw)
+            add_entry(row, edge.j, 2, 1.0 / edge.syaw)
+            row += 1
+        for edge in self._slam_edges:
+            p = poses[edge.node]
+            r = np.array([
+                (p.x - edge.pose.x) / cfg.sigma_slam_xy,
+                (p.y - edge.pose.y) / cfg.sigma_slam_xy,
+                wrap_angle(p.yaw - edge.pose.yaw) / cfg.sigma_slam_yaw,
+            ])
+            norm = float(np.linalg.norm(r))
+            weight = 1.0
+            if norm > cfg.huber_delta:
+                weight = cfg.huber_delta / norm
+            w = math.sqrt(weight)
+            res.extend((r[0] * w, r[1] * w, r[2] * w))
+            add_entry(row, edge.node, 0, w / cfg.sigma_slam_xy)
+            add_entry(row, edge.node, 1, w / cfg.sigma_slam_xy)
+            add_entry(row + 2, edge.node, 2, w / cfg.sigma_slam_yaw)
+            row += 3
+
+        rvec = np.asarray(res, dtype=np.float64)
+        if row == 0 or nvar == 0:
+            return 0.0, coo_matrix((row, nvar)).tocsc(), rvec, row
+        jmat = coo_matrix((vals, (rows, cols)), shape=(row, nvar)).tocsc()
+        # Huber cost: for each block the residual already includes sqrt(weight),
+        # so cost = 0.5 * ||r||^2 (Huber IRLS approximation, exact at fixed weights).
+        cost = 0.5 * float(np.dot(rvec, rvec))
+        return cost, jmat, rvec, row
+
+    def optimize(self) -> dict:
+        """Sparse Gauss-Newton/Levenberg optimization, node 0 fixed; <= max_iterations."""
+        t0 = time.perf_counter()
+        cfg = self.config
+        n = len(self._poses)
+        if n <= 1:
+            stats = {"iterations": 0, "cost": 0.0, "residual": 0.0,
+                     "optimize_time_s": time.perf_counter() - t0}
+            self._last_optimize_stats = stats
+            return dict(stats)
+        poses = list(self._poses)
+        cost, jmat, rvec, mrows = self._residuals_and_jacobian(poses)
+        iterations = 0
+        nvar = 3 * (n - 1)
+        damping = 1e-6
+        for it in range(int(cfg.max_iterations)):
+            iterations = it + 1
+            if mrows == 0:
+                break
+            jt = jmat.T
+            normal = (jt @ jmat).tocsc()
+            rhs = -(jt @ rvec)
+            diag = identity(nvar, format="csc") * damping
+            try:
+                delta = spsolve((normal + diag).tocsc(), rhs)
+            except Exception:
+                delta = None
+            if delta is None or not np.all(np.isfinite(delta)):
+                damping *= 10.0
+                continue
+            if float(np.linalg.norm(delta)) < 1e-7:
+                break
+            trial_poses = [poses[0]]
+            for i in range(1, n):
+                trial_poses.append(Pose2D(
+                    poses[i].x + float(delta[3 * (i - 1)]),
+                    poses[i].y + float(delta[3 * (i - 1) + 1]),
+                    wrap_angle(poses[i].yaw + float(delta[3 * (i - 1) + 2])),
+                ))
+            trial_cost, _, _, _ = self._residuals_and_jacobian(trial_poses)
+            if trial_cost <= cost + 1e-12:
+                poses = trial_poses
+                cost = trial_cost
+                cost, jmat, rvec, mrows = self._residuals_and_jacobian(poses)
+            else:
+                damping *= 10.0
+                if damping > 1e6:
+                    break
+        self._poses = poses
+        residual = math.sqrt(2.0 * cost / mrows) if mrows > 0 else 0.0
+        stats = {
+            "iterations": int(iterations),
+            "cost": float(cost),
+            "residual": float(residual),
+            "optimize_time_s": float(time.perf_counter() - t0),
+        }
+        self._last_optimize_stats = stats
+        return dict(stats)
+
+    # ---------------------------------------------------------- output/limiter
+    def _reject_newest_slam(self, reason: str) -> bool:
+        if not self._slam_edges:
+            return False
+        edge = self._slam_edges.pop()
+        if self.accepted_slam and self.accepted_slam[-1].node == edge.node and (
+            abs(self.accepted_slam[-1].stamp_s - edge.stamp_s) < 1e-12
+        ):
+            self.accepted_slam.pop()
+        self.rejected_slam.append(SlamDiagnostic(
+            edge.node, edge.stamp_s, edge.pose, edge.innovation_xy, edge.innovation_yaw,
+            reason, False,
+        ))
+        self.optimize()
+        return True
+
+    def _current_desired(self, odom_pose: Pose2D) -> Pose2D:
+        delta = relative_pose(self._vo_poses[-1], odom_pose)
+        desired_map = compose_pose(self._poses[-1], delta)
+        return self._desired_correction_for(odom_pose, desired_map)
+
+    def _maybe_reject_if_inconsistent(self, odom_pose: Pose2D, stamp_s: float) -> None:
+        cfg = self.config
+        desired = self._current_desired(odom_pose)
+        self._last_desired_corr = desired
+        pending_xy = math.hypot(desired.x - self._published_corr.x,
+                                desired.y - self._published_corr.y)
+        pending_yaw = wrap_angle(desired.yaw - self._published_corr.yaw)
+        too_far = pending_xy > cfg.max_pending_xy_m + 1e-12
+        if pending_xy > 1e-9 or abs(pending_yaw) > 1e-9:
+            if self._pending_since_s is None:
+                self._pending_since_s = stamp_s
+            elapsed = stamp_s - self._pending_since_s
+        else:
+            self._pending_since_s = None
+            elapsed = 0.0
+        timed_out = elapsed > cfg.max_pending_time_s + 1e-12 and (
+            pending_xy > 1e-9 or abs(pending_yaw) > 1e-9
+        )
+        if too_far or timed_out:
+            reason = "pending_limit" if too_far else "pending_timeout"
+            self._reject_reason = reason
+            if self._reject_newest_slam(reason):
+                desired = self._current_desired(odom_pose)
+                self._last_desired_corr = desired
+                pending_xy = math.hypot(desired.x - self._published_corr.x,
+                                        desired.y - self._published_corr.y)
+                pending_yaw = wrap_angle(desired.yaw - self._published_corr.yaw)
+            still_bad = (
+                pending_xy > cfg.max_pending_xy_m + 1e-12
+                or (elapsed > cfg.max_pending_time_s + 1e-12 and (
+                    pending_xy > 1e-9 or abs(pending_yaw) > 1e-9))
+            )
+            if still_bad:
+                self.untrusted = True
+
+    def current_map_pose(self, odom_pose: Pose2D, stamp_s: float | None = None) -> Pose2D:
+        """Return the smoothed map pose for the current frame with a rate limiter."""
+        if not _is_finite_pose(odom_pose):
+            raise ValueError("odom_pose must be finite")
+        if not self._poses:
+            return odom_pose
+        cfg = self.config
+        if stamp_s is None:
+            stamp = (self._last_update_stamp_s if self._last_update_stamp_s is not None else 0.0) + 1.0 / 30.0
+        else:
+            stamp = float(stamp_s)
+            if not math.isfinite(stamp):
+                raise ValueError("stamp_s must be finite when provided")
+        self._maybe_reject_if_inconsistent(odom_pose, stamp)
+        desired = self._current_desired(odom_pose)
+        self._last_desired_corr = desired
+        dx = desired.x - self._published_corr.x
+        dy = desired.y - self._published_corr.y
+        dyaw = wrap_angle(desired.yaw - self._published_corr.yaw)
+        dist = math.hypot(dx, dy)
+        dt = 0.0 if self._last_update_stamp_s is None else max(0.0, stamp - self._last_update_stamp_s)
+        max_step_xy = cfg.correction_xy_rate_mps * dt
+        max_step_yaw = cfg.correction_yaw_rate_radps * dt
+        if dist <= max_step_xy + 1e-12:
+            new_x, new_y = desired.x, desired.y
+        elif dist > 0.0:
+            scale = max_step_xy / dist
+            new_x = self._published_corr.x + dx * scale
+            new_y = self._published_corr.y + dy * scale
+        else:
+            new_x, new_y = self._published_corr.x, self._published_corr.y
+        if abs(dyaw) <= max_step_yaw + 1e-12:
+            new_yaw = desired.yaw
+        else:
+            new_yaw = wrap_angle(self._published_corr.yaw + math.copysign(max_step_yaw, dyaw))
+        step_xy = math.hypot(new_x - self._published_corr.x, new_y - self._published_corr.y)
+        step_yaw = wrap_angle(new_yaw - self._published_corr.yaw)
+        self._published_corr = Pose2D(new_x, new_y, new_yaw)
+        self._last_update_stamp_s = stamp
+        self.last_correction_step_xy = step_xy
+        self.last_correction_step_yaw = abs(step_yaw)
+        if abs(wrap_angle(desired.x - new_x)) < 1e-12 and abs(wrap_angle(desired.y - new_y)) < 1e-12 and abs(wrap_angle(desired.yaw - new_yaw)) < 1e-12:
+            self._pending_since_s = None
+        return compose_pose(self._published_corr, odom_pose)

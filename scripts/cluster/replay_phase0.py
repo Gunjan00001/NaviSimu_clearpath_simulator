@@ -25,7 +25,12 @@ from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from navsimu_eval.replay import error_timeseries, parse_adapter_jump_summary, terminate_process_group
+from navsimu_eval.replay import (
+    error_timeseries,
+    map_odom_timeseries,
+    parse_adapter_jump_summary,
+    terminate_process_group,
+)
 
 
 def yaw_from_q(x, y, z, w):
@@ -39,9 +44,11 @@ class Monitor(Node):
         self.statuses = []
         self.poses = []
         self.gt = []
+        self.vo_poses = []
         self.create_subscription(Clock, '/clock', self.on_clock, 100)
         self.create_subscription(String, '/navsimu/localization/status', self.on_status, 100)
         self.create_subscription(PoseStamped, '/navsimu/localization/slam_pose', self.on_pose, 100)
+        self.create_subscription(PoseStamped, '/navsimu/localization/vo_pose', self.on_vo, 100)
         self.create_subscription(PoseStamped, '/navsimu/ground_truth/pose', self.on_gt, 100)
         self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -64,6 +71,12 @@ class Monitor(Node):
         p = msg.pose.position
         q = msg.pose.orientation
         self.poses.append((t, p.x, p.y, p.z, yaw_from_q(q.x, q.y, q.z, q.w)))
+
+    def on_vo(self, msg):
+        t = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+        p = msg.pose.position
+        q = msg.pose.orientation
+        self.vo_poses.append((t, p.x, p.y, p.z, yaw_from_q(q.x, q.y, q.z, q.w)))
 
     def on_gt(self, msg):
         t = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
@@ -265,6 +278,16 @@ def main():
         adapter_text = fh.read()
     adapter_diag = parse_adapter_jump_summary(adapter_text)
 
+    vo_arr = np.asarray(node.vo_poses, dtype=np.float64) if node.vo_poses else np.zeros((0, 5))
+    corr_frame = map_odom_timeseries(poses, vo_arr)
+    corr_path = os.path.join(out_dir, 'map_odom_timeseries.csv')
+    with open(corr_path, 'w', encoding='utf-8', newline='') as fh:
+        fh.write('t_sim,corr_x,corr_y,corr_yaw,step_xy,step_yaw\n')
+        for row in corr_frame:
+            fh.write(','.join(f'{float(v):.6f}' for v in row) + '\n')
+    max_step_xy = float(np.max(corr_frame[:, 4])) if len(corr_frame) else None
+    max_step_yaw = float(np.max(corr_frame[:, 5])) if len(corr_frame) else None
+
     map_dir = os.path.join(out_dir, 'cuvslam_map')
     map_files = []
     for root, _, files in os.walk(map_dir):
@@ -291,6 +314,31 @@ def main():
         'adapter_max_vo_speed': adapter_diag['max_vo_speed'],
         'adapter_max_map_speed': adapter_diag['max_map_speed'],
         'adapter_pose_jump_warnings': adapter_diag['pose_jump_warnings'],
+        'adapter_raw_map_jumps': adapter_diag['raw_map_jumps'],
+        'adapter_raw_max_map_speed': adapter_diag['raw_max_map_speed'],
+        'adapter_raw_map_jump_warnings': adapter_diag['raw_map_jump_warnings'],
+        'adapter_wheel_rx': adapter_diag['wheel_rx'],
+        'adapter_wheel_invalid': adapter_diag['wheel_invalid'],
+        'adapter_wheel_late': adapter_diag['wheel_late'],
+        'pose_graph_nodes': adapter_diag['pose_graph_nodes'],
+        'pose_graph_accepted_slam': adapter_diag['pose_graph_accepted_slam'],
+        'pose_graph_rejected_slam': adapter_diag['pose_graph_rejected_slam'],
+        'pose_graph_pending_xy': adapter_diag['pose_graph_pending_xy'],
+        'pose_graph_pending_yaw': adapter_diag['pose_graph_pending_yaw'],
+        'pose_graph_opt_ms': adapter_diag['pose_graph_opt_ms'],
+        'pose_graph_iters': adapter_diag['pose_graph_iters'],
+        'pose_graph_cost': adapter_diag['pose_graph_cost'],
+        'pose_graph_residual': adapter_diag['pose_graph_residual'],
+        'pose_graph_untrusted': adapter_diag['pose_graph_untrusted'],
+        'slam_observations_accepted_logged': adapter_diag['slam_observations_accepted_logged'],
+        'slam_observations_rejected_logged': adapter_diag['slam_observations_rejected_logged'],
+        'slam_gate_xy_rejected_logged': adapter_diag['slam_gate_xy_rejected_logged'],
+        'slam_gate_yaw_rejected_logged': adapter_diag['slam_gate_yaw_rejected_logged'],
+        'slam_pending_limit_rejected_logged': adapter_diag['slam_pending_limit_rejected_logged'],
+        'slam_pending_timeout_rejected_logged': adapter_diag['slam_pending_timeout_rejected_logged'],
+        'map_odom_timeseries': corr_path,
+        'max_map_odom_step_xy_m': None if max_step_xy is None else round(max_step_xy, 6),
+        'max_map_odom_step_yaw_rad': None if max_step_yaw is None else round(max_step_yaw, 6),
         'error_timeseries': ts_path,
         'first_pose': first_pose,
         'last_pose': last_pose,

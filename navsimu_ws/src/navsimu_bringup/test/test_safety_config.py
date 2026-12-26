@@ -186,3 +186,25 @@ def test_bringup_simulation_real_time_factor_cap_configured():
     p = yaml.safe_load((CONFIG / "bringup.yaml").read_text(encoding="utf-8"))
     cap = p["simulation"]["real_time_factor"]
     assert 0.0 < float(cap) <= 0.2, "RTF cap must keep 30 Hz camera below adapter throughput"
+
+
+def test_cuvslam_pose_graph_parameters_parse_and_disabled_until_replay():
+    p = yaml.safe_load((CONFIG / "cuvslam.yaml").read_text(encoding="utf-8"))
+    params = p["cuvslam_adapter"]["ros__parameters"]
+    assert params["pose_graph_enabled"] is False
+    assert params["wheel_odom_topic"] == "/navsimu/wheel_odom"
+    assert params["pose_graph_node_spacing_m"] == 0.5
+    assert params["pose_graph_node_max_dt_s"] == 1.0
+    assert params["pose_graph_slam_accept_xy_m"] == 0.30
+    assert params["pose_graph_slam_accept_yaw_rad"] == 0.10
+    assert params["pose_graph_huber_delta"] == 1.5
+    assert params["pose_graph_max_iterations"] == 5
+    assert params["pose_graph_correction_xy_rate_mps"] == 0.15
+    assert params["pose_graph_correction_yaw_rate_radps"] == 0.15
+    assert params["pose_graph_max_pending_xy_m"] == 0.75
+    assert params["pose_graph_max_pending_time_s"] == 5.0
+    # Smoother requires non-blocking cuVSLAM SLAM.
+    assert params["slam_sync_mode"] is False
+    assert params["use_slam"] is True
+    assert params["async_sba"] is True
+    assert params["use_imu"] is False

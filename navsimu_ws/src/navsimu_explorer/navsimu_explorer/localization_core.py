@@ -86,6 +86,7 @@ class LocalizationHealth:
         self.recover_after_s = float(recover_after_s)
         self._last_stamp: float | None = None
         self._tracking_since: float | None = None
+        self._untrusted = False
 
     def mark_pose(self, stamp_s: float) -> None:
         """Record a valid pose timestamp. Duplicate/out-of-order stamps are ignored."""
@@ -103,9 +104,20 @@ class LocalizationHealth:
         if gap > self.lost_after_s + _EPS or self._tracking_since is None:
             self._tracking_since = stamp
 
+    def mark_untrusted(self) -> None:
+        """Latch an untrustworthy smoother state; status stays LOST until reset.
+
+        Used when the planar pose-graph smoother detects a persistent pending
+        correction after rejecting its newest candidate (never publish raw
+        jumps or drive on an inconsistent map frame).
+        """
+        self._untrusted = True
+
     def update(self, now_s: float) -> str:
         """Return the current status at simulated time ``now_s``."""
         now = float(now_s)
+        if self._untrusted:
+            return LOST
         if self._last_stamp is None or self._tracking_since is None:
             return INITIALIZING
         if not np.isfinite(now) or now - self._last_stamp > self.lost_after_s + _EPS:
