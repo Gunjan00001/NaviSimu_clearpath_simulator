@@ -28,7 +28,7 @@ _Last updated: 2026-12-26_
 
 | Result | Count |
 |---|---|
-| PASS | 23 |
+| PASS | 24 |
 | FAIL | 56 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -121,6 +121,7 @@ _Last updated: 2026-12-26_
 | TEST-0081 | 2026-12-26 | 9bab926 | login `jiit-master`, repo-local Pixi Python 3.12 | Task 3 adapter integration/config + replay diagnostics checks | `pytest -q` (111 tests), compileall, YAML parse | PASS (config pose-graph params parse disabled until replay, async cuVSLAM SLAM/async SBA baseline; pure conversion helpers; single TF broadcaster/wheel subscription/adapter wiring static tests; replay parser + map->odom timeseries helper tests; all 111 passed) |
 | TEST-0082 | 2026-12-26 | eeed74f (+ temporary async_sba=false capture runtime) | non-headless GUI via `run_acceptance_gui.sh` on `jiit-gpu01` GPU 1, Ubuntu 24.04 rootfs, A100, domain 92 | Task 1 new long diagnostic bag capture with `/navsimu/wheel_odom` | `EXTRA_ARGS=--record-bag SEEDS=11 RUN_TAG=bag-posegraph2 TIME_LIMIT=1800 TIMEOUT_S=23400`; RTF cap 0.15; pose graph disabled | PASS (capture verified: 39.1 GiB MCAP, 12,307.0 s wall, sim 0.5–1834 s; 55,564 RGB/depth/info, 183,359 IMU, 87,287 `/navsimu/wheel_odom` stamps 1.056–1834.062 overlapping camera 0.510–1834.074, 87,313 GT, 611,359 clock, 3 tf_static; diagnostic run itself INCOMPLETE coverage 58.08% ATE 0.662 m, 0 collisions, maps/outputs OK, 266 losses) |
 | TEST-0083 | 2026-12-26 | 7ec4be9 (fix) | `jiit-gpu01` PBS replay jobs 22902/22933 (partial diagnostics) + pure finite-difference check on login node | Pose-graph dev replay diagnostics + Jacobian audit | New-bag posegraph/oldbag posegraph partial runs; analytic vs finite-difference Jacobian | FAIL (diagnostic: SLAM unary y-Jacobian bug wrote y-derivative into x residual row; graph biased ~0.30 m at t250–450, persistent `xy_gate` rejections 0.303–0.311 m, old bag untrusted; domino on finite-diff max error 4.856; fixed in 7ec4be9 with regression test; 113 tests pass; partial runs cancelled/invalid) |
+| TEST-0084 | 2026-12-27 | 7ec4be9 (fixed Jacobian) | `jiit-gpu01` PBS jobs 22938/22939/22940 (2 cpu/1 gpu each, new-bag dev prefix 2100 s record ≈310 s sim, rate 0.5) | Pose-graph dev tuning A/B/C after Jacobian fix | `pose_graph_enabled:=true` with default sigmas, looser wheel/gyro, loosest all | PASS (prefix replay gates: A ATE 0.0464 m, B 0.0531 m, C **0.0100 m**; C max 0.025 m, final 0.0095 m, 296 accepted/0 rejected, pending 0, untrusted 0, opt 16.84 ms, max map→odom step xy/yaw 0.00495, tracking 1.0, 0 RGB drops; C frozen, full new-bag C + default backup + old-bag held-out C launched) |
 
 ## Entry template
 
@@ -1668,4 +1669,24 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** Pure optimizer Jacobian bug; unit tests before this lacked a multi-factor finite-difference check in the Huber-linear region, so the bug survived. Once fixed, default weights may already be adequate; tuning jobs 22938–22940 (default sigmas, looser wheel/gyro, looser all) were relaunched on the corrected code with the new-bag development prefix (2100 s record ≈310 s sim, rate 0.5). Baseline job 22932 (pose graph disabled) unaffected and still running for full raw-SLAM ATE.
 - **Fix:** `7ec4be9` corrects the SLAM Jacobian y-row and adds the finite-difference regression test (14 pose-graph tests, **113 full tests pass**). Prior partial pose-graph outputs are not used as validation evidence.
 - **Next step / retest ID:** TEST-0084 — corrected pose-graph tuning prefix results (jobs 22938–22940); then freeze config and run full-bag baseline vs pose-graph validation.
+
+### TEST-0084 — Pose-graph development tuning on new-bag prefix after Jacobian fix (PASS: tuneC frozen for full validation)
+
+- **Date (UTC):** 2026-12-27 00:06 (runs 22:55–00:06)
+- **Result:** PASS (replay development-prefix gates; not acceptance)
+- **Commit:** 7ec4be9 (Jacobian fix) + 1870742 (logs)
+- **Host:** `jiit-gpu01` PBS jobs **22938** (tuneA default sigmas, GPU3/domain96), **22939** (tuneB looser wheel/gyro, GPU2/domain97), **22940** (tuneC looser all, GPU1/domain98); 2 CPUs/1 GPU each; Ubuntu 24.04 rootfs, A100 shared node. New-bag sensors prefix `PLAYBACK_DURATION=2100 s` record (~310 s simulated), rate 0.5, `--skip-save-map`.
+- **Plan area / phase:** Task 4 development-bag tuning (before freezing configuration for full-bag/held-out validation).
+- **Command / check:** `scripts/cluster/run_replay_case_gpu.pbs` with `BAG_PATH=<new 39.1 GiB bag>`, `GPU_INDEX`, `REPLAY_RATE=0.5`, `PLAYBACK_DURATION=2100`, `REPLAY_TIMEOUT_S=4300`, `SKIP_SAVE_MAP=1`, `ADAPTER_PARAMS="pose_graph_enabled:=true ..."`; configs:
+  - A: defaults (wheel .005/.005, gyro .005, VO .05/.02, SLAM .10/.05, gate .30/.10).
+  - B: wheel .02/.02, gyro .02, VO .05/.02, rest default.
+  - C: wheel .05/.03, gyro .03, VO .03/.015, rest default.
+- **Expected:** On the fixed optimizer, all configs track continuously with zero frame loss, remain inside the 0.30 m/0.10 rad gate (accept useful SLAM candidates, reject none because none false in this prefix), keep limiter ≤0.15 m/s & rad/s, pending 0/untrusted 0, optimizer within live budget; choose the best prefix ATE to freeze for full new-bag and old-bag held-out validation.
+- **Actual (all 4211 s wall each; 9,300 pairs; tracking fraction after first 1.0; 0 RGB drops; `bag_rc=0`):**
+  - **tuneA (default sigmas):** ATE **0.0464 m**, max 0.0865 m, final 0.0478 m; 300 nodes, **299 accepted / 0 rejected**; pending_xy 0.000; `untrusted=0`; opt 17.16 ms (latest); `max_map_odom_step_xy=0.00495 m`, `step_yaw=0.00495 rad` (exact 0.15 m/s·0.033 s); final map `(6.64,-3.16)` vs GT `(6.60,-3.19)`.
+  - **tuneB (wheel .02/.02, gyro .02):** ATE **0.0531 m**, max 0.0948 m, final 0.0898 m; 299 accepted / 0 rejected; pending 0; untrusted 0; opt 16.99 ms; limiter steps 0.00495; final map `(6.67,-3.13)`.
+  - **tuneC (wheel .05/.03, gyro .03, VO .03/.015):** ATE **0.0100 m**, max **0.025 m**, final **0.0095 m**; 300 nodes, **296 accepted / 0 rejected**; pending 0; untrusted 0; opt **16.84 ms**; limiter steps 0.00495; final map `(6.61,-3.18)` vs GT `(6.60,-3.19)`. `wheel_rx` in adapter periodic logs ~450 at 300 pairs, 0 invalid/late.
+- **Evidence:** `runs/replay-matrix/newbag-pg-tune{A,B,C}-r05/{stats.json,error_timeseries.csv,adapter.log,runner.log,gpu.log}`; tuning prefix GT from `runs/acceptance-bag-posegraph2/.../ground_truth.csv`.
+- **Cause / diagnosis:** With the corrected Jacobian, default weights are already stable (0.046 m); trusting VO more and reducing wheel/gyro stiffness (tuneC) lowers prefix ATE 4.6× to 0.010 m because real wheel odometry has ~0.2 m early bias while VO is cm-accurate and gyro-z cumulative yaw matches GT (scale 1.0027 @1 s). Candidate gate accepted all useful observations in the prefix; false closures occur later in the bag (raw SLAM jumps ~t581+, ~1309+, ~1609–1744). Config C was frozen for full-bag new-bag validation (job 22942) and old-bag held-out validation with wheel absent (job 22943); default A full-bag also launched as backup (job 22941). Baseline full-bag raw-SLAM job 22932 continues.
+- **Fix / next:** Full-bag comparisons running: baseline 22932, new-bag default 22941, new-bag tuneC 22942, old-bag tuneC 22943; log gates as TEST-0085/0086/0087. If tuneC full ATE ≤0.25 m, false closures rejected, no untrusted/frames lost, freeze config into `cuvslam.yaml`/adapter defaults/tests, then one live non-headless seed 11 and sequential acceptance.
 
