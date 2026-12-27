@@ -17,6 +17,13 @@ cuvslam_adapter:
     # image and depth_image with identical stamps; 10 ms accepts exact pairs
     # and rejects the adjacent 30 Hz frame (33 ms away).
     depth_sync_tolerance_s: 0.01
+    # Live throughput bound for queued RGB frames: at RTF 0.15 the 30 Hz camera
+    # delivers ~4.5 frames/s wall while one cuVSLAM track takes ~0.27 s on the
+    # shared GPU, so keep only the freshest 4 frames (drop stale ones) and
+    # track at most one frame per timer tick; prevents multi-second drain
+    # backlogs that exceeded the 0.5 s sim localization-loss TTL (TEST-0089).
+    # Replay rate 0.5 keeps up and processes every frame (0 drops).
+    max_pending_rgb_frames: 4
     # map_save_dir is required and is passed by localization.launch.py / full_mission.launch.py.
     gyro_noise_density: 0.000244
     gyro_random_walk: 0.000019393

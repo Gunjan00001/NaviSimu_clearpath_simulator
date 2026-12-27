@@ -167,6 +167,11 @@ class CuVSLAMAdapter(Node):
             'depth_scale_factor': 1000.0,
             'map_save_dir': '',
             'depth_sync_tolerance_s': 0.01,
+            # Bound queued RGB frames so live RTF-0.15 backlogs (camera ~4.5
+            # frames/s wall vs ~3.7 tracked/s on the shared node) drop stale
+            # frames instead of letting queue latency exceed the 0.5 s sim
+            # localization-loss TTL. Replay rate 0.5 keeps up with 0 drops.
+            'max_pending_rgb_frames': 4,
             'gyro_noise_density': 0.000244,
             'gyro_random_walk': 0.000019393,
             'accel_noise_density': 0.001862,
@@ -274,6 +279,7 @@ class CuVSLAMAdapter(Node):
         if not self.map_save_dir:
             raise RuntimeError('cuvslam_adapter requires the map_save_dir parameter')
         self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
+        self.max_pending_rgb_frames = max(1, int(p('max_pending_rgb_frames')))
         self.slam_max_map_size = int(p('slam_max_map_size'))
         self.async_sba = bool(p('async_sba'))
         self.use_motion_model = bool(p('use_motion_model'))
@@ -706,8 +712,13 @@ class CuVSLAMAdapter(Node):
         self._pending_rgb.append(
             (stamp_ns, _stamp_seconds(msg.header.stamp), msg.header.stamp, rgb, time.monotonic())
         )
-        if len(self._pending_rgb) > 64:
-            self._pending_rgb = self._pending_rgb[-64:]
+        overflow = len(self._pending_rgb) - self.max_pending_rgb_frames
+        if overflow > 0:
+            # Live throughput bound: keep only the freshest frames and count
+            # discarded stale frames so tracking stays inside the 0.5 s sim
+            # localization-loss TTL instead of draining a multi-second backlog.
+            self._pending_rgb = self._pending_rgb[overflow:]
+            self._diag['rgb_drop'] += overflow
 
     def _on_track_timer(self) -> None:
         if self._odom is None:
@@ -768,6 +779,10 @@ class CuVSLAMAdapter(Node):
                     self._diag['max_img_gap_s'] = gap_s
             self._diag['last_pair_ns'] = stamp_ns
             self._process_frame(stamp_ns, stamp_msg, rgb, depth_mm)
+            # At most one tracked frame per timer callback: bounds callback
+            # latency so health/TF timers stay responsive; the next callback
+            # immediately continues with the remaining freshest frames.
+            remaining.extend(self._pending_rgb[index + 1:])
             if self._diag['pairs'] % 300 == 0:
                 d = self._diag
                 self.get_logger().info(
@@ -793,7 +808,8 @@ class CuVSLAMAdapter(Node):
                     f"pg_resid={self._smoother.optimization_stats['residual']:.4f} "
                     f"pg_untrusted={int(self._smoother.untrusted)}"
                 )
-        self._pending_rgb = remaining[-64:]
+            break
+        self._pending_rgb = remaining[-self.max_pending_rgb_frames:]
 
     def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
         assert self._odom is not None and self._T_base_from_cam is not None
