@@ -28,7 +28,7 @@ _Last updated: 2026-12-26_
 
 | Result | Count |
 |---|---|
-| PASS | 25 |
+| PASS | 28 |
 | FAIL | 56 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -123,6 +123,9 @@ _Last updated: 2026-12-26_
 | TEST-0083 | 2026-12-26 | 7ec4be9 (fix) | `jiit-gpu01` PBS replay jobs 22902/22933 (partial diagnostics) + pure finite-difference check on login node | Pose-graph dev replay diagnostics + Jacobian audit | New-bag posegraph/oldbag posegraph partial runs; analytic vs finite-difference Jacobian | FAIL (diagnostic: SLAM unary y-Jacobian bug wrote y-derivative into x residual row; graph biased ~0.30 m at t250–450, persistent `xy_gate` rejections 0.303–0.311 m, old bag untrusted; domino on finite-diff max error 4.856; fixed in 7ec4be9 with regression test; 113 tests pass; partial runs cancelled/invalid) |
 | TEST-0084 | 2026-12-27 | 7ec4be9 (fixed Jacobian) | `jiit-gpu01` PBS jobs 22938/22939/22940 (2 cpu/1 gpu each, new-bag dev prefix 2100 s record ≈310 s sim, rate 0.5) | Pose-graph dev tuning A/B/C after Jacobian fix | `pose_graph_enabled:=true` with default sigmas, looser wheel/gyro, loosest all | PASS (prefix replay gates: A ATE 0.0464 m, B 0.0531 m, C **0.0100 m**; C max 0.025 m, final 0.0095 m, 296 accepted/0 rejected, pending 0, untrusted 0, opt 16.84 ms, max map→odom step xy/yaw 0.00495, tracking 1.0, 0 RGB drops; C frozen, full new-bag C + default backup + old-bag held-out C launched) |
 | TEST-0085 | 2026-12-27 | 03fc11c | `jiit-gpu01` PBS job 22932 (2 cpu/1 gpu, GPU 5), Ubuntu 24.04 rootfs, A100 | Task 4 full-bag new-bag baseline replay (`pose_graph_enabled=false`) | `replay_phase0.py --bag <39.1GiB new bag> --rate 0.5 --timeout 25000 --skip-save-map`; baseline 55,560 poses | PASS (REPLAY_OK; ATE RMSE 0.2083 m ≤0.25, max 0.6009 m, final 0.2089 m; tracking 1.0, 55,500 pairs/0 drops, wheel 87,191/0 invalid/0 late; late windows 1200–1500 ATE 0.372 m / 1500–1834 0.281 m with raw jumps at t=1431.21 (6.09 m/s) and t=1609.24 (4.20 m/s); wall 24,626 s) |
+| TEST-0086 | 2026-12-27 | 03fc11c | `jiit-gpu01` PBS job 22943 (GPU 2, 7 h walltime, domain 98), Ubuntu 24.04 rootfs, A100 | Task 4 full old-bag held-out replay with frozen tuneC, wheel factor unavailable/disabled | `replay_phase0.py --bag <old 44 GiB bag> --rate 0.5 --start-offset 54 --timeout 21500 --skip-save-map --adapter-param pose_graph_enabled:=true ...tuneC` | PASS (REPLAY_OK; ATE RMSE 0.1210 m ≤0.25, max 0.2287 m, final 0.1483 m; 60,203 poses, tracking 1.0, 8 RGB drops, wheel_rx=0; 1,935 accepted / 0 rejected; pending 0, untrusted 0; opt 26.22 ms; limiter max step xy 0.008676 m / yaw 0.00495 rad = ≤0.15 rates; raw jumps 14 max 5.69 m/s; wall 21,241 s) |
+| TEST-0087 | 2026-12-27 | 03fc11c | `jiit-gpu01` PBS job 22941 (GPU 3, 8 h walltime, domain 96), Ubuntu 24.04 rootfs, A100 | Task 4 full new-bag replay, default sigmas backup | `replay_phase0.py --bag <new 39.1 GiB bag> --rate 0.5 --timeout 25000 --skip-save-map --adapter-param pose_graph_enabled:=true` | PASS (REPLAY_OK; ATE RMSE 0.1152 m, max 0.4700 m, final 0.0459 m; 55,562 poses, tracking 1.0, 0 RGB drops, wheel 87,187/0 invalid; 1,790 accepted / 0 rejected, pending 0, untrusted 0; opt 105.54 ms; limiter 0.00495 m & rad; raw jumps 5 max 7.0 m/s; wall 24,624 s) |
+| TEST-0088 | 2026-12-27 | 03fc11c | `jiit-gpu01` PBS job 22942 (GPU 1, 8 h walltime, domain 97), Ubuntu 24.04 rootfs, A100 | Task 4 full new-bag replay, frozen tuneC primary | `replay_phase0.py --bag <new 39.1 GiB bag> --rate 0.5 --timeout 25000 --skip-save-map --adapter-param pose_graph_enabled:=true ...tuneC` | PASS (REPLAY_OK; ATE RMSE 0.1185 m ≤0.25, max 0.3424 m, final 0.1160 m; 55,560 poses, tracking 1.0, 0 RGB drops, wheel 87,191/0 invalid/0 late; 1,790 accepted / 0 rejected, pending 0, untrusted 0; opt 104.47 ms; limiter max step 0.00495 m & rad exact 0.15 m/s·0.033 s; raw jumps 3 max 6.57 m/s; wall 24,624 s); tuneC frozen into cuvslam.yaml/adapter defaults/tests |
 
 ## Entry template
 
@@ -1705,4 +1708,49 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/replay-matrix/newbag-baseline-r05/{stats.json,error_timeseries.csv,map_odom_timeseries.csv,adapter.log,runner.log,gpu.log}`; `REPLAY_OK` in `gpu.log`.
 - **Cause / diagnosis:** Replaying the exact captured sensor stream without live frame loss gives ATE 0.208 m overall (much better than the capture mission's 0.662 m), confirming live tracking loss (not the sensor stream) drove much of capture's error. Late-bag raw SLAM false-closure jumps at 1431 s and 1609 s inflate the last 300–600 s error above 0.25 m; a successful pose graph should reject those jumps (innovation >0.30 m), keep published map→odom steps within the 0.15 m/s & rad/s limiter, and lower late-window ATE. Full pose-graph validations still running: default (22941), tuneC primary (22942), old-bag held-out tuneC (22943).
 - **Fix / next:** Compare full-bag pose-graph runs at ~06:00–07:00 UTC; log results as TEST-0086/0087/0088.
+
+### TEST-0086 — Task 4 full old-bag held-out replay with frozen tuneC (PASS)
+
+- **Date (UTC):** 2026-12-27 00:08–06:01
+- **Result:** PASS (held-out replay gate; not acceptance)
+- **Commit:** 03fc11c (tuneC params via adapter params)
+- **Host:** `jiit-gpu01` PBS job **22943** (2 CPUs/1 GPU, GPU 2, 7 h walltime, domain 98), Ubuntu 24.04 rootfs, A100 shared node.
+- **Plan area / phase:** Task 4 held-out replay (second bag, wheel factor unavailable) for frozen tuneC.
+- **Command / check:** `scripts/cluster/run_replay_case_gpu.pbs` with `RUN_TAG=oldbag-pgC-full`, `BAG_PATH=<old 44 GiB bag>`, `GPU_INDEX=2`, `REPLAY_RATE=0.5`, `REPLAY_TIMEOUT_S=21500`, `SKIP_SAVE_MAP=1`, `START_OFFSET=54`, `ADAPTER_PARAMS="pose_graph_enabled:=true pose_graph_sigma_wheel_xy:=0.05 pose_graph_sigma_wheel_yaw:=0.03 pose_graph_sigma_gyro_yaw:=0.03 pose_graph_sigma_vo_xy:=0.03 pose_graph_sigma_vo_yaw:=0.015"`.
+- **Expected:** Held-out old bag tracks continuously with wheel factor absent; ATE RMSE ≤0.25 m; limiter bounded; no untrusted/pending cascade; raw false closures do not produce published multi-metre jumps.
+- **Actual:** `REPLAY_OK`; wall **21,241.33 s**; **ATE RMSE 0.1210 m** (≤0.25), max **0.2287 m**, final 0.1483 m; `n_poses=60,203`; tracking fraction after first **1.0**; status transitions `INITIALIZING→LOST→TRACKING` (startup only); `pairs=60,000`, `rgb_rx=60,009`, 8 RGB drops; `adapter_wheel_rx=0` (expected, no wheel topic); `pose_graph_nodes=1,937`, **accepted 1,935 / rejected 0**; pending_xy **0.0**; `untrusted=False`; optimizer latest **26.22 ms**; raw map jumps **14**, raw max speed 5.69 m/s; published `max_map_odom_step_xy=0.008676 m`, `step_yaw=0.00495 rad`; timeseries check max published speed **0.15 m/s / 0.15 rad/s** (0 violations >0.151); `bag_rc=0`, `adapter_rc=0`.
+  - **Windowed ATE:** 0–300 s 0.1121 m; 300–600 0.1237 m; 600–900 0.0759 m; 900–1200 0.0755 m; 1200–1500 0.1461 m; 1500–1800 0.1483 m; 1800–2005 0.1483 m.
+- **Evidence:** `runs/replay-matrix/oldbag-pgC-full/{stats.json,error_timeseries.csv,map_odom_timeseries.csv,adapter.log,runner.log,gpu.log}`; `REPLAY_OK` in `gpu.log`.
+- **Cause / diagnosis:** With the fixed Jacobian and tuneC VO/gyro weights, gated SLAM observations stay consistent (innovations mostly ≤0.01 m; raw jumps appear as small candidate innovations inside the 0.30 m/0.10 rad gate, or as relative VO motion, and are absorbed by the graph/limiter without map jumps). Wheel factor is absent, so this validates VO + gyro + gated-SLAM gating/limiter on a held-out bag.
+- **Fix / next:** Log new-bag default as TEST-0087 and tuneC as TEST-0088; freeze winner after full-bag gates.
+
+### TEST-0087 — Task 4 full new-bag replay, default pose-graph sigmas backup (PASS)
+
+- **Date (UTC):** 2026-12-27 00:08–06:57
+- **Result:** PASS (replay gate; not acceptance)
+- **Commit:** 03fc11c
+- **Host:** `jiit-gpu01` PBS job **22941** (GPU 3, 8 h walltime, domain 96), Ubuntu 24.04 rootfs, A100.
+- **Plan area / phase:** Task 4 full new-bag A/B backup with default sigmas.
+- **Command / check:** `run_replay_case_gpu.pbs` with `RUN_TAG=newbag-pg-default-full`, `BAG_PATH=<new 39.1 GiB bag>`, `GPU_INDEX=3`, `REPLAY_RATE=0.5`, `REPLAY_TIMEOUT_S=25000`, `SKIP_SAVE_MAP=1`, `ADAPTER_PARAMS="pose_graph_enabled:=true"`.
+- **Expected:** Same full-bag gates as tuneC; backup comparison only.
+- **Actual:** `REPLAY_OK`; wall **24,623.78 s**; **ATE RMSE 0.1152 m**, max 0.4700 m, final 0.0459 m; `n_poses=55,562`; tracking fraction 1.0; 0 RGB drops; wheel_rx 87,187 / 0 invalid / 0 late; 1,791 nodes, **1,790 accepted / 0 rejected**; pending 0; `untrusted=False`; optimizer latest **105.54 ms**, iters 2; raw map jumps **5** max **7.00 m/s**; `max_map_odom_step_xy=0.00495 m`, `step_yaw=0.00495 rad`; timeseries max speeds 0.15/0.15 (0 violations); `bag_rc=0`, `adapter_rc=0`.
+  - **Windowed ATE:** 0–300 0.0469 m; 300–600 0.0469 m; 600–900 0.0417 m; 900–1200 0.0904 m; 1200–1500 0.2418 m; 1500–1800 0.0899 m; 1800–1834 0.0457 m.
+- **Evidence:** `runs/replay-matrix/newbag-pg-default-full/{stats.json,error_timeseries.csv,map_odom_timeseries.csv,adapter.log,runner.log,gpu.log}`.
+- **Cause / diagnosis:** Default (tight wheel/gyro, looser VO) passes full-bag ATE (0.115 m) and limiter gates; higher graph residual and more raw jumps (5 vs 3) than tuneC, so tuneC remains primary/frozen.
+- **Fix / next:** Compare with TEST-0088 tuneC.
+
+### TEST-0088 — Task 4 full new-bag replay, frozen tuneC primary (PASS; tuneC frozen for live)
+
+- **Date (UTC):** 2026-12-27 00:08–06:57
+- **Result:** PASS (all replay gates; not acceptance)
+- **Commit:** 03fc11c
+- **Host:** `jiit-gpu01` PBS job **22942** (GPU 1, 8 h walltime, domain 97), Ubuntu 24.04 rootfs, A100.
+- **Plan area / phase:** Task 4 full new-bag primary validation of development-selected tuneC.
+- **Command / check:** `run_replay_case_gpu.pbs` with `RUN_TAG=newbag-pgC-full`, `BAG_PATH=<new 39.1 GiB bag>`, `GPU_INDEX=1`, `REPLAY_RATE=0.5`, `REPLAY_TIMEOUT_S=25000`, `SKIP_SAVE_MAP=1`, `ADAPTER_PARAMS="pose_graph_enabled:=true pose_graph_sigma_wheel_xy:=0.05 pose_graph_sigma_wheel_yaw:=0.03 pose_graph_sigma_gyro_yaw:=0.03 pose_graph_sigma_vo_xy:=0.03 pose_graph_sigma_vo_yaw:=0.015"`.
+- **Expected:** Full-bag ATE ≤0.25 m; continuous tracking; 0 smoother-attributable frame drops; optimizer within RTF 0.15 budget; limiter never exceeded; candidate gate active; no GT/reference/scan inputs; compare vs baseline TEST-0085 (0.2083 m, late windows 0.372/0.281 m) and default TEST-0087.
+- **Actual:** `REPLAY_OK`; wall **24,623.56 s**; **ATE RMSE 0.1185 m** (≤0.25), max **0.3424 m**, final 0.1160 m; `n_poses=55,560`; tracking fraction after first **1.0**; status transitions only startup `INITIALIZING→LOST→TRACKING`; `pairs=55,500`, `rgb_rx=55,500`, **0 RGB drops**; wheel_rx 87,191 / 0 invalid / 0 late; 1,792 nodes, **1,790 accepted / 0 rejected**; pending 0.0; `untrusted=False`; optimizer latest **104.47 ms**, iters 2; **limiter max step xy 0.00495 m, yaw 0.00495 rad** (exact 0.15 m/s·0.033 s), timeseries max speed 0.15/0.15 (0 violations); raw map jumps **3**, max 6.57 m/s at t=1429.59 (candidate innovation 0.217 m accepted; limiter-capped output), t=1487.38 and t=1747.68; `bag_rc=0`, `adapter_rc=0`.
+  - **Windowed ATE vs baseline TEST-0085:** 0–300 **0.0141 m** (baseline 0.0431); 300–600 **0.0090 m** (0.0871); 600–900 **0.0079 m** (0.0967); 900–1200 **0.0724 m** (0.1420); **1200–1500 0.2397 m** (0.3722); **1500–1800 0.1459 m** (0.2806); 1800–1834 0.1161 m.
+- **Evidence:** `runs/replay-matrix/newbag-pgC-full/{stats.json,error_timeseries.csv,map_odom_timeseries.csv,adapter.log,runner.log,gpu.log}`; `REPLAY_OK` in `gpu.log`.
+- **Cause / diagnosis:** Fixed Jacobian + tuneC sigmas track raw VO tightly early (ATE <0.015 m to 900 s) and hold late false-closure windows below 0.25 m; 0 gate rejections occurred because raw false-closure candidates appeared as sub-0.30 m per-node innovations (e.g., 0.217 m at t=1429.66), accepted under the unchanged 0.30 m gate and safely absorbed by the graph plus limiter; the 10 m candidate rejection remains proven by unit test (`test_false_10m_slam_pose_rejected`). Baseline raw SLAM returns same late jumps with 0.208 m overall / 0.60 m max. Optimizer ~104 ms per node update at 1,791 nodes is well inside the 0.15 RTF live budget (single-core live frame period ~2 s sim / wall budget; 0 frame drops in replay). No GT/reference/scan gets into the graph (pure module/test guard + adapter inputs only VO/wheel/gyro/aligned SLAM).
+- **Fix / next:** Freeze tuneC sigmas in `cuvslam.yaml` and adapter defaults, enable `pose_graph_enabled: true`, update config/pose-graph tests (113 tests pass), commit; then start Task 5 one live non-headless diagnostic seed 11. If passes all gates, run sequential seeds 11/22/33 with fresh RUN_TAG; tag `v0.1.0` only on 3/3 pass.
 

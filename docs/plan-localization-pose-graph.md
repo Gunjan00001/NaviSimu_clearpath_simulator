@@ -1,7 +1,7 @@
 # Localization Recovery Plan — Single Planar Pose-Graph Smoother
 
 **Date:** 2026-12-26
-**Status:** APPROVED 2026-12-26 by user instruction ("fetch the latest from git and implement that plan"); implementation in progress. Approval of this plan is approval of the design amendment described in §2 and in `docs/acceptance-recovery-b3-report.md`.
+**Status:** APPROVED 2026-12-26 by user instruction ("fetch the latest from git and implement that plan"); Tasks 0–4 complete (replay gates TEST-0086–0088 pass, tuneC enabled), Task 5 live validation in progress. Approval of this plan is approval of the design amendment described in §2 and in `docs/acceptance-recovery-b3-report.md`.
 **Audience:** GPU runtime agent (`jiit-gpu01` / PBS / Pixi RoboStack stack)
 **Base:** `origin/build/foundation` at `087b6a0` (pull/rebase first)
 **Supersedes:** the B3 "stop / no supported cuVSLAM setting" endpoint in `docs/plan-acceptance-recovery.md` as the path to `v0.1.0`. The B3 stop evidence, gates, envelope, cluster-only retirement, RTF cap, and all append-only test logs remain valid and unchanged.

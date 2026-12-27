@@ -191,10 +191,16 @@ def test_bringup_simulation_real_time_factor_cap_configured():
 def test_cuvslam_pose_graph_parameters_parse_and_disabled_until_replay():
     p = yaml.safe_load((CONFIG / "cuvslam.yaml").read_text(encoding="utf-8"))
     params = p["cuvslam_adapter"]["ros__parameters"]
-    assert params["pose_graph_enabled"] is False
+    # Enabled after Task 4 replay proof (TEST-0084/0087/0088); frozen tuneC.
+    assert params["pose_graph_enabled"] is True
     assert params["wheel_odom_topic"] == "/navsimu/wheel_odom"
     assert params["pose_graph_node_spacing_m"] == 0.5
     assert params["pose_graph_node_max_dt_s"] == 1.0
+    assert params["pose_graph_sigma_vo_xy"] == 0.03
+    assert params["pose_graph_sigma_vo_yaw"] == 0.015
+    assert params["pose_graph_sigma_wheel_xy"] == 0.05
+    assert params["pose_graph_sigma_wheel_yaw"] == 0.03
+    assert params["pose_graph_sigma_gyro_yaw"] == 0.03
     assert params["pose_graph_slam_accept_xy_m"] == 0.30
     assert params["pose_graph_slam_accept_yaw_rad"] == 0.10
     assert params["pose_graph_huber_delta"] == 1.5

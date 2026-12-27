@@ -71,7 +71,10 @@ def test_fixed_origin_and_vo_only_chain():
 
 
 def test_noisy_vo_plus_accurate_wheel_limits_drift():
-    cfg = PoseGraphConfig()
+    # Mechanism check: when wheel odometry is accurate and tightly weighted, it
+    # bounds VO scale drift (production tuneC deliberately trusts VO more).
+    cfg = PoseGraphConfig(sigma_vo_xy=0.05, sigma_vo_yaw=0.02,
+                          sigma_wheel_xy=0.005, sigma_wheel_yaw=0.005)
     sm = PlanarPoseGraphSmoother(cfg)
     n = 2000  # 1000 m at 0.5 m spacing
     true_poses = []
@@ -95,7 +98,9 @@ def test_noisy_vo_plus_accurate_wheel_limits_drift():
 
 
 def test_gyro_yaw_factor_constrains_heading_drift():
-    cfg = PoseGraphConfig()
+    # Mechanism check with a tight gyro weight (production tuneC weights VO
+    # more heavily after real-data tuning; see TEST-0084).
+    cfg = PoseGraphConfig(sigma_vo_yaw=0.02, sigma_gyro_yaw=0.005)
     sm = PlanarPoseGraphSmoother(cfg)
     n = 20
     for i in range(n):

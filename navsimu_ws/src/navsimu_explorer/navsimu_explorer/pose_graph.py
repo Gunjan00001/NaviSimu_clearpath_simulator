@@ -83,11 +83,15 @@ class PoseGraphConfig:
 
     node_spacing_m: float = 0.5
     node_max_dt_s: float = 1.0
-    sigma_vo_xy: float = 0.05
-    sigma_vo_yaw: float = 0.02
-    sigma_wheel_xy: float = 0.005
-    sigma_wheel_yaw: float = 0.005
-    sigma_gyro_yaw: float = 0.005
+    # Frozen production/diagnostic winner (tuneC, TEST-0084/0087): real wheel
+    # odometry has ~0.2-1.8 m bias while RGB-D VO is cm-accurate; trust VO more
+    # and use wheel/gyro as gentler relative constraints. Selected on the
+    # development bag prefix, validated on full new bag + old-bag held-out.
+    sigma_vo_xy: float = 0.03
+    sigma_vo_yaw: float = 0.015
+    sigma_wheel_xy: float = 0.05
+    sigma_wheel_yaw: float = 0.03
+    sigma_gyro_yaw: float = 0.03
     sigma_slam_xy: float = 0.10
     sigma_slam_yaw: float = 0.05
     slam_accept_xy_m: float = 0.30
