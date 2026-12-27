@@ -335,3 +335,50 @@ def test_analytic_jacobian_matches_finite_differences_huber_linear_region():
         _, _, r2, _ = sm._residuals_and_jacobian(pp)
         jd[:, k] = (r2 - rvec) / eps
     np.testing.assert_allclose(jmat.toarray(), jd, atol=2e-4)
+
+
+def test_pending_timeout_rejecting_newest_candidate_restarts_drain_window():
+    # Regression for live TEST-0090: a raw SLAM jump produced a correction that
+    # needed >5 s at the 0.15 m/s limiter rate while still inside the 0.75 m
+    # pending bound. On timeout the newest candidate is rejected; if residual
+    # pending stays within the bound, the drain window restarts instead of
+    # immediately latching untrusted/LOST.
+    cfg = PoseGraphConfig(
+        sigma_vo_xy=0.03, sigma_vo_yaw=0.015,
+        sigma_wheel_xy=0.05, sigma_wheel_yaw=0.03,
+        sigma_gyro_yaw=0.03, sigma_slam_xy=0.02, sigma_slam_yaw=0.05,
+        slam_accept_xy_m=0.30, slam_accept_yaw_rad=0.10,
+        max_pending_xy_m=0.75, max_pending_time_s=0.5,
+        correction_xy_rate_mps=0.15, correction_yaw_rate_radps=0.15,
+    )
+    sm = PlanarPoseGraphSmoother(cfg)
+    n = 8
+    for i in range(n):
+        vo = Pose2D(0.5 * i, 0.0, 0.0)
+        cand = None
+        if i in (n - 2, n - 1):
+            # Two accepted SLAM candidates pulled 0.20 m behind VO.
+            cand = Pose2D(0.5 * i - 0.20, 0.0, 0.0)
+        sm.add_node(0.25 * i, vo, slam_candidate=cand)
+        sm.optimize()
+        sm.current_map_pose(vo, stamp_s=0.25 * i)
+    assert len(sm.accepted_slam) == 2
+    # Step at 30 Hz: limiter moves only 0.15/30 m per frame, so a 0.2 m
+    # correction cannot drain in 0.5 s; timeout rejects the newest candidate.
+    t = 0.25 * (n - 1)
+    vo_last = Pose2D(0.5 * (n - 1), 0.0, 0.0)
+    for _ in range(18):
+        t += 1.0 / 30.0
+        sm.current_map_pose(vo_last, stamp_s=t)
+    assert any(d.reason == "pending_timeout" for d in sm.rejected_slam)
+    # The newest candidate was dropped, residual pending is still nonzero and
+    # inside the 0.75 m bound, and the smoother must stay trusted for draining.
+    assert not sm.untrusted
+    assert 0.0 < sm.pending_xy < 0.75
+    # Continue stepping; the limiter drains the remaining bounded correction
+    # without latching untrusted.
+    for _ in range(120):
+        t += 1.0 / 30.0
+        sm.current_map_pose(vo_last, stamp_s=t)
+    assert not sm.untrusted
+    assert sm.pending_xy < 1e-6

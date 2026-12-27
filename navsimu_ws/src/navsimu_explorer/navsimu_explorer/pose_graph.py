@@ -623,18 +623,32 @@ class PlanarPoseGraphSmoother:
         if too_far or timed_out:
             reason = "pending_limit" if too_far else "pending_timeout"
             self._reject_reason = reason
-            if self._reject_newest_slam(reason):
-                desired = self._current_desired(odom_pose)
-                self._last_desired_corr = desired
-                pending_xy = math.hypot(desired.x - self._published_corr.x,
-                                        desired.y - self._published_corr.y)
-                pending_yaw = wrap_angle(desired.yaw - self._published_corr.yaw)
-            still_bad = (
-                pending_xy > cfg.max_pending_xy_m + 1e-12
-                or (elapsed > cfg.max_pending_time_s + 1e-12 and (
-                    pending_xy > 1e-9 or abs(pending_yaw) > 1e-9))
-            )
-            if still_bad:
+            rejected = self._reject_newest_slam(reason)
+            desired = self._current_desired(odom_pose)
+            self._last_desired_corr = desired
+            pending_xy = math.hypot(desired.x - self._published_corr.x,
+                                    desired.y - self._published_corr.y)
+            pending_yaw = wrap_angle(desired.yaw - self._published_corr.yaw)
+            if pending_xy > cfg.max_pending_xy_m + 1e-12:
+                # Even after dropping the newest SLAM factor (when present),
+                # the required correction still exceeds the hard pending bound.
+                self.untrusted = True
+            elif pending_xy <= 1e-9 and abs(pending_yaw) <= 1e-9:
+                self._pending_since_s = None
+            elif rejected:
+                # The newest SLAM candidate was removed and the remaining
+                # correction is inside the hard bound; restart its drain
+                # window so the rate limiter can finish converging instead of
+                # latching LOST on the first timeout (live TEST-0090: raw SLAM
+                # jump left 0.28 m pending inside the 0.75 m limit after the
+                # newest candidate was rejected, and immediate LOST aborted a
+                # recovering run). If the next window still does not drain,
+                # the next timeout rejects the next newest factor; once no
+                # factor remains, continued non-drain marks untrusted.
+                self._pending_since_s = stamp_s
+            elif elapsed > cfg.max_pending_time_s + 1e-12:
+                # No SLAM factor to reject and the correction has still not
+                # drained within the pending timeout: inconsistent state.
                 self.untrusted = True
 
     def current_map_pose(self, odom_pose: Pose2D, stamp_s: float | None = None) -> Pose2D:

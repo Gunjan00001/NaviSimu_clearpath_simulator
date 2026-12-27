@@ -29,7 +29,7 @@ _Last updated: 2026-12-26_
 | Result | Count |
 |---|---|
 | PASS | 28 |
-| FAIL | 57 |
+| FAIL | 58 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -127,6 +127,7 @@ _Last updated: 2026-12-26_
 | TEST-0087 | 2026-12-27 | 03fc11c | `jiit-gpu01` PBS job 22941 (GPU 3, 8 h walltime, domain 96), Ubuntu 24.04 rootfs, A100 | Task 4 full new-bag replay, default sigmas backup | `replay_phase0.py --bag <new 39.1 GiB bag> --rate 0.5 --timeout 25000 --skip-save-map --adapter-param pose_graph_enabled:=true` | PASS (REPLAY_OK; ATE RMSE 0.1152 m, max 0.4700 m, final 0.0459 m; 55,562 poses, tracking 1.0, 0 RGB drops, wheel 87,187/0 invalid; 1,790 accepted / 0 rejected, pending 0, untrusted 0; opt 105.54 ms; limiter 0.00495 m & rad; raw jumps 5 max 7.0 m/s; wall 24,624 s) |
 | TEST-0088 | 2026-12-27 | 03fc11c | `jiit-gpu01` PBS job 22942 (GPU 1, 8 h walltime, domain 97), Ubuntu 24.04 rootfs, A100 | Task 4 full new-bag replay, frozen tuneC primary | `replay_phase0.py --bag <new 39.1 GiB bag> --rate 0.5 --timeout 25000 --skip-save-map --adapter-param pose_graph_enabled:=true ...tuneC` | PASS (REPLAY_OK; ATE RMSE 0.1185 m ≤0.25, max 0.3424 m, final 0.1160 m; 55,560 poses, tracking 1.0, 0 RGB drops, wheel 87,191/0 invalid/0 late; 1,790 accepted / 0 rejected, pending 0, untrusted 0; opt 104.47 ms; limiter max step 0.00495 m & rad exact 0.15 m/s·0.033 s; raw jumps 3 max 6.57 m/s; wall 24,624 s); tuneC frozen into cuvslam.yaml/adapter defaults/tests |
 | TEST-0089 | 2026-12-27 | 6c11ee9 + queue fix | non-headless GUI via `run_acceptance_gui.sh` on `jiit-gpu01` GPU 1, domain 91 (diagnostic seed 11 aborted) + pure queue regression tests | Task 5 live diagnostic seed 11 (`posegraph-diag1`) | `SEEDS="11" RUN_TAG=posegraph-diag1 TIME_LIMIT=1800 TIMEOUT_S=20000` with frozen tuneC enabled | FAIL (diagnostic aborted: 17 localization losses in first ~65 sim s, robot stuck ~0.7 m; root cause live RGB backlog: 4.5 frames/s wall arrival vs ~3.7 tracked/s; multi-frame queue drain blocked health/TF timers >0.5 sim TTL; fixed with max_pending_rgb_frames=4 + one tracked frame per timer callback + tests; 115 tests pass) |
+| TEST-0090 | 2026-12-27 | 11b3feb | non-headless GUI `run_acceptance_gui.sh` on `jiit-gpu01` GPU 1, domain 91, seed 11 diagnostic run (`posegraph-diag2`) | Task 5 live diagnostic seed 11 with frozen tuneC | `SEEDS="11" RUN_TAG=posegraph-diag2 TIME_LIMIT=1800 TIMEOUT_S=20000` | FAIL (FAILED_SAFE t=460.6 s, coverage 0.507, ATE 1.166 m, 0 collisions, maps/artifacts OK; 0 queue-loss cascade now, but pending-timeout logic wrongly latched untrusted at t=383 on 0.283 m residual pending after rejecting newest candidate → LOST; separate live VO/SLAM excursion ~1.9 m mid-run; untrusted logic fixed + regression test, 116 tests; investigating frame-rate/false-closure effect with rate-1.0 replay) |
 
 ## Entry template
 
@@ -1769,4 +1770,29 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Cause / diagnosis:** `_drain_pending` processed **all** queued RGB frames in one timer callback on a single MutuallyExclusive callback group. Live RTF 0.15 camera arrival is ~4.5 frames/s wall, while one cuVSLAM track takes ~0.27 wall s (~3.7 frames/s) on the shared loaded node; the pending RGB queue grew to its 64-frame cap, and draining it took ~17 wall s while health/TF timer callbacks were blocked. Sim time advanced during the drain while published pose stamps lagged >0.5 sim s, so `LocalizationHealth` marked LOST (0.5 s sim TTL) and TF refresh aged out (0.40 s sim), causing Nav2 TF failures and recovery cycling. Replay at rate 0.5 arrived slower (2.25 frames/s wall), so the queue never built up and the replay gates were unaffected. Ablation-like evidence: pose-graph shared state stayed consistent (`pg_pending 0`, `pg_rej 0`); loss was adapter frame-queue latency under shared-node live load.
 - **Fix:** Bounded pending RGB queue to freshest **4** frames (`max_pending_rgb_frames`, dropped stale frames counted in `rgb_drop`) and process **at most one tracked frame per timer callback** so health/TF timers stay responsive; in replay-paced streams every frame still processes with 0 drops. Added `navsimu_ws/src/navsimu_explorer/test/test_adapter_queue.py` (2 regression tests: live backlog keeps freshest 4 with bounded drops and 1 frame/tick; replay-paced 10 frames all processed, 0 drops, max gap <0.05 s). Config assertion added; **115 pytest pass**, compileall/YAML clean.
 - **Next step / retest ID:** TEST-0090 — relaunch one live non-headless diagnostic seed 11 (`posegraph-diag2`) with same frozen tuneC config and fresh tag; if it tracks and passes, run sequential seeds 11/22/33.
+
+### TEST-0090 — Live diagnostic seed 11 (`posegraph-diag2`) failed; unmasks pending-timeout LOST latch and live VO excursion
+
+- **Date (UTC):** 2026-12-27 07:12–08:04 (run), 08:04–08:20 (analysis/fix)
+- **Result:** FAIL (live diagnostic; not acceptance)
+- **Commit:** 11b3feb (queue fix) + pending-timeout fix (this test)
+- **Host:** non-headless GUI via `scripts/cluster/run_acceptance_gui.sh` on `jiit-gpu01` GPU 1, DISPLAY :16.0, ROS domain 91, partition `navsimu_gui_pgdiag2`, RTF cap 0.15, shared node load ~60–70 with heavy external jobs.
+- **Plan area / phase:** Task 5 step 1 live diagnostic seed 11, frozen tuneC pose graph.
+- **Command / check:** `CUDA_VISIBLE_DEVICES=1 SEEDS="11" RUN_TAG=posegraph-diag2 TIME_LIMIT=1800 TIMEOUT_S=20000 NAVSIMU_ROS_DOMAIN_ID=91 NAVSIMU_GZ_PARTITION=navsimu_gui_pgdiag2 scripts/cluster/run_acceptance_gui.sh`; evaluated `summary.json`/`report.json`, trajectory vs GT, adapter diagnostics.
+- **Expected:** Live non-headless seed 11 tracks contiguously and explores to pass coverage ≥0.95 and ATE ≤0.25 m.
+- **Actual:**
+  - Run safely terminated **FAILED_SAFE** at `sim_duration_s=460.599`; **coverage 0.50717** (<0.95); **ATE RMSE 1.165873 m** (>0.25); 0 collisions; both maps saved; `map.png` and `replay.mp4` generated; `tracking_losses=1` in summary; path 130.861 m.
+  - Queue fix worked as intended: only **1 localization loss** (the terminal pending-timeout event), no initial loss cascade; adapter processed 9,000 pairs by end (≈19.5 frames/sim, 4,935/13,936 RGB frames dropped by the freshest-4 queue under live RTF and shared GPU load); `max_img_gap=1.245 s` (startup only); optimizer 22–27 ms at 440 nodes; wheel 21,931 / 0 invalid / 0 late.
+  - At **t=383.76**: pose graph rejected newest candidate reason `pending_timeout`, residual `pending_xy=0.283 m` (inside the 0.75 m bound), but old logic immediately set `untrusted=1` → `TRACKING -> LOST`; mission waited for recovery and ended safely at t=460.
+  - **Pose error vs GT (adapter vo/map):** 0–54 s ≈0.00–0.28 m; raw SLAM jump at t=59.07 (5.17 m/s); VO/map excursion grows to **1.7–1.9 m** around t=88–224 s, recovers to **0.34–0.40 m** by t=344–394 s; trajectory frozen after LOST. VO and map errors track closely, so the excursion is in cuVSLAM raw odometry/SLAM behavior, not the smoother; live camera processing was only ~19.5 frames/sim due GPU throughput vs replay rate-0.5 processing all ~30.3 frames/sim.
+- **Evidence:** `runs/acceptance-posegraph-diag2/runs/acceptance-20261227T071205Z-seed11/{summary.json,report.json,trajectory.csv,ground_truth.csv,launch.log,map.png,replay.mp4}`; `runs/acceptance-posegraph-diag2-gui.stdout`; error windows computed from trajectory vs GT; adapter `pending_timeout`/untrusted lines at t=382.5–383.8.
+- **Cause / diagnosis:**
+  1. **Smoother bug:** `_maybe_reject_if_inconsistent` treated any residual pending correction after a timeout as “still inconsistent”, even when the newest SLAM candidate had been dropped and the remaining 0.283 m was inside the 0.75 m bound and drainable at 0.15 m/s. This latched LOST while the graph was already recovering (innovations fell from 0.098 m to 0.001 m by t=399).
+  2. **Live localization excursion:** separate from the smoother latch, cuVSLAM VO/SLAM warped ~1.9 m mid-run after a t=59 raw SLAM jump; the pose graph followed it (tuneC trusts VO/SLAM, wheel sigma 0.05), then recovered. This must be reproduced/tuned on the development bag at live-like frame timing before another live run.
+- **Fix:** Pending timeout now:
+  - if residual pending still exceeds `max_pending_xy_m` (0.75 m) → untrusted;
+  - if newest candidate was rejected and residual pending is inside the bound → clear/restart the pending drain window so the limiter can converge;
+  - if no candidate can be rejected and the correction still has not drained within the timeout → untrusted.
+  Added regression test `test_pending_timeout_rejecting_newest_candidate_restarts_drain_window`; **116 pytests pass**, compileall clean. No gate changes.
+- **Next step / retest ID:** TEST-0091 — development-bag replay at rate **1.0** (same wall arrival/sim rate as live RTF 0.15: ~4.5 frames/s wall, ~0.149 sim/wall) with frozen tuneC and default weights, using the new queue cap; compare VO/map error, frame drops, accepted/rejected SLAM, limiter/untrusted. If live-like frame delivery explains the excursion, tune a robust config on the dev bag at rate 1.0 and freeze; then rerun one live diagnostic seed.
 
