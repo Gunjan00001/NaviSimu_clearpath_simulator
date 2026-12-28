@@ -83,16 +83,19 @@ class PoseGraphConfig:
 
     node_spacing_m: float = 0.5
     node_max_dt_s: float = 1.0
-    # Production weights (TEST-0109 revert to TEST-0097 defaults): trust
-    # relative wheel translation and planar gyro yaw strongly over cuVSLAM VO
-    # so live VO yaw-offset drift / drop glitches cannot steer the graph
-    # (TEST-0104/0106 asymmetric VO .03 + wheel .05 followed VO drift and
-    # locked out correct raw SLAM; TEST-0109 same with drops). Default weights
-    # passed full new-bag replay ATE 0.1152 m (TEST-0087), live-rate segment
-    # ATE 0.088 m vs tuneC 0.136 m (TEST-0091), and held live map ~0.1 m
-    # through raw VO/SLAM glitches (TEST-0100).
-    sigma_vo_xy: float = 0.05
-    sigma_vo_yaw: float = 0.02
+    # Production weights (TEST-0113/0114): trust relative wheel translation
+    # and planar gyro yaw strongly over cuVSLAM VO. Clean-phase live and
+    # dev-bag evidence: wheel body increments + gyro yaw dead-reckoning gives
+    # ATE 0.28 m over the full dev bag; default sigma VO .05 leaked 1% of
+    # corrupted VO direction after contention (VO displacement direction
+    # rotated -40..-65 deg while step-length ratio stayed 1.00 in TEST-0113),
+    # drifting the map 1.65 m once raw SLAM locked out. VO sigma xy .15 /
+    # yaw .04 reduces VO variance share to ~0.1% translation / ~1.5% yaw so
+    # corrupted VO cannot steer the graph, while keeping the required VO
+    # relative factor in the graph. Wheel .005, gyro .005, SLAM .10/.05 and
+    # all gates/limiter/pending bounds unchanged.
+    sigma_vo_xy: float = 0.15
+    sigma_vo_yaw: float = 0.04
     sigma_wheel_xy: float = 0.005
     sigma_wheel_yaw: float = 0.005
     sigma_gyro_yaw: float = 0.005

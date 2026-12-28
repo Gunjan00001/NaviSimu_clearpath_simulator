@@ -84,21 +84,22 @@ cuvslam_adapter:
     # approved 2026-12-26, enabled after Task 4 replay proof TEST-0084/0087/0088).
     # Inputs are relative VO/wheel/gyro factors and gated cuVSLAM SLAM pose
     # candidates only; never GT/reference/scan data.
-    # Production weights (TEST-0109 revert to validated TEST-0097 defaults):
-    # trust relative wheel translation and planar gyro yaw strongly over
-    # cuVSLAM VO so live VO yaw-offset drift / drop glitches cannot steer the
-    # graph (TEST-0104/0106/0109 asymmetric VO .03 + wheel .05 followed VO
-    # drift and locked out correct raw SLAM). Defaults passed full new-bag
-    # replay ATE 0.1152 m (TEST-0087), live-rate segment ATE 0.088 m vs tuneC
-    # 0.136 m (TEST-0091), and held live map ~0.1 m through raw VO/SLAM
-    # glitches (TEST-0100). Gated SLAM .10/.05 unchanged; gate 0.30 m /
-    # 0.10 rad and limiter/pending bounds unchanged.
+    # Production weights (TEST-0113/0114): trust relative wheel translation
+    # and planar gyro yaw strongly over cuVSLAM VO. Clean-phase live and
+    # dev-bag evidence: wheel body increments + gyro yaw dead-reckoning gives
+    # ATE 0.28 m over the full dev bag; default sigma VO .05 leaked 1% of
+    # corrupted VO direction after contention (TEST-0113: VO displacement
+    # direction rotated -40..-65 deg while step-length ratio stayed 1.00),
+    # drifting the map 1.65 m once raw SLAM locked out. VO sigma xy .15 /
+    # yaw .04 reduces VO share to ~0.1% translation / ~1.5% yaw while keeping
+    # the required VO relative factor. Wheel .005, gyro .005, gated SLAM
+    # .10/.05, gates 0.30 m / 0.10 rad, limiter/pending bounds unchanged.
     wheel_odom_topic: /navsimu/wheel_odom
     pose_graph_enabled: true
     pose_graph_node_spacing_m: 0.5
     pose_graph_node_max_dt_s: 1.0
-    pose_graph_sigma_vo_xy: 0.05
-    pose_graph_sigma_vo_yaw: 0.02
+    pose_graph_sigma_vo_xy: 0.15
+    pose_graph_sigma_vo_yaw: 0.04
     pose_graph_sigma_wheel_xy: 0.005
     pose_graph_sigma_wheel_yaw: 0.005
     pose_graph_sigma_gyro_yaw: 0.005

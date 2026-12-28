@@ -257,8 +257,8 @@ class CuVSLAMAdapter(Node):
             'pose_graph_enabled': True,
             'pose_graph_node_spacing_m': 0.5,
             'pose_graph_node_max_dt_s': 1.0,
-            'pose_graph_sigma_vo_xy': 0.05,
-            'pose_graph_sigma_vo_yaw': 0.02,
+            'pose_graph_sigma_vo_xy': 0.15,
+            'pose_graph_sigma_vo_yaw': 0.04,
             'pose_graph_sigma_wheel_xy': 0.005,
             'pose_graph_sigma_wheel_yaw': 0.005,
             'pose_graph_sigma_gyro_yaw': 0.005,
@@ -409,6 +409,10 @@ class CuVSLAMAdapter(Node):
             'rgb_rx': 0, 'depth_rx': 0, 'depth_drop': 0, 'pairs': 0, 'rgb_drop': 0,
             'rgb_skip': 0,
             'odom_ms_sum': 0.0, 'slam_ms_sum': 0.0, 'frame_ms_sum': 0.0, 'timed_frames': 0,
+            'odom_ms_max': 0.0, 'slam_ms_max': 0.0, 'frame_ms_max': 0.0,
+            'frame_gap_ms_max': 0.0, 'rgb_stamp_gap_s_max': 0.0,
+            'last_rgb_stamp_ns': None, 'last_frame_wall_end': None,
+            'last_vo_yaw': None, 'last_map_yaw': None,
             'imu_rx': 0, 'imu_sent': 0, 'imu_late': 0, 'track_none': 0,
             'imu_wait_timeouts': 0,
             'last_pair_ns': None, 'last_imu_ns': None,
@@ -719,6 +723,12 @@ class CuVSLAMAdapter(Node):
         if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
             return
         self._diag['rgb_rx'] += 1
+        last_rx_ns = self._diag['last_rgb_stamp_ns']
+        if last_rx_ns is not None:
+            rx_gap_s = (stamp_ns - int(last_rx_ns)) * 1e-9
+            if rx_gap_s > self._diag['rgb_stamp_gap_s_max']:
+                self._diag['rgb_stamp_gap_s_max'] = rx_gap_s
+        self._diag['last_rgb_stamp_ns'] = int(stamp_ns)
         # Deterministic decimation before image conversion/tracking (see
         # rgb_stride default comment). Skipped frames are intentional, not
         # backpressure drops, and keep the processed stream perfectly regular.
@@ -836,12 +846,36 @@ class CuVSLAMAdapter(Node):
                     f"pg_untrusted={int(self._smoother.untrusted)} "
                     f"timing_ms=(odom={d['odom_ms_sum'] / max(1, d['timed_frames']):.1f} "
                     f"slam={d['slam_ms_sum'] / max(1, d['timed_frames']):.1f} "
-                    f"frame={d['frame_ms_sum'] / max(1, d['timed_frames']):.1f})"
+                    f"frame={d['frame_ms_sum'] / max(1, d['timed_frames']):.1f}) "
+                    f"window_max=(odom_ms={d['odom_ms_max']:.1f} "
+                    f"slam_ms={d['slam_ms_max']:.1f} frame_ms={d['frame_ms_max']:.1f} "
+                    f"wall_gap_ms={d['frame_gap_ms_max']:.0f} "
+                    f"rgb_gap_s={d['rgb_stamp_gap_s_max']:.3f}) "
+                    f"vo_yaw={d['last_vo_yaw']} map_yaw={d['last_map_yaw']}"
                 )
+                # Reset per-window timing maxima/averages at each periodic log
+                # so contention stalls are attributed to the window where they
+                # occurred instead of being diluted over the whole run.
+                for _k in ('odom_ms_sum', 'slam_ms_sum', 'frame_ms_sum'):
+                    d[_k] = 0.0
+                for _k in ('timed_frames', 'odom_ms_max', 'slam_ms_max',
+                           'frame_ms_max', 'frame_gap_ms_max', 'rgb_stamp_gap_s_max'):
+                    d[_k] = 0.0 if isinstance(d[_k], float) else 0
         self._pending_rgb = remaining[-self.max_pending_rgb_frames:]
 
     def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
         assert self._odom is not None and self._T_base_from_cam is not None
+        t_entry_wall = time.perf_counter()
+        last_wall = self._diag['last_frame_wall_end']
+        if last_wall is not None:
+            wall_gap_ms = (t_entry_wall - float(last_wall)) * 1000.0
+            if wall_gap_ms > self._diag['frame_gap_ms_max']:
+                self._diag['frame_gap_ms_max'] = wall_gap_ms
+            if wall_gap_ms > 1500.0:
+                self.get_logger().warn(
+                    f'tracking callback gap {wall_gap_ms:.0f} ms wall before '
+                    f't={_stamp_seconds(stamp_msg):.2f}'
+                )
         if self.use_imu:
             self._flush_imu(stamp_ns)
         else:
@@ -893,7 +927,10 @@ class CuVSLAMAdapter(Node):
                 )
             else:
                 odom_est = self._odom.track(stamp_ns, [rgb], depths=[depth_mm])
-            self._diag['odom_ms_sum'] += (time.perf_counter() - t_odom0) * 1000.0
+            odom_ms = (time.perf_counter() - t_odom0) * 1000.0
+            self._diag['odom_ms_sum'] += odom_ms
+            if odom_ms > self._diag['odom_ms_max']:
+                self._diag['odom_ms_max'] = odom_ms
         except Exception as exc:  # pragma: no cover - runtime only
             self.get_logger().warn(f'cuVSLAM track failed: {exc}', throttle_duration_sec=2.0)
             return
@@ -979,7 +1016,10 @@ class CuVSLAMAdapter(Node):
                 t_slam0 = time.perf_counter()
                 self._slam.track(self._odom.get_state(), None)
                 slam_pose = self._slam.get_pose()
-                self._diag['slam_ms_sum'] += (time.perf_counter() - t_slam0) * 1000.0
+                slam_ms = (time.perf_counter() - t_slam0) * 1000.0
+                self._diag['slam_ms_sum'] += slam_ms
+                if slam_ms > self._diag['slam_ms_max']:
+                    self._diag['slam_ms_max'] = slam_ms
             except Exception as exc:  # pragma: no cover - runtime only
                 self._diag['slam_track_errors'] += 1
                 self.get_logger().warn(f'cuVSLAM SLAM track failed: {exc}', throttle_duration_sec=2.0)
@@ -1080,6 +1120,12 @@ class CuVSLAMAdapter(Node):
         map_xy = (float(t_map_base[0, 3]), float(t_map_base[1, 3]))
         d['last_vo_xy'] = (round(vo_xy[0], 3), round(vo_xy[1], 3))
         d['last_map_xy'] = (round(map_xy[0], 3), round(map_xy[1], 3))
+        d['last_vo_yaw'] = round(
+            math.atan2(float(t_odom_base[1, 0]), float(t_odom_base[0, 0])), 4
+        )
+        d['last_map_yaw'] = round(
+            math.atan2(float(t_map_base[1, 0]), float(t_map_base[0, 0])), 4
+        )
         prev_pose = self._prev_diag_pose
         if prev_pose is not None:
             dt_pose = (stamp_ns - prev_pose[0]) * 1e-9
@@ -1162,8 +1208,12 @@ class CuVSLAMAdapter(Node):
         self.odom_pub.publish(odom_msg)
 
         self.health.mark_pose(stamp_s)
-        self._diag['frame_ms_sum'] += (time.perf_counter() - t_frame0) * 1000.0
+        frame_ms = (time.perf_counter() - t_frame0) * 1000.0
+        self._diag['frame_ms_sum'] += frame_ms
+        if frame_ms > self._diag['frame_ms_max']:
+            self._diag['frame_ms_max'] = frame_ms
         self._diag['timed_frames'] += 1
+        self._diag['last_frame_wall_end'] = time.perf_counter()
 
     def _on_tf_refresh(self) -> None:
         """Re-stamp the latest pose transforms at the current sim time.

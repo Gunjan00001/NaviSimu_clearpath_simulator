@@ -40,6 +40,7 @@ def _bare_adapter(max_pending: int = 4):
     a._diag = {
         'rgb_rx': 0, 'depth_rx': 0, 'rgb_drop': 0, 'rgb_skip': 0, 'depth_drop': 0,
         'pairs': 0, 'last_pair_ns': None, 'max_img_gap_s': 0.0,
+        'last_rgb_stamp_ns': None, 'rgb_stamp_gap_s_max': 0.0,
     }
     processed = []
 

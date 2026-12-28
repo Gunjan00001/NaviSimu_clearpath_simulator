@@ -527,3 +527,32 @@ def test_untrusted_recovers_after_pending_returns_within_bound():
     # Limiter never exceeded the configured per-frame bound throughout.
     assert sm.last_correction_step_xy <= 0.15 / 30.0 + 1e-9
 
+def test_corrupted_vo_direction_cannot_steer_wheel_gyro_graph():
+    # TEST-0113 live: after shared-node contention cuVSLAM VO displacement
+    # direction rotated -40..-65 deg relative to GT while step-length ratio
+    # stayed 1.00; with VO sigma .05 (1% translation weight share) the graph
+    # drifted ~1.65 m once raw SLAM was gated out. With production sigma
+    # .15/.04 the required VO factor remains but its weight share (~0.1%)
+    # must keep a straight wheel+gyro chain accurate.
+    cfg = PoseGraphConfig()
+    assert cfg.sigma_vo_xy == 0.15 and cfg.sigma_vo_yaw == 0.04
+    sm = PlanarPoseGraphSmoother(cfg)
+    phi = math.radians(40.0)
+    step_true = 0.5
+    step_vo = Pose2D(step_true * math.cos(phi), step_true * math.sin(phi), 0.0)
+    true_poses = [Pose2D(step_true * i, 0.0, 0.0) for i in range(201)]
+    vo_poses = [Pose2D(0.0, 0.0, 0.0)]
+    for _ in range(200):
+        vo_poses.append(compose_pose(vo_poses[-1], step_vo))
+    for i in range(201):
+        sm.add_node(0.5 * i, vo_poses[i], wheel_pose=true_poses[i],
+                    gyro_yaw_delta=0.0, slam_candidate=None)
+    sm.optimize()
+    errs = [
+        math.hypot(p.x - t.x, p.y - t.y)
+        for p, t in zip(sm.poses, true_poses)
+    ]
+    # Old sigma .05 gave ~0.64 m lateral drift over 100 m.
+    assert max(errs) < 0.12, f'corrupted VO leaked too much: max err {max(errs):.3f} m'
+    assert math.sqrt(sum(e * e for e in errs) / len(errs)) < 0.08
+

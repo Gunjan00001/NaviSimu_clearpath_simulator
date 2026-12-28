@@ -196,8 +196,8 @@ def test_cuvslam_pose_graph_parameters_parse_and_disabled_until_replay():
     assert params["wheel_odom_topic"] == "/navsimu/wheel_odom"
     assert params["pose_graph_node_spacing_m"] == 0.5
     assert params["pose_graph_node_max_dt_s"] == 1.0
-    assert params["pose_graph_sigma_vo_xy"] == 0.05
-    assert params["pose_graph_sigma_vo_yaw"] == 0.02
+    assert params["pose_graph_sigma_vo_xy"] == 0.15
+    assert params["pose_graph_sigma_vo_yaw"] == 0.04
     assert params["pose_graph_sigma_wheel_xy"] == 0.005
     assert params["pose_graph_sigma_wheel_yaw"] == 0.005
     assert params["pose_graph_sigma_gyro_yaw"] == 0.005
