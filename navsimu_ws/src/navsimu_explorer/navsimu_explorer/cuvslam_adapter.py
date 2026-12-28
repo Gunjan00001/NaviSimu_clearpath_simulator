@@ -236,18 +236,19 @@ class CuVSLAMAdapter(Node):
             'tf_refresh_period_s': 0.02,
             'tf_refresh_max_age_s': 0.40,
             # Planar pose-graph smoother (docs/plan-localization-pose-graph.md).
-            # Enabled after Task 4 full replay proof (TEST-0084/0087/0088);
-            # frozen tuneC sigmas. Only relative VO/wheel/gyro factors and gated
-            # cuVSLAM SLAM-pose candidates are inputs (never GT/reference/scan).
+            # Enabled after Task 4 proof; production weights restored to trust
+            # accurate relative wheel/gyro strongly (TEST-0096/0097). Only
+            # relative VO/wheel/gyro factors and gated cuVSLAM SLAM-pose
+            # candidates are inputs (never GT/reference/scan).
             'wheel_odom_topic': '/navsimu/wheel_odom',
             'pose_graph_enabled': True,
             'pose_graph_node_spacing_m': 0.5,
             'pose_graph_node_max_dt_s': 1.0,
-            'pose_graph_sigma_vo_xy': 0.03,
-            'pose_graph_sigma_vo_yaw': 0.015,
-            'pose_graph_sigma_wheel_xy': 0.05,
-            'pose_graph_sigma_wheel_yaw': 0.03,
-            'pose_graph_sigma_gyro_yaw': 0.03,
+            'pose_graph_sigma_vo_xy': 0.05,
+            'pose_graph_sigma_vo_yaw': 0.02,
+            'pose_graph_sigma_wheel_xy': 0.005,
+            'pose_graph_sigma_wheel_yaw': 0.005,
+            'pose_graph_sigma_gyro_yaw': 0.005,
             'pose_graph_sigma_slam_xy': 0.10,
             'pose_graph_sigma_slam_yaw': 0.05,
             'pose_graph_slam_accept_xy_m': 0.30,

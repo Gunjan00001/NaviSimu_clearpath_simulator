@@ -73,18 +73,20 @@ cuvslam_adapter:
     # approved 2026-12-26, enabled after Task 4 replay proof TEST-0084/0087/0088).
     # Inputs are relative VO/wheel/gyro factors and gated cuVSLAM SLAM pose
     # candidates only; never GT/reference/scan data.
-    # tuneC frozen sigmas: full new-bag replay ATE 0.1185 m (baseline 0.2083 m),
-    # old-bag held-out (wheel absent) ATE 0.1210 m; limiter max steps 0.00495,
-    # 0 pending/untrusted, 0 RGB drops. Gate 0.30 m / 0.10 rad unchanged.
+    # Production weights (TEST-0096/0097): strong relative wheel + gyro trust
+    # prevents live cuVSLAM VO glitches from steering the graph; default
+    # sigmas passed full new-bag replay ATE 0.1152 m (TEST-0087) and live-rate
+    # segment replay ATE 0.088 m (TEST-0091) vs tuneC 0.136 m. Gate 0.30 m /
+    # 0.10 rad and limiter/pending bounds unchanged.
     wheel_odom_topic: /navsimu/wheel_odom
     pose_graph_enabled: true
     pose_graph_node_spacing_m: 0.5
     pose_graph_node_max_dt_s: 1.0
-    pose_graph_sigma_vo_xy: 0.03
-    pose_graph_sigma_vo_yaw: 0.015
-    pose_graph_sigma_wheel_xy: 0.05
-    pose_graph_sigma_wheel_yaw: 0.03
-    pose_graph_sigma_gyro_yaw: 0.03
+    pose_graph_sigma_vo_xy: 0.05
+    pose_graph_sigma_vo_yaw: 0.02
+    pose_graph_sigma_wheel_xy: 0.005
+    pose_graph_sigma_wheel_yaw: 0.005
+    pose_graph_sigma_gyro_yaw: 0.005
     pose_graph_sigma_slam_xy: 0.10
     pose_graph_sigma_slam_yaw: 0.05
     pose_graph_slam_accept_xy_m: 0.30

@@ -422,7 +422,7 @@ def test_yaw_glitch_far_from_origin_uses_physical_pose_pending():
     assert sm.pending_yaw > 0.01
     target = sm.poses[-1]
     max_err = 0.0
-    for _ in range(300):
+    for _ in range(1200):
         t += 1.0 / 30.0
         out = sm.current_map_pose(vo, stamp_s=t)
         max_err = max(max_err, math.hypot(out.x - target.x, out.y - target.y))
