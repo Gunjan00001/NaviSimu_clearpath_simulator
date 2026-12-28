@@ -84,20 +84,23 @@ cuvslam_adapter:
     # approved 2026-12-26, enabled after Task 4 replay proof TEST-0084/0087/0088).
     # Inputs are relative VO/wheel/gyro factors and gated cuVSLAM SLAM pose
     # candidates only; never GT/reference/scan data.
-    # Production weights (TEST-0104/0105, derived from dev-bag sensor
-    # characterization): trust VO translation (cm-accurate live when full-rate),
-    # trust planar gyro yaw very strongly (dev gyro scale 1.0027, corr 0.9998),
-    # keep wheel translation/yaw as moderate relative constraints (dev wheel
-    # drifts ~1.9 m / -0.30 rad late). Gated SLAM .10/.05 unchanged; gate 0.30 m
-    # / 0.10 rad and limiter/pending bounds unchanged.
+    # Production weights (TEST-0109 revert to validated TEST-0097 defaults):
+    # trust relative wheel translation and planar gyro yaw strongly over
+    # cuVSLAM VO so live VO yaw-offset drift / drop glitches cannot steer the
+    # graph (TEST-0104/0106/0109 asymmetric VO .03 + wheel .05 followed VO
+    # drift and locked out correct raw SLAM). Defaults passed full new-bag
+    # replay ATE 0.1152 m (TEST-0087), live-rate segment ATE 0.088 m vs tuneC
+    # 0.136 m (TEST-0091), and held live map ~0.1 m through raw VO/SLAM
+    # glitches (TEST-0100). Gated SLAM .10/.05 unchanged; gate 0.30 m /
+    # 0.10 rad and limiter/pending bounds unchanged.
     wheel_odom_topic: /navsimu/wheel_odom
     pose_graph_enabled: true
     pose_graph_node_spacing_m: 0.5
     pose_graph_node_max_dt_s: 1.0
-    pose_graph_sigma_vo_xy: 0.03
+    pose_graph_sigma_vo_xy: 0.05
     pose_graph_sigma_vo_yaw: 0.02
-    pose_graph_sigma_wheel_xy: 0.05
-    pose_graph_sigma_wheel_yaw: 0.05
+    pose_graph_sigma_wheel_xy: 0.005
+    pose_graph_sigma_wheel_yaw: 0.005
     pose_graph_sigma_gyro_yaw: 0.005
     pose_graph_sigma_slam_xy: 0.10
     pose_graph_sigma_slam_yaw: 0.05

@@ -434,3 +434,56 @@ def test_yaw_glitch_far_from_origin_uses_physical_pose_pending():
     # during the correction drain (no rotation lever-arm excursion).
     assert max_err < 0.25
 
+def test_pending_timeout_keeps_old_anchor_when_no_recent_candidate():
+    # Regression for TEST-0109 live: a persistent small pending correction from
+    # VO jitter / limiter lag must not pop an old accepted SLAM anchor that
+    # predates the pending window (harmless-looking pops deleted good history).
+    cfg = PoseGraphConfig(
+        sigma_vo_xy=0.05, sigma_vo_yaw=0.02,
+        sigma_wheel_xy=0.005, sigma_wheel_yaw=0.005,
+        sigma_gyro_yaw=0.005, sigma_slam_xy=0.10, sigma_slam_yaw=0.05,
+        slam_accept_xy_m=0.30, slam_accept_yaw_rad=0.10,
+        max_pending_xy_m=0.75, max_pending_time_s=0.5,
+        correction_xy_rate_mps=0.15, correction_yaw_rate_radps=0.15,
+    )
+    sm = PlanarPoseGraphSmoother(cfg)
+    t = 0.0
+    # First 6 nodes with one accepted SLAM candidate at node 5.
+    for i in range(6):
+        vp = Pose2D(0.5 * i + 0.02 * i, 0.0, 0.0)
+        cand = Pose2D(0.5 * i, 0.0, 0.0) if i == 5 else None
+        sm.add_node(t, vp, slam_candidate=cand)
+        sm.optimize()
+        t += 0.25
+    assert len(sm.accepted_slam) == 1
+    # Drain the accepted 0.10 m correction completely (limiter 0.15 m/s).
+    vo_hold = Pose2D(0.5 * 5 + 0.02 * 5, 0.0, 0.0)
+    for _ in range(120):
+        t += 1.0 / 30.0
+        sm.current_map_pose(vo_hold, stamp_s=t)
+    assert sm.pending_xy < 1e-6
+    assert len(sm.accepted_slam) == 1
+    # Now a VO relative jump (no new SLAM candidate) starts a fresh pending
+    # window. Its 0.15 m correction cannot drain within the 0.5 s timeout.
+    vo_jump = Pose2D(vo_hold.x + 0.15, 0.0, 0.0)
+    sm.add_node(t + 0.25, vo_jump)
+    sm.optimize()
+    sm.current_map_pose(vo_jump, stamp_s=t + 0.25)
+    t_run = t + 0.25
+    for _ in range(25):
+        t_run += 1.0 / 30.0
+        sm.current_map_pose(vo_jump, stamp_s=t_run)
+    # The old SLAM anchor (stamp 1.25) is far older than the pending window
+    # (started at t+0.25 ~ 2.75): it must remain in the graph and not be
+    # reported as a rejected observation.
+    assert len(sm.accepted_slam) == 1
+    assert sm.factor_counts["slam"] == 1
+    assert not any(d.reason == "pending_timeout" for d in sm.rejected_slam)
+    assert not sm.untrusted
+    # The limiter keeps draining the bounded correction.
+    for _ in range(120):
+        t_run += 1.0 / 30.0
+        sm.current_map_pose(vo_jump, stamp_s=t_run)
+    assert sm.pending_xy < 1e-6
+    assert not sm.untrusted
+

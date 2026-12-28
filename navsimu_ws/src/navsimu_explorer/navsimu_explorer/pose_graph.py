@@ -83,17 +83,18 @@ class PoseGraphConfig:
 
     node_spacing_m: float = 0.5
     node_max_dt_s: float = 1.0
-    # Production weights (TEST-0104/0105): development-bag sensor
-    # characterization found planar IMU gyro-z yaw accurate (scale 1.0027,
-    # corr 0.9998), wheel odometry translation/yaw drifting (~1.9 m / -0.30 rad
-    # late) and cuVSLAM VO mostly cm-accurate with rare yaw glitches, while raw
-    # SLAM candidates need gating. Trust VO translation, trust gyro yaw very
-    # strongly, keep wheel as a moderate relative constraint (not absolute
-    # authority): VO xy .03, VO yaw .02, wheel .05/.05, gyro .005.
-    sigma_vo_xy: float = 0.03
+    # Production weights (TEST-0109 revert to TEST-0097 defaults): trust
+    # relative wheel translation and planar gyro yaw strongly over cuVSLAM VO
+    # so live VO yaw-offset drift / drop glitches cannot steer the graph
+    # (TEST-0104/0106 asymmetric VO .03 + wheel .05 followed VO drift and
+    # locked out correct raw SLAM; TEST-0109 same with drops). Default weights
+    # passed full new-bag replay ATE 0.1152 m (TEST-0087), live-rate segment
+    # ATE 0.088 m vs tuneC 0.136 m (TEST-0091), and held live map ~0.1 m
+    # through raw VO/SLAM glitches (TEST-0100).
+    sigma_vo_xy: float = 0.05
     sigma_vo_yaw: float = 0.02
-    sigma_wheel_xy: float = 0.05
-    sigma_wheel_yaw: float = 0.05
+    sigma_wheel_xy: float = 0.005
+    sigma_wheel_yaw: float = 0.005
     sigma_gyro_yaw: float = 0.005
     sigma_slam_xy: float = 0.10
     sigma_slam_yaw: float = 0.05
@@ -640,7 +641,18 @@ class PlanarPoseGraphSmoother:
         if too_far or timed_out:
             reason = "pending_limit" if too_far else "pending_timeout"
             self._reject_reason = reason
-            rejected = self._reject_newest_slam(reason)
+            # Only reject the newest accepted SLAM factor when it belongs to
+            # this pending window (accepted at/after the window started, with
+            # 0.5 s grace for node creation just before the frame output).
+            # Popping an old anchor that predates the pending correction cannot
+            # fix the current inconsistency and deletes useful map history
+            # (TEST-0109 live: periodic pending_timeout popped anchors 50-70 s
+            # old while pending_xy stayed tiny under VO jitter/limiter lag).
+            recent_edge = bool(self._slam_edges) and (
+                self._pending_since_s is not None
+                and self._slam_edges[-1].stamp_s >= self._pending_since_s - 0.5
+            )
+            rejected = self._reject_newest_slam(reason) if recent_edge else False
             desired = self._current_desired(odom_pose)
             pending_xy, pending_yaw = self._set_pending(odom_pose, desired)
             if pending_xy > cfg.max_pending_xy_m + 1e-12:
@@ -649,21 +661,14 @@ class PlanarPoseGraphSmoother:
                 self.untrusted = True
             elif pending_xy <= 1e-9 and pending_yaw <= 1e-9:
                 self._pending_since_s = None
-            elif rejected:
-                # The newest SLAM candidate was removed and the remaining
-                # correction is inside the hard bound; restart its drain
-                # window so the rate limiter can finish converging instead of
-                # latching LOST on the first timeout (live TEST-0090: raw SLAM
-                # jump left 0.28 m pending inside the 0.75 m limit after the
-                # newest candidate was rejected, and immediate LOST aborted a
-                # recovering run). If the next window still does not drain,
-                # the next timeout rejects the next newest factor; once no
-                # factor remains, continued non-drain marks untrusted.
+            else:
+                # Either the newest SLAM candidate was removed (live TEST-0090:
+                # raw SLAM jump left 0.28 m pending inside the 0.75 m limit;
+                # restart the drain window instead of latching LOST on the
+                # first timeout), or no recent candidate can be blamed and the
+                # correction is still inside the hard bound (limiter lag under
+                # VO jitter): keep draining rather than deleting old anchors.
                 self._pending_since_s = stamp_s
-            elif elapsed > cfg.max_pending_time_s + 1e-12:
-                # No SLAM factor to reject and the correction has still not
-                # drained within the pending timeout: inconsistent state.
-                self.untrusted = True
 
     def current_map_pose(self, odom_pose: Pose2D, stamp_s: float | None = None) -> Pose2D:
         """Return the smoothed map pose for the current frame with a rate limiter."""
