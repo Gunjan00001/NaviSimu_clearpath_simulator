@@ -29,7 +29,7 @@ _Last updated: 2026-12-28_
 | Result | Count |
 |---|---|
 | PASS | 34 |
-| FAIL | 63 |
+| FAIL | 65 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -49,6 +49,8 @@ _Last updated: 2026-12-28_
 | TEST-0099 | 2026-12-28 | 892a7b7 | login node Pixi env + live evidence review (TEST-0078) | cuVSLAM Odometry async_sba mode selection for live RTF 0.15 | `pixi run python -m pytest -q`; compare TEST-0078 vs TEST-0096/0098 live logs | PASS (local config/tests: restored `async_sba: false` with `slam_sync_mode: false` and default pose-graph weights; 119 tests pass, compile clean; TEST-0078 async_sba=false live processed 57,300/57,302 RGB frames, 2 drops, max_img_gap 0.594 s, 0 VO jumps, 0.98 m/s VO; its only failure was a late raw SLAM false closure now gated by pose graph; live diag5 launched on GPU 5 as TEST-0100) |
 | TEST-0100 | 2026-12-28 | 892a7b7 | non-headless GUI `run_acceptance_gui.sh` on `jiit-gpu01` GPU 5, domain 91 (`mount-post-diag5`) | Live diagnostic seed 11 with async_sba=false + default weights + queue cap4 / one-frame-per-tick | `CUDA_VISIBLE_DEVICES=5 SEEDS="11" RUN_TAG=mount-post-diag5 TIME_LIMIT=1800 TIMEOUT_S=20000 ...` | FAIL (FAILED_SAFE t=1001.7 s: coverage 0.765111, ATE 0.098807 PASS, 0 collisions, maps+artifacts OK; excellent map to t~880 s ATE 0.1 m via default weights/async_sba=false; one-frame-per-0.02 s-timer quantization dropped 11% frames (3,310/30,012) and caused brief losses at t833–888 + raw VO yaw glitch ~0.6 rad/pending_yaw 0.622 at t888; pending_limit .756 m >0.75 at t884.7 with no recent accepted candidate → LOST; 849 stale-edge pending_limit pops; fix batch drain `c84f5de`, 119 tests) |
 | TEST-0101 | 2026-12-28 | c84f5de | login node Pixi env | Adapter RGB queue throughput fix after TEST-0098/0100 evidence | `pixi run python -m pytest -q`; compare TEST-0078 full-frame live behavior | PASS (local queue tests + full suite: restored bounded **batch** drain of queued RGB frames per timer callback (cap 4 kept) instead of one frame per 0.02 s sim timer; removes timer-grid quantization that dropped 11–50% frames and drove cuVSLAM glitches; updated regression test asserts 4-frame batch drains in one callback, cap bounds drops; 119 tests pass, compile clean; live diag6 launched as TEST-0102) |
+| TEST-0102 | 2026-12-28 | c84f5de | non-headless GPU throughput probes on `jiit-gpu01` (GPU 5/3/1/7), login-canceled runs | Post-TEST-0100 GPU selection probes with bounded batch drain | `CUDA_VISIBLE_DEVICES={5,3,1,7} SEEDS="11" TIME_LIMIT=1800` short probes (`mount-post-diag6/7/8/9`) | FAIL (diagnostic probes aborted on slow GPUs: GPU5 diag6 86/686 RGB drops=12.5% at pairs=600; GPU3 diag7 195/495 drops=39% at pairs=300; GPU1 diag8 233/536 drops=43% at pairs=300; GPU7 diag9 9/910 drops=0.99% at pairs=900, service matched full 30 Hz arrival → kept running as TEST-0104) |
+| TEST-0103 | 2026-12-28 | c84f5de? no—892a7b7/c84f5de process | direct bwrap replay on `jiit-gpu01` GPU 7 (domain 94) | Held-out oldbag default-weight replay at rate 1.0 | `run_replay_case_gpu.pbs` direct (`oldbag-default-rate1`, old 44 GiB bag, rate 1.0, start-offset 54, timeout 12000, async_sba=false? process running 892a7b7/c84f5de? launched 06:40 with default sigmas + async_sba=true pre-switch) | FAIL (REPLAY_NOT_OK after 10,626 s: ATE 0.6332 m, max 2.49 m, tracking fraction 0.452, 7,297/59,199 RGB drops=12.3%, raw VO jump 1/raw SLAM jumps 30 max 16.39 m/s; accepted SLAM 0 / rejected 1915, 591 pending_limit pops, untrusted=true; contended rate-1.0 replay dropped frames → cuVSLAM glitches; needs rerun at full-frame replay rate/quiet GPU; not a graph-weights verdict) |
 | TEST-0001 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Task 1 / Task 2 — Phase 0 | Simulation bring-up, sensor contract, cuVSLAM tracking gate | BLOCKED |
 | TEST-0002 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Tasks 2–7 | Pure-logic unit checks (initial empty-workspace status) | NOT RUN |
 | TEST-0003 | 2026-12-22 | 4b91878 (code on `build/foundation`) | Windows authoring host (local `.venv`, not runtime) | Tasks 2, 3, 4-config, 5, 6-core, 7 | Pure-logic unit tests and static config checks | PASS |
@@ -1993,4 +1995,36 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `navsimu_ws/src/navsimu_explorer/navsimu_explorer/cuvslam_adapter.py`, `test/test_adapter_queue.py`; test output in session; `runs/acceptance-mount-post-diag6-gui.stdout`.
 - **Cause / diagnosis:** Bounded batch drain amortizes callback overhead and tracks continuously at 1/track_time; latency bound = queue_cap × track_time (≤4×~0.3 s wall ≈0.18 s sim) safely below 0.5 s TTL, unlike the old 64-frame queue that caused multi-second callback stalls.
 - **Fix / next:** TEST-0102 — live `mount-post-diag6` on GPU 5; if passes all hard gates, run sequential acceptance seeds 11/22/33 with fresh RUN_TAG. Held-out oldbag default replay (direct GPU 7, rate 1.0) still running; check on completion.
+
+### TEST-0102 — GPU throughput probes after bounded batch drain (diagnostic; GPU 5/3/1 slow under shared load, GPU 7 full-rate)
+
+- **Date (UTC):** 2026-12-28 09:20–09:41
+- **Result:** FAIL (diagnostic probes aborted; GPU 7 selected for full run TEST-0104)
+- **Commit:** c84f5de (batch drain + async_sba=false + default weights + post mounts + physical pending/proportional limiter)
+- **Host:** non-headless GUI `run_acceptance_gui.sh` on `jiit-gpu01` GPUs 5, 3, 1, 7 (sequential probes, domain 91, RTF 0.15, shared node load ~70+).
+- **Plan area / phase:** live diagnostic GPU/throughput selection.
+- **Command / check:** sequential `CUDA_VISIBLE_DEVICES=N SEEDS="11" RUN_TAG=mount-post-diag{6,7,8,9} TIME_LIMIT=1800 ... scripts/cluster/run_acceptance_gui.sh`; aborted slow probes with SIGINT after pairs=300/600.
+- **Expected:** adapter service ≥ live camera arrival (~4.5–4.7 frames/s wall) so full bounded batch drains with ~0 drops (as TEST-0078 old implementation).
+- **Actual:**
+  - `mount-post-diag6` GPU 5: at pairs=300 `rgb_rx=370 rgb_drop=69` (18.6% drops, max_img_gap .975); at pairs=600 `rgb_rx=686 drops=86` (12.5%); aborted at sim≈32 s.
+  - `mount-post-diag7` GPU 3: at pairs=300 `rgb_rx=495 drops=195` (39.4%, max_img_gap 1.242 s); aborted at sim≈17 s.
+  - `mount-post-diag8` GPU 1: at pairs=300 `rgb_rx=536 drops=233` (43.5%, max_img_gap .948 s); aborted at sim≈20 s.
+  - `mount-post-diag9` GPU 7: tracking initialized 09:37 UTC; `pairs=300/rgb_rx=309/drop=9`; `pairs=600/609/9`; `pairs=900/910/9` with max_img_gap .780 s startup; **only 9 startup drops (~1%), zero ongoing drops, service matching full 30 Hz sim arrival (~4.55 pairs/s wall)**, 0 losses/jumps, pending 0, untrusted 0, 30 nodes/29 accepted/0 rejected at sim≈32 s → kept running as TEST-0104.
+- **Evidence:** `runs/acceptance-mount-post-diag{6,7,8,9}/runs/.../launch.log`; `runs/acceptance-mount-post-diag{6,7,8,9}-gui.stdout`; early `cuVSLAM input` lines.
+- **Cause / diagnosis:** External heavy GPU/CPU jobs on GPU 0/1/3/5 currently halve or worse cuVSLAM frame throughput below live camera arrival; bounded batch drain cannot prevent drops when service < arrival, and dropped/irregular frames correlate with raw cuVSLAM VO/SLAM glitches (TEST-0098/0100/0103). GPU 7 (stable long-running external job) sustains ~4.6–4.7 pairs/s and keeps up with RTF 0.15 full-rate live frames without ongoing drops.
+- **Fix / next:** Keep GPU 7 dedicated to live diagnostic/acceptance; avoid heavy parallel jobs; verify diag9 through the prior t≈833–892 s glitch window and full 1800 s run.
+
+### TEST-0103 — Held-out oldbag default-weight replay at rate 1.0 on contended GPU (FAIL diagnostic; frame drops corrupted cuVSLAM raw pose)
+
+- **Date (UTC):** 2026-12-28 06:40–09:37 (run); analyzed 09:38
+- **Result:** FAIL (`REPLAY_NOT_OK`; dev/held-out replay diagnostic; not acceptance)
+- **Commit:** launched under `842bb38`/before `892a7b7`(async_sba=true, default weights) with old process code cap4/one-frame/tick? It ran old adapter binary loaded at 06:40 before batch-drain commit (`842bb38` default weights, one frame/tick, async_sba=true)
+- **Host:** `jiit-gpu01` GPU 7, ROS domain 94, partition `navsimu_olddef1`, direct `scripts/cluster/run_replay_case_gpu.pbs` (PBS job 23252 queued; canceled; direct bwrap run), old 44 GiB bag, rate 1.0, start offset 54, timeout 12000, `pose_graph_enabled:=true`, skip save map.
+- **Plan area / phase:** Task 4 held-out default-weight replay validation after TEST-0097.
+- **Command / check:** `env RUN_TAG=oldbag-default-rate1 BAG_PATH=<old bag> GPU_INDEX=7 REPLAY_RATE=1.0 REPLAY_TIMEOUT_S=12000 SKIP_SAVE_MAP=1 START_OFFSET=54 ADAPTER_PARAMS='pose_graph_enabled:=true' NAVSIMU_ROS_DOMAIN_ID=94 ... bash scripts/cluster/run_replay_case_gpu.pbs`.
+- **Expected:** Aligned/absolute held-out oldbag ATE ≤0.25 m, continuous tracking, limiter respected, no untrusted.
+- **Actual:** `REPLAY_NOT_OK`; wall 10,626.39 s; **ATE RMSE 0.6332 m**, max 2.4875 m, final 2.4875 m; `n_poses=23,677`; tracking fraction after first **0.4521**; adapter `rgb_rx=59,199`, **`rgb_drop=7,297` (12.3%)**, max_img_gap 0.990 s; raw VO jumps 1, raw SLAM jumps 30 (max 16.39 m/s); pose graph 1,916 nodes, **accepted 0 / rejected 1,915**, `pending_limit` rejections 591, `pending_timeout` 25, xy_gate 1,299, yaw_gate 3; `untrusted=true`; max map→odom step 0.094 m / 0.0073 rad; error windows 0–200 s 0.039 m, 200–400 0.063, 400–600 0.168, 600–800 0.726, 800–921 1.515 m.
+- **Evidence:** `runs/replay-matrix/oldbag-default-rate1/{stats.json,error_timeseries.csv,map_odom_timeseries.csv,adapter.log,gpu.log,runner.log}`; adapter log ends at t≈2004.5 with repeated 18.16 m/1.57 rad `xy_gate+yaw_gate` rejections and REPLAY_NOT_OK.
+- **Cause / diagnosis:** Same frame-drop/contention failure mode as TEST-0098/0100: rate-1.0 replay on busy GPU 7 (while other jobs/replay load) dropped 12.3% frames; cuVSLAM raw VO/SLAM glitched (raw map jumps 30, max 16.4 m/s) and the default graph rejected every SLAM candidate; physical pending/timeouts popped 591 edges and untrusted latched. This is **not** evidence against default weights (earlier clean full-frame replay TEST-0087 gave ATE 0.1152 m with default on new bag; oldbag tuneC clean full-frame gave 0.121 m TEST-0086). It demonstrates replay must run at a rate/GPU where 100% frames process (rate 0.5 with ~2.2 frames/s wall had zero drops).
+- **Fix / next:** Rerun held-out oldbag default replay at a full-frame-capable rate (rate 0.5) on a quiet GPU after live diagnostic/acceptance (or in a non-contending window), and never use frame-dropping replay for validation. Live diag9 on GPU 7 currently full-frame (0 ongoing drops).
 
