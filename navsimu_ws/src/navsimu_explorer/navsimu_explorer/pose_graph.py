@@ -83,16 +83,17 @@ class PoseGraphConfig:
 
     node_spacing_m: float = 0.5
     node_max_dt_s: float = 1.0
-    # Production weights (TEST-0096/0097): trust accurate relative wheel
-    # odometry and planar IMU gyro strongly over drift-prone cuVSLAM VO.
-    # tuneC (VO .03/.015, wheel .05/.03, gyro .03) passed offline replay but
-    # followed live cuVSLAM VO yaw/translation glitches after ~950 s; original
-    # default weights passed full new-bag replay (TEST-0087 ATE 0.1152 m) and
-    # live-rate segment replay best (TEST-0091 ATE 0.088 m vs tuneC 0.136 m).
-    sigma_vo_xy: float = 0.05
+    # Production weights (TEST-0104/0105): development-bag sensor
+    # characterization found planar IMU gyro-z yaw accurate (scale 1.0027,
+    # corr 0.9998), wheel odometry translation/yaw drifting (~1.9 m / -0.30 rad
+    # late) and cuVSLAM VO mostly cm-accurate with rare yaw glitches, while raw
+    # SLAM candidates need gating. Trust VO translation, trust gyro yaw very
+    # strongly, keep wheel as a moderate relative constraint (not absolute
+    # authority): VO xy .03, VO yaw .02, wheel .05/.05, gyro .005.
+    sigma_vo_xy: float = 0.03
     sigma_vo_yaw: float = 0.02
-    sigma_wheel_xy: float = 0.005
-    sigma_wheel_yaw: float = 0.005
+    sigma_wheel_xy: float = 0.05
+    sigma_wheel_yaw: float = 0.05
     sigma_gyro_yaw: float = 0.005
     sigma_slam_xy: float = 0.10
     sigma_slam_yaw: float = 0.05
