@@ -107,6 +107,11 @@ class PoseGraphConfig:
     correction_yaw_rate_radps: float = 0.15
     max_pending_xy_m: float = 0.75
     max_pending_time_s: float = 5.0
+    # Untrusted (hard pending-bound) state is a LOST hold, not a permanent
+    # latch: the smoother may resume only after pending stays inside the hard
+    # bound continuously for this dwell while the limiter keeps converging
+    # (TEST-0112; Nav2 remains stopped via LOST throughout).
+    untrusted_recover_dwell_s: float = 1.0
     wheel_max_dt_s: float = 0.25
     gyro_max_gap_s: float = 0.25
 
@@ -127,6 +132,7 @@ class PoseGraphConfig:
             "correction_yaw_rate_radps",
             "max_pending_xy_m",
             "max_pending_time_s",
+            "untrusted_recover_dwell_s",
             "wheel_max_dt_s",
             "gyro_max_gap_s",
         ):
@@ -285,6 +291,7 @@ class PlanarPoseGraphSmoother:
             "optimize_time_s": 0.0,
         }
         self.untrusted = False
+        self._untrusted_recover_since_s: float | None = None
         self.last_correction_step_xy = 0.0
         self.last_correction_step_yaw = 0.0
         self._reject_reason: str | None = None
@@ -638,6 +645,37 @@ class PlanarPoseGraphSmoother:
         timed_out = elapsed > cfg.max_pending_time_s + 1e-12 and (
             pending_xy > 1e-9 or pending_yaw > 1e-9
         )
+        if self.untrusted:
+            # Untrusted is a LOST hold, not a permanent latch (TEST-0111 live:
+            # a VO jump during a frame-gap loss pushed pending to 0.777 m
+            # while the graph itself stayed accurate at 0.3-0.5 m; the
+            # permanent latch caused FAILED_SAFE at coverage 0.85 with ATE
+            # 0.15 m). Keep rejecting a recent offending candidate while over
+            # the hard bound, let the limiter drain, and clear only after
+            # pending stays inside the bound for the configured dwell.
+            if too_far:
+                recent_edge = bool(self._slam_edges) and (
+                    self._pending_since_s is not None
+                    and self._slam_edges[-1].stamp_s >= self._pending_since_s - 0.5
+                )
+                if recent_edge:
+                    self._reject_newest_slam("pending_limit")
+                    desired = self._current_desired(odom_pose)
+                    pending_xy, pending_yaw = self._set_pending(odom_pose, desired)
+            if pending_xy <= cfg.max_pending_xy_m + 1e-12:
+                if self._untrusted_recover_since_s is None:
+                    self._untrusted_recover_since_s = stamp_s
+                elif (
+                    stamp_s - self._untrusted_recover_since_s
+                    >= cfg.untrusted_recover_dwell_s - 1e-12
+                ):
+                    self.untrusted = False
+                    self._untrusted_recover_since_s = None
+                    self._pending_since_s = stamp_s
+                    self._reject_reason = "recovered"
+            else:
+                self._untrusted_recover_since_s = None
+            return
         if too_far or timed_out:
             reason = "pending_limit" if too_far else "pending_timeout"
             self._reject_reason = reason
@@ -659,6 +697,7 @@ class PlanarPoseGraphSmoother:
                 # Even after dropping the newest SLAM factor (when present),
                 # the required correction still exceeds the hard pending bound.
                 self.untrusted = True
+                self._untrusted_recover_since_s = None
             elif pending_xy <= 1e-9 and pending_yaw <= 1e-9:
                 self._pending_since_s = None
             else:

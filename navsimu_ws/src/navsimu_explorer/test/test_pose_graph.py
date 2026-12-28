@@ -487,3 +487,43 @@ def test_pending_timeout_keeps_old_anchor_when_no_recent_candidate():
     assert sm.pending_xy < 1e-6
     assert not sm.untrusted
 
+def test_untrusted_recovers_after_pending_returns_within_bound():
+    # Regression for TEST-0111 live: a transient VO jump during a frame-gap
+    # loss pushed physical pending to 0.777 m (>0.75 m hard bound) while the
+    # graph was still accurate; the old permanent untrusted latch forced
+    # FAILED_SAFE. Untrusted must remain LOST while pending is over the bound,
+    # then clear only after pending stays inside the bound for the dwell while
+    # the limiter keeps output smooth.
+    cfg = PoseGraphConfig(
+        max_pending_xy_m=0.05, max_pending_time_s=5.0,
+        correction_xy_rate_mps=0.15, correction_yaw_rate_radps=0.15,
+        untrusted_recover_dwell_s=1.0,
+    )
+    sm = PlanarPoseGraphSmoother(cfg)
+    for i in range(30):
+        sm.add_node(0.25 * i, Pose2D(0.5 * i, 0.0, 0.0),
+                    wheel_pose=Pose2D(0.55 * i, 0.0, 0.0), gyro_yaw_delta=0.0)
+    sm.optimize()
+    odom = Pose2D(0.5 * 29, 0.0, 0.0)
+    t = 7.25
+    sm.current_map_pose(odom, stamp_s=t)
+    assert sm.untrusted
+    # Run at 30 Hz: the limiter drains pending at 0.15 m/s; it must stay
+    # untrusted while pending is still above the hard bound.
+    first_within_bound = None
+    cleared_at = None
+    for _ in range(360):
+        t += 1.0 / 30.0
+        sm.current_map_pose(odom, stamp_s=t)
+        if first_within_bound is None and sm.pending_xy <= cfg.max_pending_xy_m + 1e-9:
+            first_within_bound = t
+            assert sm.untrusted, "must stay untrusted until recovery dwell elapses"
+        if cleared_at is None and not sm.untrusted:
+            cleared_at = t
+    assert first_within_bound is not None
+    assert cleared_at is not None
+    assert cleared_at - first_within_bound >= cfg.untrusted_recover_dwell_s - 0.04
+    assert sm.pending_xy < 1e-6
+    # Limiter never exceeded the configured per-frame bound throughout.
+    assert sm.last_correction_step_xy <= 0.15 / 30.0 + 1e-9
+

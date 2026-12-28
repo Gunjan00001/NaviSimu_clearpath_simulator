@@ -1057,6 +1057,14 @@ class CuVSLAMAdapter(Node):
                         f'reason={self._smoother.rejection_reason}); marking localization LOST'
                     )
                 return
+            if self._pg_untrusted_logged:
+                self._pg_untrusted_logged = False
+                self.health.clear_untrusted()
+                self.get_logger().info(
+                    'pose graph pending correction back within bound for '
+                    f'{self._pose_graph_cfg.untrusted_recover_dwell_s:.1f} s '
+                    f'(pending_xy={self._smoother.pending_xy:.3f} m); resuming localization output'
+                )
             t_map_base = matrix_from_pose2d(smoothed)
         else:
             # Until IMU gravity init and SLAM are ready, follow cuVSLAM

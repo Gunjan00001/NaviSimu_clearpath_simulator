@@ -105,13 +105,20 @@ class LocalizationHealth:
             self._tracking_since = stamp
 
     def mark_untrusted(self) -> None:
-        """Latch an untrustworthy smoother state; status stays LOST until reset.
+        """Hold status LOST while the smoother is untrustworthy.
 
         Used when the planar pose-graph smoother detects a persistent pending
         correction after rejecting its newest candidate (never publish raw
-        jumps or drive on an inconsistent map frame).
+        jumps or drive on an inconsistent map frame). Unlike a permanent latch,
+        the adapter clears this with ``clear_untrusted`` only after the
+        smoother reports pending back inside the hard bound for its recovery
+        dwell; fresh continuous poses are still required to return to TRACKING.
         """
         self._untrusted = True
+
+    def clear_untrusted(self) -> None:
+        """Clear the untrusted hold after the smoother is consistent again."""
+        self._untrusted = False
 
     def update(self, now_s: float) -> str:
         """Return the current status at simulated time ``now_s``."""

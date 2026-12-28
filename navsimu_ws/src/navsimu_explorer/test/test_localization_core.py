@@ -148,7 +148,7 @@ def test_slam_origin_aligner_latches_identity_when_slam_starts_at_origin():
     np.testing.assert_allclose(aligner.offset, np.eye(4), atol=1e-12)
 
 
-def test_untrusted_pose_graph_latches_lost():
+def test_untrusted_pose_graph_holds_lost_until_cleared():
     h = LocalizationHealth(lost_after_s=0.5, recover_after_s=0.5)
     h.mark_pose(0.0)
     h.mark_pose(0.5)
@@ -157,3 +157,12 @@ def test_untrusted_pose_graph_latches_lost():
     h.mark_pose(1.0)
     h.mark_pose(2.0)
     assert h.update(2.0) == "LOST"
+    # Clearing untrusted still requires fresh continuous poses for recovery.
+    h.clear_untrusted()
+    assert h.update(2.0) == "LOST"
+    h.mark_pose(3.0)  # gap > lost_after resets the recovery window at 3.0
+    assert h.update(3.0) == "LOST"
+    h.mark_pose(3.2)
+    assert h.update(3.2) == "LOST"
+    h.mark_pose(3.5)
+    assert h.update(3.5) == "TRACKING"
