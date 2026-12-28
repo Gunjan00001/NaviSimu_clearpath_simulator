@@ -17,13 +17,19 @@ cuvslam_adapter:
     # image and depth_image with identical stamps; 10 ms accepts exact pairs
     # and rejects the adjacent 30 Hz frame (33 ms away).
     depth_sync_tolerance_s: 0.01
-    # Live throughput bound for queued RGB frames: at RTF 0.15 the 30 Hz camera
-    # delivers ~4.5 frames/s wall while one cuVSLAM track takes ~0.27 s on the
-    # shared GPU, so keep only the freshest 4 frames (drop stale ones) and
-    # track at most one frame per timer tick; prevents multi-second drain
-    # backlogs that exceeded the 0.5 s sim localization-loss TTL (TEST-0089).
-    # Replay rate 0.5 keeps up and processes every frame (0 drops).
+    # Live throughput bound for queued RGB frames: keep only the freshest 4
+    # paired frames; the timer callback drains the bounded batch so queue
+    # latency stays well below the 0.5 s sim localization-loss TTL (TEST-0100/0101).
     max_pending_rgb_frames: 4
+    # Deterministic intake decimation (30 Hz camera -> 15 Hz cuVSLAM at
+    # stride 2). Shared-node live diagnostics measured ~115-165 ms per cuVSLAM
+    # track (p90 ~150 ms): full-rate 30 Hz at RTF 0.15 needs 222 ms/frame and
+    # intermittently dropped irregular frames, producing small raw VO yaw
+    # offsets and raw SLAM map warps (TEST-0104/0106). A fixed 15 Hz stream
+    # gives 444 ms/frame (~3x headroom at RTF 0.15), zero ongoing drops, and
+    # <= 0.033 m / 0.053 rad inter-frame motion at Nav2 limits (0.5 m/s,
+    # 0.8 rad/s). Skipped frames are counted separately as rgb_skip.
+    rgb_stride: 2
     # map_save_dir is required and is passed by localization.launch.py / full_mission.launch.py.
     gyro_noise_density: 0.000244
     gyro_random_walk: 0.000019393

@@ -210,6 +210,7 @@ def test_cuvslam_pose_graph_parameters_parse_and_disabled_until_replay():
     assert params["pose_graph_max_pending_xy_m"] == 0.75
     assert params["pose_graph_max_pending_time_s"] == 5.0
     assert params["max_pending_rgb_frames"] == 4
+    assert params["rgb_stride"] == 2
     # Smoother requires non-blocking cuVSLAM SLAM.
     assert params["slam_sync_mode"] is False
     assert params["use_slam"] is True

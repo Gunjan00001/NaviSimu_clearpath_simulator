@@ -167,11 +167,22 @@ class CuVSLAMAdapter(Node):
             'depth_scale_factor': 1000.0,
             'map_save_dir': '',
             'depth_sync_tolerance_s': 0.01,
-            # Bound queued RGB frames so live RTF-0.15 backlogs (camera ~4.5
-            # frames/s wall vs ~3.7 tracked/s on the shared node) drop stale
+            # Bound queued RGB frames so live RTF-0.15 backlogs drop stale
             # frames instead of letting queue latency exceed the 0.5 s sim
-            # localization-loss TTL. Replay rate 0.5 keeps up with 0 drops.
+            # localization-loss TTL.
             'max_pending_rgb_frames': 4,
+            # Deterministic intake decimation: the 30 Hz camera is fed to
+            # cuVSLAM every Nth frame (2 -> 15 Hz sim). One cuVSLAM track takes
+            # ~115-165 ms on the shared GPU node (p90 ~150 ms), so live RTF 0.15
+            # arrival (4.5 frames/s wall) occasionally exceeded the 222 ms
+            # full-rate budget and dropped irregular frames; those irregular
+            # gaps produced small raw VO yaw offsets (then ~1.5 cm/m position
+            # drift) and raw SLAM map warps caught late or rejected by the
+            # 0.30 m gate (TEST-0104/0106). A fixed 15 Hz stream keeps the
+            # 444 ms/frame budget ~3x above track time, avoids ongoing drops,
+            # and bounds inter-frame motion to <= 0.033 m / 0.053 rad at
+            # Nav2 limits (0.5 m/s, 0.8 rad/s).
+            'rgb_stride': 2,
             'gyro_noise_density': 0.000244,
             'gyro_random_walk': 0.000019393,
             'accel_noise_density': 0.001862,
@@ -282,6 +293,7 @@ class CuVSLAMAdapter(Node):
             raise RuntimeError('cuvslam_adapter requires the map_save_dir parameter')
         self.depth_sync_tolerance_s = float(p('depth_sync_tolerance_s'))
         self.max_pending_rgb_frames = max(1, int(p('max_pending_rgb_frames')))
+        self.rgb_stride = max(1, int(p('rgb_stride')))
         self.slam_max_map_size = int(p('slam_max_map_size'))
         self.async_sba = bool(p('async_sba'))
         self.use_motion_model = bool(p('use_motion_model'))
@@ -394,6 +406,7 @@ class CuVSLAMAdapter(Node):
         self._prev_diag_pose = None
         self._diag = {
             'rgb_rx': 0, 'depth_rx': 0, 'depth_drop': 0, 'pairs': 0, 'rgb_drop': 0,
+            'rgb_skip': 0,
             'odom_ms_sum': 0.0, 'slam_ms_sum': 0.0, 'frame_ms_sum': 0.0, 'timed_frames': 0,
             'imu_rx': 0, 'imu_sent': 0, 'imu_late': 0, 'track_none': 0,
             'imu_wait_timeouts': 0,
@@ -704,6 +717,13 @@ class CuVSLAMAdapter(Node):
         stamp_ns = _stamp_ns(msg.header.stamp)
         if self._last_image_stamp_ns is not None and stamp_ns <= self._last_image_stamp_ns:
             return
+        self._diag['rgb_rx'] += 1
+        # Deterministic decimation before image conversion/tracking (see
+        # rgb_stride default comment). Skipped frames are intentional, not
+        # backpressure drops, and keep the processed stream perfectly regular.
+        if self.rgb_stride > 1 and (self._diag['rgb_rx'] - 1) % self.rgb_stride != 0:
+            self._diag['rgb_skip'] += 1
+            return
         rgb = _image_array(msg, channels=3)
         if rgb is None:
             if not self._warned_rgb:
@@ -711,7 +731,6 @@ class CuVSLAMAdapter(Node):
                 self.get_logger().error(
                     f'RGB image must be rgb8/bgr8, got {msg.encoding!r}; dropping frame')
             return
-        self._diag['rgb_rx'] += 1
         self._pending_rgb.append(
             (stamp_ns, _stamp_seconds(msg.header.stamp), msg.header.stamp, rgb, time.monotonic())
         )
@@ -793,7 +812,8 @@ class CuVSLAMAdapter(Node):
                 d = self._diag
                 self.get_logger().info(
                     f"cuVSLAM input: pairs={d['pairs']} rgb_rx={d['rgb_rx']} depth_rx={d['depth_rx']} "
-                    f"rgb_drop={d['rgb_drop']} depth_drop={d['depth_drop']} imu_rx={d['imu_rx']} "
+                    f"rgb_drop={d['rgb_drop']} rgb_skip={d['rgb_skip']} rgb_stride={self.rgb_stride} "
+                    f"depth_drop={d['depth_drop']} imu_rx={d['imu_rx']} "
                     f"imu_sent={d['imu_sent']} imu_late={d['imu_late']} "
                     f"imu_wait_timeouts={d['imu_wait_timeouts']} "
                     f"track_none={d['track_none']} max_img_gap={d['max_img_gap_s']:.3f}s "
