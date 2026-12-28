@@ -68,12 +68,14 @@ def test_overlay_adds_contract_sensors_and_is_idempotent():
     assert imu.find("topic").text == "/navsimu/imu_gz"
     assert imu.find("gz_frame_id").text == "imu_0_link"
 
-    # Contact sensor on base_link references the lumped chassis/camera/lidar collision bodies.
+    # Contact sensor on base_link references the lumped chassis/post/camera
+    # collision bodies from the regenerated post-mount SDF (TEST-0094).
     base_contact = [s for s in by_ref["base_link"] if s.attrib.get("type") == "contact"][0]
     assert [c.text for c in base_contact.findall("contact/collision")] == [
         "base_link_fixed_joint_lump__chassis_link_collision",
-        "base_link_fixed_joint_lump__camera_0_link_collision_1",
-        "base_link_fixed_joint_lump__lidar2d_0_link_collision_2",
+        "base_link_fixed_joint_lump__post_0_link_collision_1",
+        "base_link_fixed_joint_lump__camera_0_link_collision_2",
+        "base_link_fixed_joint_lump__post_1_link_collision_3",
     ]
     assert base_contact.find("contact/topic").text == "/navsimu/contacts_gz"
 

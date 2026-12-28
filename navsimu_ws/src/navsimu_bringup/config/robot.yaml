@@ -15,13 +15,21 @@
 #   - Intel RealSense d435 (front RGB-D, 640x480 @ 30 Hz) on front_0_mount;
 #   - Hokuyo UST 2D LiDAR on default_mount (upstream 40 Hz; the bring-up overlay
 #     adds a 10 Hz, 360 degree, 720-beam, 25 m GPU LiDAR that becomes /navsimu/scan);
-#   - Sensor mount plane: default_mount is attached to chassis_link at the J100
-#     top-deck height (z = 0.184 m), and front_0_mount is its child on the same
-#     plane. The d435 bottom_screw_frame origin and the Hokuyo bracket base are
-#     their body bottoms, so both sensors use xyz z = 0.0 to rest flush on the
-#     deck (no floating z offsets or invisible supports). Resulting base_link
-#     heights: camera body bottom 0.184 m (top ~0.209 m), Hokuyo base 0.184 m
-#     with laser plane ~0.2314 m. Mounts/sensors and LiDAR range/rate unchanged.
+#   - Sensor mounts: default_mount is attached to chassis_link at the J100
+#     top-deck plane (z = 0.184 m); front_0_mount is its child on the same plane.
+#     Flush-on-deck sensor placement (zero sensor z) was tested live (TEST-0093)
+#     and degraded cuVSLAM tracking (repeated VO jumps from the low camera view),
+#     so the approved fallback in docs/plan-sensor-mounts.md is used: real pinned
+#     Clearpath `post` mounts (clearpath_mounts_description, single 0.04x0.02 m
+#     box posts) raise two mount tops, and both sensors keep xyz [0, 0, 0]
+#     relative to their post mount (no free-floating sensor offsets).
+#       * post_0_mount on front_0_mount, height 0.20 m -> camera bottom_screw_frame
+#         at z = 0.384 m (camera_0_link z = 0.3965 m);
+#       * post_1_mount on default_mount, height 0.25 m -> Hokuyo bracket base at
+#         z = 0.434 m, laser plane z = 0.4814 m (same validated extrinsics as the
+#         pre-mount-fix robot, now visibly supported by posts).
+#     Sensor models, frequencies, TF frames, LiDAR range/rate, contact link names,
+#     and safety/Nav2 radii are unchanged.
 #   - the J100 built-in IMU (50 Hz) stays upstream; the bring-up overlay adds a
 #     100 Hz IMU on imu_0_link that becomes /navsimu/imu for cuVSLAM;
 #   - wheel odometry is published by the diff-drive controller on /platform/odom
@@ -47,13 +55,27 @@ platform:
       rpy: [0.0, 0.0, 3.14159]
   mcu:
     protocol: proton
+mounts:
+  post:
+    # Camera support post: real Clearpath single post on front_0_mount.
+    - model: single
+      parent: front_0_mount
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
+      height: 0.20
+    # Hokuyo support post: real Clearpath single post on default_mount.
+    - model: single
+      parent: default_mount
+      xyz: [0.0, 0.0, 0.0]
+      rpy: [0.0, 0.0, 0.0]
+      height: 0.25
 sensors:
   camera:
     - model: intel_realsense
       urdf_enabled: true
       launch_enabled: true
-      parent: front_0_mount
-      xyz: [0.0, 0.0, 0.0]   # d435 bottom_screw_frame flush on top deck (z=0.184 m)
+      parent: post_0_mount
+      xyz: [0.0, 0.0, 0.0]   # zero offset on 0.20 m Clearpath post top (bottom z=0.384 m)
       rpy: [0.0, 0.0, 0.0]
       ros_parameters:
         intel_realsense:
@@ -68,8 +90,8 @@ sensors:
     - model: hokuyo_ust
       urdf_enabled: true
       launch_enabled: true
-      parent: default_mount
-      xyz: [0.0, 0.0, 0.0]   # Hokuyo bracket base flush on top deck (z=0.184 m; laser plane ~0.2314 m)
+      parent: post_1_mount
+      xyz: [0.0, 0.0, 0.0]   # zero offset on 0.25 m Clearpath post top (base z=0.434 m; laser z=0.4814 m)
       rpy: [0.0, 0.0, 0.0]
       ros_parameters:
         urg_node:

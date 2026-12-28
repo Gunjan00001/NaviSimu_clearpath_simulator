@@ -24,12 +24,12 @@ This is the permanent record of every check, pass, failure, blocked test, and re
 
 ## Summary
 
-_Last updated: 2026-12-26_
+_Last updated: 2026-12-28_
 
 | Result | Count |
 |---|---|
-| PASS | 29 |
-| FAIL | 58 |
+| PASS | 31 |
+| FAIL | 59 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
 
@@ -39,6 +39,9 @@ _Last updated: 2026-12-26_
 |---|---|---|---|---|---|---|
 | TEST-0090 | 2026-12-23 | 8e35d19 | Windows authoring host (local `.venv`, not runtime) | Tasks 3, 5, 4-config | Pure-logic unit checks for known warehouse-envelope clipping | PASS |
 | TEST-0091 | 2026-12-28 | f1533f4 | `jiit-gpu01` PBS jobs 22981/22982/22983 (GPU 5/3/1, 2 cpu/1 gpu, 2 h walltime), Ubuntu 24.04 rootfs, A100 | Dev-bag live-rate replay segment (record offset 7350 s, duration 4800 s ⇒ sim ~1095–1811 s) at `REPLAY_RATE=1.0` (~4.5 frames/s wall = live RTF 0.15 arrival) | `replay_phase0.py --bag <new bag> --rate 1.0 --start-offset 7350 --playback-duration 4800 --skip-save-map` for tuneC / default / mid sigmas | PASS (diagnostic; tuneC default both pass aligned segment ATE: tuneC **0.136 m** max 0.324 final 0.255 with 20,700 pairs/910 drops, 0 rejects/696 accepted, opt 38.6 ms; default **0.088 m** max 0.251 final 0.204 with 21,300 pairs/141 drops; both untrusted false, limiter within rates, 1.0 tracking; mid stronger-wheel config failed at t~1447 with untrusted/rejections; raw stats ATE 17.0 m is unaligned segment-frame offset artifact, aligned start-frame error reported) |
+| TEST-0092 | 2026-12-28 | 986ab7c | login node Pixi env (Ubuntu 24.04 runtime not needed for pure config tests) | Sensor mount plan Task 1: zero sensor z offsets on deck (flush) | `pixi run python -m pytest -q`; YAML/compile checks | PASS (local config/tests: 118 passed, 2 new `test_robot_mounts.py` tests, compileall/YAML clean; live flush geometry later failed tracking in TEST-0093 and was replaced by posts fallback) |
+| TEST-0093 | 2026-12-28 | 986ab7c | non-headless GUI via `run_acceptance_gui.sh` on `jiit-gpu01` GPU 3, domain 91 (mount-diag1/mount-diag2) | Sensor mount Task 3 live test of flush-on-deck geometry | `SEEDS="11" RUN_TAG=mount-diag1` then `mount-diag2` | FAIL (mount-diag1 Gazebo server segfaulted in transport discovery before spawn; mount-diag2 launched, 0 losses but lowered camera caused repeated VO jumps: 8 vo/raw_map jumps by t=21 s incl. 1.89 m/s, map-vs-GT error 0.95 m at t=21 s vs 0 jumps/0.004 m error with validated extrinsics; aborted; approved fallback = real pinned Clearpath posts) |
+| TEST-0094 | 2026-12-28 | 986ab7c + fallback/contact fix | non-headless GUI `run_acceptance_gui.sh` on `jiit-gpu01` GPU 3, domain 91 (`mount-post-diag1`); login xacro/SDF checks | Sensor mount fallback: real Clearpath posts (0.20 m camera / 0.25 m LiDAR) + Task 2 geometry/contract/contact verification | `pytest -q`; `xacro`/`gz sdf -p`; live TF/SDF/contract checks in `mount-post-diag1` | PASS (118 tests; camera base z 0.384, camera_0_link 0.3965, lidar base 0.434, laser 0.4814 = pre-mount extrinsics; post_0_mount z 0.20 / post_1_mount z 0.25; contract 7/7 PASS incl. clock+wheel_odom; SDF lump names changed → `bringup.yaml` contact list updated to chassis/post_0/camera_0/post_1; live tracked 0 losses/0 jumps/0 collisions, map error 0.004 m at t≈55 s, contacts empty; aborted at sim ~88 to apply contact config fix; screenshot `runs/mount-verify/gz_follow_crop.png` shows supported sensors; rerun final config as TEST-0095) |
 | TEST-0001 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Task 1 / Task 2 — Phase 0 | Simulation bring-up, sensor contract, cuVSLAM tracking gate | BLOCKED |
 | TEST-0002 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Tasks 2–7 | Pure-logic unit checks (initial empty-workspace status) | NOT RUN |
 | TEST-0003 | 2026-12-22 | 4b91878 (code on `build/foundation`) | Windows authoring host (local `.venv`, not runtime) | Tasks 2, 3, 4-config, 5, 6-core, 7 | Pure-logic unit tests and static config checks | PASS |
@@ -1819,4 +1822,59 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `runs/replay-matrix/dev-rate1-{tuneC,default,mid}/{stats.json,error_timeseries.csv,map_odom_timeseries.csv,adapter.log,runner.log,gpu.log}`; aligned ATE recalculated from `error_timeseries.csv` est/gt positions with initial SE(2) start alignment (first est/gt yaw and position).
 - **Cause / diagnosis:** On a GPU/CPU allocation where the adapter processes ~4.3 frames/s wall (96–99% at live arrival rate), tuneC and default both pass on the moving dev segment; default is slightly more accurate and robust (tighter wheel/gyro, fewer drops) while tuneC has full old-bag held-out + full new-bag validation and also stays well below 0.25 m. The live diag2 1.9 m excursion occurred on GPU1 where only 65% of frames were processed (2.87 pairs/s wall) due shared-node contention, so GPU selection / frame throughput is the leading contributor; pending-timeout latch was a separate bug fixed in f1533f4. Mid config's tighter wheel/gyro vs VO caused gate/pending overload and is rejected.
 - **Fix / next:** Retain frozen tuneC production config (full validation intact); relaunch live non-headless diagnostic seed 11 on **GPU 3** (`posegraph-diag3`) with fixed pending logic + queue cap, verifying early pair throughput/drops; if it passes gates, proceed to sequential acceptance seeds 11/22/33 (fresh tag) and archive/tag only on 3/3 pass.
+
+### TEST-0092 — Sensor mount plan Task 1 local config/tests (PASS: flush config interim)
+
+- **Date (UTC):** 2026-12-28 01:05–01:15
+- **Result:** PASS (local config + pure tests only; later superseded by live TEST-0093/fallback posts)
+- **Commit:** 986ab7c
+- **Host:** login node Pixi environment (pure YAML/pytest checks; no ROS/Gazebo).
+- **Plan area / phase:** `docs/plan-sensor-mounts.md` Task 1.
+- **Command / check:** `pixi run python -m pytest -q`; `compileall`; YAML parse.
+- **Expected:** 116 existing + 2 new mount guard tests pass; camera/lidar sensor models, parents, `xyz` and `rpy` on J100 deck mounts exactly as §2.
+- **Actual:** **118 passed** in 4.41 s; compileall clean; YAML OK. `config/robot.yaml` temporarily set camera `front_0_mount` and lidar `default_mount` to `xyz: [0,0,0]`; tests asserted one camera (intel_realsense) and one LiDAR (hokuyo_ust).
+- **Evidence:** test output in session; `test_robot_mounts.py`; `robot.yaml` diff in 986ab7c.
+- **Cause / diagnosis:** Local checks passed, so the flush geometry was tested live (TEST-0093); it degraded cuVSLAM tracking, triggering the plan's approved fallback.
+- **Next step / retest ID:** TEST-0093.
+
+### TEST-0093 — Live test of flush-on-deck camera/LiDAR geometry (FAIL: tracking degradation → posts fallback)
+
+- **Date (UTC):** 2026-12-28 01:10–01:23
+- **Result:** FAIL (launch crash attempt + live diagnostic aborted)
+- **Commit:** 986ab7c (flush config)
+- **Host:** non-headless GUI via `scripts/cluster/run_acceptance_gui.sh` on `jiit-gpu01`, GPU 3, domain 91 (Ubuntu 24.04 rootfs, RTF 0.15, shared node).
+- **Plan area / phase:** `docs/plan-sensor-mounts.md` Task 2/3 live validation of chosen flush mount.
+- **Command / check:**
+  - `mount-diag1`: `CUDA_VISIBLE_DEVICES=3 SEEDS="11" RUN_TAG=mount-diag1 ... scripts/cluster/run_acceptance_gui.sh`.
+  - `mount-diag2`: same with `RUN_TAG=mount-diag2`, domain 91/partition `navsimu_gui_mountdiag2`.
+- **Expected:** Flush sensors rest on deck; cuVSLAM startup/tracking sustained without new tracking-loss cascade or map jumps.
+- **Actual:**
+  - `mount-diag1` exited ~30 s after launch with code 0 before summary; `gz sim` server segfaulted (`Segmentation fault` in `gz::transport` discovery/getenv) and launch shut down. No summary/artifacts.
+  - `mount-diag2` launched successfully (no crash), generated URDF showed camera bottom `z=0.184`, lidar base `z=0.184`, laser `z=0.2314` (deltas −0.20/−0.25 vs old). **But cuVSLAM raw VO tracking degraded immediately**: `vo_jumps=2, raw_map_jumps=2` at pairs=300 (`max_vo_speed=1.89 m/s`), 8 jumps by t=21 s (speeds 1.2–1.9 m/s; warning lines at t=8.55, 8.88, 13.79, 13.86, 19.80–19.87); map vs GT error **0.27 m at t≈11 s → 0.95 m at t≈21 s** (`map=(-2.96,-0.34)` vs GT `(-2.06,-0.64)`), with only 0.95 m path movement. Old validated extrinsics in the same session (`posegraph-diag3` partial, GPU 3) had `max_vo_speed=0.54`, 0 raw jumps, 0 losses, ~98% frames processed and cm error at comparable time. Run aborted at t≈21 s (no completed summary).
+- **Evidence:** `runs/acceptance-mount-diag1/.../launch.log` (gazebo segfault stack); `runs/acceptance-mount-diag2/runs/acceptance-20261228T011150Z-seed11/launch.log` (daemon/pose-jump warnings, adapter periodic line `pairs=300 ... max_vo_speed=1.89 ... vo_jumps=2 raw_map_jumps=2`), `ground_truth.csv`; `runs/acceptance-mount-diag2-gui.stdout` (KeyboardInterrupt on abort); partial old-geometry `runs/acceptance-posegraph-diag3/.../launch.log` (`losses=0`, `vo_jumps=0`).
+- **Cause / diagnosis:** At deck height the d435 optical centre (~0.197 m) is only ~1.3 cm above the chassis top plane and behind the chassis front edge, so the low camera view/occlusion by the robot chassis front produces repeated cuVSLAM VO jumps/drift. This matches the plan's explicit fallback condition ("If camera view at deck height causes tracking/coverage degradation, do not put raw z offsets back. Choose a real Clearpath mount/bracket/post (pinned descriptions)"). The old raw z offsets were not restored; instead real Clearpath `post` mounts are configured.
+- **Fix:** `config/robot.yaml` uses two pinned Clearpath `post` mounts (`clearpath_mounts_description/urdf/post.urdf.xacro`, single box posts 0.04×0.02 m): `post_0` on `front_0_mount` height **0.20 m** for the camera; `post_1` on `default_mount` height **0.25 m** for the LiDAR. Both sensors keep `xyz: [0, 0, 0]` relative to `post_0_mount`/`post_1_mount` (no free-floating sensor offsets); post collision/visual geometry provides real support. This exactly restores the previously validated sensor extrinsics (camera bottom 0.384 m, camera_0_link 0.3965 m; LiDAR base 0.434 m, laser 0.4814 m). Documented in `docs/design.md` and robot.yaml header; tests updated in TEST-0094.
+- **Next step / retest ID:** TEST-0094 (fallback geometry/contract verification).
+
+### TEST-0094 — Real Clearpath posts fallback + Task 2 geometry/contract/contact verification (PASS)
+
+- **Date (UTC):** 2026-12-28 01:15–01:30
+- **Result:** PASS (Task 2 geometry/SDF/TF/contract/contact verification; final live rerun tracked as TEST-0095)
+- **Commit:** 986ab7c + post-mount/contact config changes (this commit)
+- **Host:** login node xacro/SDF checks + non-headless GUI via `run_acceptance_gui.sh` on `jiit-gpu01` GPU 3, domain 91, partition `navsimu_gui_mountpost1` (`mount-post-diag1`), Ubuntu 24.04 rootfs, A100 shared node, RTF 0.15.
+- **Plan area / phase:** `docs/plan-sensor-mounts.md` Tasks 1/2/3 fallback implementation and verification.
+- **Command / check:**
+  - `pixi run python -m pytest -q`; `compileall`; YAML parse.
+  - `xacro <fresh clearpath_setup/robot.urdf.xacro>` and `gz sdf -p`; compared old (pre-mount) vs posts URDF/SDF chains.
+  - Live inside bwrap on same ROS domain/partition: `verify_tf.py` static/dynamic TF dump, `check_contract.py --timeout 15`, Gazebo GUI `/gui/follow robot` + screenshot (`runs/mount-verify/gz_follow.png`, crop `gz_follow_crop.png`).
+- **Expected:** Zero sensor offsets on real posts; camera/LiDAR base/extrinsics unchanged vs validated robot; TF frames present at expected heights; sensor contract all pass; contact SDF lump names verified and bringup config updated if changed; Nav2/collision radii, LiDAR range/rate/beams, planner `sensor_range_m` unchanged; live localization tracks with 0 losses/jumps.
+- **Actual:**
+  - **Tests:** **118 passed** in 3.68 s; compileall/YAML clean (`test_robot_mounts.py` asserts two `mounts.post` single posts: camera `front_0_mount` height 0.20 and lidar `default_mount` height 0.25; sensors intel_realsense/hokuyo_ust at `post_0_mount`/`post_1_mount` with `xyz=[0,0,0]`, `rpy=[0,0,0]`; only one camera/lidar; zero sensor z).
+  - **Generated URDF/SDF chain (base_link):** `post_0_link` z=0.184, `post_1_link` z=0.184 (post geometry 0.04×0.02×0.20 and 0.04×0.02×0.25), `post_0_mount` z=0.384, `post_1_mount` z=0.434, `camera_0_bottom_screw_frame` z=0.384, `camera_0_link` z=0.3965, `lidar2d_0_link` z=0.434, `lidar2d_0_laser` z=0.4814 — identical extrinsics to the pre-mount validated robot (old chain values matched to 4 decimals). Live `/tf_static` confirmed `post_0_link→post_0_mount` (0,0,0.20), `post_1_link→post_1_mount` (0,0,0.25), `post_0_mount→camera_0_bottom_screw_frame` (0,0,0), `post_1_mount→lidar2d_0_link` (0,0,0), plus camera optical frames and lidar2d_0_laser offset 0.0474.
+  - **SDF/contact verification:** `gz sdf -p` shows base_link lumped collisions `base_link_fixed_joint_lump__chassis_link_collision`, `..._post_0_link_collision_1`, `..._camera_0_link_collision_2`, `..._post_1_link_collision_3`; the upstream hokuyo_ust has visual-only geometry (no collision element). Adding posts shifted the lump indices, so `config/bringup.yaml` contact target list was updated to those exact four names (test_overlay updated) rather than keeping stale camera `_collision_1`/nonexistent lidar `_collision_2`; chassis/wheel contact names unchanged; all four wheel sensors unchanged. Config verified unchanged: LiDAR rate 10 Hz/720 samples/range 0.10–25.0, mapper/navsimu `sensor_range_m: 12.0`, Nav2 radii 0.45/0.50, StopZone 0.45/SlowdownZone 0.65, evaluator radius 0.31.
+  - **Live sensor contract (`check_contract.py --timeout 15`):** **7/7 PASS** — clock advanced 0.50 s, rgb rgb8, depth 32FC1, camera_info fx=443.53, imu finite, scan span 360 deg range_max 25.00, wheel_odom present. (`mount-post-diag1` showed an initial `/clock` forwarding delay/controller_manager no-clock warnings until ROS clock became available; after that all checks passed.)
+  - **Live tracking with posts (mount-post-diag1 partial, aborted at sim ~88 s only to apply the contact config update):** 0 localization losses; `cuVSLAM input: pairs=300 ... max_vo_speed=0.53 ... vo_jumps=0 raw_map_jumps=0 ... wheel_rx=510 ... pg_nodes=11 pg_acc=9 pg_rej=0 pg_pending_xy=0.000 pg_untrusted=0`; map vs GT error **0.004 m** at t≈55 s; `collisions.csv` header only (0 collisions); screenshot `runs/mount-verify/gz_follow_crop.png` shows the J100 with grey support post rising from yellow deck to sensor and white wireframe collision box (no free-floating sensor body). Post-mount run had startup clock/init delay (~45 sim s) with no motion during that time; dropped startup backlog frames (`rgb_drop=1344` at pairs=300, not increasing after tracking steady: 1349 at 600, 1349 at 900) and then processed ~98% live frames.
+- **Evidence:** test output in session; `/tmp/robot_posts.urdf`, `/tmp/robot_posts.sdf`; `runs/acceptance-mount-post-diag1/runs/acceptance-20261228T011726Z-seed11/{launch.log,ground_truth.csv,collisions.csv,clearpath_setup/robot.urdf.xacro}`; `runs/mount-verify/{gz_follow.png,gz_follow_crop.png,verify_tf.py}`; updated `bringup.yaml`, `test_overlay.py`, `test_robot_mounts.py`, `docs/design.md`.
+- **Cause / diagnosis:** Real post mounts satisfy the plan fallback with zero sensor offsets and restore validated tracking; the contact-name shift was a real generator side effect of adding fixed links and is now reflected in bringup contact sensors. No gates changed.
+- **Fix / next:** Final live non-headless diagnostic seed 11 with post mounts + corrected contact config launched as `mount-post-diag2` (TEST-0095). If all hard gates pass, proceed to three sequential acceptance seeds 11/22/33, archive, update docs/logs, tag `v0.1.0` only on 3/3 pass.
 

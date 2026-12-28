@@ -86,22 +86,28 @@ overlay:
   contacts:
     gz_topic: /navsimu/contacts_gz
     update_rate_hz: 30.0
-    # URDF->SDF fixed-joint lumping moves the chassis, camera and LiDAR
+    # URDF->SDF fixed-joint lumping moves the chassis, post, camera and LiDAR
     # collisions onto base_link and renames them
-    # base_link_fixed_joint_lump__<child_link>_collision[_index] (verified with
-    # the pinned generators: base_link_fixed_joint_lump__chassis_link_collision,
-    # ...__camera_0_link_collision_1, ...__lidar2d_0_link_collision_2).
-    # Contact sensors are therefore attached to the final SDF links below.
-    # Body collisions lumped onto base_link plus the four wheel collisions.
-    # Wheels always touch the ground plane, so the contacts stream includes
-    # wheel-ground contacts; the evaluation recorder ignores contacts whose
-    # collision name mentions the ground (see navsimu_eval ground_truth_recorder).
+    # base_link_fixed_joint_lump__<child_link>_collision[_index]. Verified on
+    # the regenerated SDF with the single-post camera/LiDAR mounts (TEST-0094):
+    #   base_link_fixed_joint_lump__chassis_link_collision
+    #   base_link_fixed_joint_lump__post_0_link_collision_1
+    #   base_link_fixed_joint_lump__camera_0_link_collision_2
+    #   base_link_fixed_joint_lump__post_1_link_collision_3
+    # The upstream hokuyo_ust description is visual-only (no collision
+    # element), so no LiDAR collision body exists; its sensor rays are handled
+    # by the mapper/collision_monitor instead. Contact sensors are attached to
+    # the final SDF links below. Wheels always touch the ground plane, so the
+    # contacts stream includes wheel-ground contacts; the evaluation recorder
+    # ignores contacts whose collision name mentions the ground (see
+    # navsimu_eval ground_truth_recorder).
     targets:
       - link: base_link
         collisions:
           - base_link_fixed_joint_lump__chassis_link_collision
-          - base_link_fixed_joint_lump__camera_0_link_collision_1
-          - base_link_fixed_joint_lump__lidar2d_0_link_collision_2
+          - base_link_fixed_joint_lump__post_0_link_collision_1
+          - base_link_fixed_joint_lump__camera_0_link_collision_2
+          - base_link_fixed_joint_lump__post_1_link_collision_3
       - link: front_left_wheel_link
         collisions: [front_left_wheel_link_collision]
       - link: front_right_wheel_link
