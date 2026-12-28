@@ -59,14 +59,12 @@ def test_live_backlog_keeps_freshest_frames_and_bounds_drops():
         a._on_rgb(_fake_rgb(t))
     assert len(a._pending_rgb) == 4
     assert a._diag['rgb_drop'] == 6
-    # One frame per timer callback: no multi-frame drain stalls.
+    # The bounded batch (freshest 4) drains in one callback to avoid timer-grid
+    # quantization; cap keeps burst latency well below the 0.5 s sim TTL.
     a._drain_pending()
-    assert len(processed) == 1
-    assert abs(processed[0] - (1.0 + 6 * 0.033)) < 1e-6
-    assert len(a._pending_rgb) == 3
-    for _ in range(3):
-        a._drain_pending()
     assert len(processed) == 4
+    assert abs(processed[0] - (1.0 + 6 * 0.033)) < 1e-6
+    assert abs(processed[-1] - (1.0 + 9 * 0.033)) < 1e-6
     assert len(a._pending_rgb) == 0
     assert a._diag['pairs'] == 4
 

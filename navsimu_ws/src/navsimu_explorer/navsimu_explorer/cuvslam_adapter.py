@@ -781,10 +781,13 @@ class CuVSLAMAdapter(Node):
                     self._diag['max_img_gap_s'] = gap_s
             self._diag['last_pair_ns'] = stamp_ns
             self._process_frame(stamp_ns, stamp_msg, rgb, depth_mm)
-            # At most one tracked frame per timer callback: bounds callback
-            # latency so health/TF timers stay responsive; the next callback
-            # immediately continues with the remaining freshest frames.
-            remaining.extend(self._pending_rgb[index + 1:])
+            # Process all paired frames currently queued (up to the bounded
+            # queue cap) in this callback. Limiting to one frame per 0.02 s
+            # sim timer quantizes service to the timer grid (~0.27 wall s),
+            # which dropped 10-50% of frames on shared GPUs and caused
+            # cuVSLAM raw VO yaw/translation glitches (TEST-0098/0100).
+            # The queue cap keeps burst latency well under the 0.5 s sim
+            # localization-loss TTL while allowing continuous catch-up.
             if self._diag['pairs'] % 300 == 0:
                 d = self._diag
                 self.get_logger().info(
@@ -810,7 +813,6 @@ class CuVSLAMAdapter(Node):
                     f"pg_resid={self._smoother.optimization_stats['residual']:.4f} "
                     f"pg_untrusted={int(self._smoother.untrusted)}"
                 )
-            break
         self._pending_rgb = remaining[-self.max_pending_rgb_frames:]
 
     def _process_frame(self, stamp_ns: int, stamp_msg, rgb: np.ndarray, depth_mm: np.ndarray) -> None:
