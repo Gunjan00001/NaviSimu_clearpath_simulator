@@ -28,7 +28,7 @@ _Last updated: 2026-12-26_
 
 | Result | Count |
 |---|---|
-| PASS | 28 |
+| PASS | 29 |
 | FAIL | 58 |
 | BLOCKED | 2 |
 | NOT RUN | 3 |
@@ -38,6 +38,7 @@ _Last updated: 2026-12-26_
 | ID | Date (UTC) | Commit | Host | Plan area | Check | Result |
 |---|---|---|---|---|---|---|
 | TEST-0090 | 2026-12-23 | 8e35d19 | Windows authoring host (local `.venv`, not runtime) | Tasks 3, 5, 4-config | Pure-logic unit checks for known warehouse-envelope clipping | PASS |
+| TEST-0091 | 2026-12-28 | f1533f4 | `jiit-gpu01` PBS jobs 22981/22982/22983 (GPU 5/3/1, 2 cpu/1 gpu, 2 h walltime), Ubuntu 24.04 rootfs, A100 | Dev-bag live-rate replay segment (record offset 7350 s, duration 4800 s ⇒ sim ~1095–1811 s) at `REPLAY_RATE=1.0` (~4.5 frames/s wall = live RTF 0.15 arrival) | `replay_phase0.py --bag <new bag> --rate 1.0 --start-offset 7350 --playback-duration 4800 --skip-save-map` for tuneC / default / mid sigmas | PASS (diagnostic; tuneC default both pass aligned segment ATE: tuneC **0.136 m** max 0.324 final 0.255 with 20,700 pairs/910 drops, 0 rejects/696 accepted, opt 38.6 ms; default **0.088 m** max 0.251 final 0.204 with 21,300 pairs/141 drops; both untrusted false, limiter within rates, 1.0 tracking; mid stronger-wheel config failed at t~1447 with untrusted/rejections; raw stats ATE 17.0 m is unaligned segment-frame offset artifact, aligned start-frame error reported) |
 | TEST-0001 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Task 1 / Task 2 — Phase 0 | Simulation bring-up, sensor contract, cuVSLAM tracking gate | BLOCKED |
 | TEST-0002 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Tasks 2–7 | Pure-logic unit checks (initial empty-workspace status) | NOT RUN |
 | TEST-0003 | 2026-12-22 | 4b91878 (code on `build/foundation`) | Windows authoring host (local `.venv`, not runtime) | Tasks 2, 3, 4-config, 5, 6-core, 7 | Pure-logic unit tests and static config checks | PASS |
@@ -1795,4 +1796,27 @@ Copy this block for every new test attempt and add a row to the index and summar
   - if no candidate can be rejected and the correction still has not drained within the timeout → untrusted.
   Added regression test `test_pending_timeout_rejecting_newest_candidate_restarts_drain_window`; **116 pytests pass**, compileall clean. No gate changes.
 - **Next step / retest ID:** TEST-0091 — development-bag replay at rate **1.0** (same wall arrival/sim rate as live RTF 0.15: ~4.5 frames/s wall, ~0.149 sim/wall) with frozen tuneC and default weights, using the new queue cap; compare VO/map error, frame drops, accepted/rejected SLAM, limiter/untrusted. If live-like frame delivery explains the excursion, tune a robust config on the dev bag at rate 1.0 and freeze; then rerun one live diagnostic seed.
+
+### TEST-0091 — Development-bag rate-1.0 segment replay (live-like frame timing) for tuneC/default/mid
+
+- **Date (UTC):** 2026-12-27 08:10–09:30 (jobs completed; analyzed 2026-12-28 00:55)
+- **Result:** PASS (diagnostic dev replay; tuneC and default pass aligned segment ATE <0.25 m; mid config rejected)
+- **Commit:** f1533f4 (pending-timeout fix + queue cap)
+- **Host:** `jiit-gpu01` PBS jobs **22981** (tuneC, GPU 5/domain 93), **22982** (default, GPU 3/domain 94), **22983** (mid, GPU 1/domain 95), 2 CPUs/1 GPU, 2 h walltime, Ubuntu 24.04 rootfs, A100 shared node.
+- **Plan area / phase:** Task 4 follow-up after live TEST-0090: reproduce live-like frame arrival/timing on the development bag moving path.
+- **Command / check:** `scripts/cluster/run_replay_case_gpu.pbs` with `BAG_PATH=<new bag>`, `START_OFFSET=7350`, `PLAYBACK_DURATION=4800`, `REPLAY_RATE=1.0` (record duration 4800 s at 1.0 ⇒ ~715 sim s, ~4.5 camera frames/s wall matching live RTF 0.15), `REPLAY_TIMEOUT_S=6000`, `SKIP_SAVE_MAP=1`, `ADAPTER_PARAMS="pose_graph_enabled:=true"` plus:
+  - tuneC frozen: VO .03/.015, wheel .05/.03, gyro .03 (GYRO .03).
+  - default: VO .05/.02, wheel .005/.005, gyro .005.
+  - mid: VO .04/.018, wheel .02/.015, gyro .015.
+- **Expected:** Determine whether live-like delivery rate causes VO/pose-graph excursions; passing config should keep aligned segment ATE ≤0.25 m, no untrusted/LOST, limiter within 0.15 m/s & rad/s, and process the moving segment continuously.
+- **Actual (wall 4,810 s each; segment sim ~1095–1811 s; GT path length ~130 m including vertical aisle runs and two raw false jumps):**
+  - **Frame delivery at rate 1.0:** tuneC processed 20,700 pairs / 21,610 RGB rx = **95.8%** (drops 910, 4.2%); default processed 21,300 / 21,441 = **99.3%** (drops 141, 0.7%); both far above live diag2's 65% (GPU1 contention).
+  - **Aligned segment ATE** (replay map frame resets at segment start; rigid start-pose alignment using GT yaw at first sample then position error; raw `stats.json` ATE 17.0 m is unaligned absolute-frame offset artifact, not a localization error):
+    - **tuneC:** **ATE 0.136 m**, max **0.324 m**, final 0.255 m; 697 nodes, **696 accepted / 0 rejected**; pending 0, untrusted false; optimizer 38.64 ms; limiter max reported step 0.0297 m / 0.0125 rad (within 0.15 m/s & 0.15 rad/s at the recorded dt); tracking fraction 1.0 after start; status LOST 5 only startup snapshots.
+    - **default:** **ATE 0.088 m**, max **0.251 m**, final 0.204 m; 692 nodes, **691 accepted / 0 rejected**; pending 0, untrusted false; optimizer 36.49 ms; limiter 0.02475 m / 0.0087 rad; tracking 1.0; 0 raw SLAM jumps (raw_max 1.43 m/s vs tuneC 2 jumps max 3.68 m/s).
+    - **mid (wheel .02/.015, gyro .015, VO .04/.018):** tracking fraction **0.5167**, LOST 6411 snapshots; 681 nodes, **680 rejected / 0 accepted**, untrusted true; pending_limit rejections 412, xy_gate 266; stopped tracking at t~1447 (aligned ATE 0.125 before failure). Rejected as candidate.
+  - Note: full-bag rate-0.5 validation remains TEST-0086/0087/0088 (tuneC new bag ATE 0.1185 m, old bag held-out 0.1210 m; default new bag 0.1152 m; all unaligned full-start).
+- **Evidence:** `runs/replay-matrix/dev-rate1-{tuneC,default,mid}/{stats.json,error_timeseries.csv,map_odom_timeseries.csv,adapter.log,runner.log,gpu.log}`; aligned ATE recalculated from `error_timeseries.csv` est/gt positions with initial SE(2) start alignment (first est/gt yaw and position).
+- **Cause / diagnosis:** On a GPU/CPU allocation where the adapter processes ~4.3 frames/s wall (96–99% at live arrival rate), tuneC and default both pass on the moving dev segment; default is slightly more accurate and robust (tighter wheel/gyro, fewer drops) while tuneC has full old-bag held-out + full new-bag validation and also stays well below 0.25 m. The live diag2 1.9 m excursion occurred on GPU1 where only 65% of frames were processed (2.87 pairs/s wall) due shared-node contention, so GPU selection / frame throughput is the leading contributor; pending-timeout latch was a separate bug fixed in f1533f4. Mid config's tighter wheel/gyro vs VO caused gate/pending overload and is rejected.
+- **Fix / next:** Retain frozen tuneC production config (full validation intact); relaunch live non-headless diagnostic seed 11 on **GPU 3** (`posegraph-diag3`) with fixed pending logic + queue cap, verifying early pair throughput/drops; if it passes gates, proceed to sequential acceptance seeds 11/22/33 (fresh tag) and archive/tag only on 3/3 pass.
 
