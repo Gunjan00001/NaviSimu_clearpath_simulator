@@ -382,3 +382,55 @@ def test_pending_timeout_rejecting_newest_candidate_restarts_drain_window():
         sm.current_map_pose(vo_last, stamp_s=t)
     assert not sm.untrusted
     assert sm.pending_xy < 1e-6
+
+def test_yaw_glitch_far_from_origin_uses_physical_pose_pending():
+    # Live TEST-0095: a cuVSLAM raw yaw glitch at map radius ~14 m changed the
+    # map->odom correction translation by ~r*dyaw (>0.75 m) while the physical
+    # output pose changed by only centimetres. Pending/LOST must be evaluated on
+    # the physical map pose, and translation/yaw limiter steps must move together
+    # proportionally so no map-pose excursion appears while draining.
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    t = 0.0
+    x = 0.0
+    for i in range(29):
+        if i > 0:
+            x += 0.5
+            t += 1.0
+        vo = Pose2D(x, 0.0, 0.0)
+        cand = Pose2D(x, 0.0, 0.0) if i > 0 else None
+        sm.add_node(t, vo, slam_candidate=cand, gyro_yaw_delta=0.0 if i > 0 else None)
+        if i > 0:
+            sm.optimize()
+            sm.current_map_pose(vo, stamp_s=t)
+    assert not sm.untrusted and sm.pending_xy < 1e-9
+    pub_before = sm.published_correction
+    # VO yaw glitch +0.35 rad at x=14 m (gyro correctly reports ~0), no new SLAM
+    # candidate; graph follows ~80% of VO, leaving a ~0.07 rad map->odom yaw
+    # correction whose raw translation lever arm exceeds 0.75 m.
+    vo = Pose2D(x + 0.5, 0.0, 0.35)
+    t += 1.0
+    sm.add_node(t, vo, slam_candidate=None, gyro_yaw_delta=0.0)
+    sm.optimize()
+    desired_pre = sm._current_desired(vo)
+    raw_corr_delta = math.hypot(desired_pre.x - pub_before.x, desired_pre.y - pub_before.y)
+    assert raw_corr_delta > 0.75
+    out = sm.current_map_pose(vo, stamp_s=t)
+    assert not sm.untrusted
+    assert len(sm.rejected_slam) == 0
+    assert sm.pending_xy < 0.1
+    assert sm.pending_yaw > 0.01
+    target = sm.poses[-1]
+    max_err = 0.0
+    for _ in range(300):
+        t += 1.0 / 30.0
+        out = sm.current_map_pose(vo, stamp_s=t)
+        max_err = max(max_err, math.hypot(out.x - target.x, out.y - target.y))
+        assert sm.last_correction_step_xy <= 0.15 / 30.0 + 1e-9
+        assert sm.last_correction_step_yaw <= 0.15 / 30.0 + 1e-9
+    assert not sm.untrusted
+    assert sm.pending_xy < 1e-6 and sm.pending_yaw < 1e-6
+    # Proportional translation+yaw limiting keeps the physical map pose stable
+    # during the correction drain (no rotation lever-arm excursion).
+    assert max_err < 0.25
+

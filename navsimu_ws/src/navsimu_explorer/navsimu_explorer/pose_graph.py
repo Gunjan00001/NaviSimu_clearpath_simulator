@@ -272,6 +272,8 @@ class PlanarPoseGraphSmoother:
         self._last_desired_corr = Pose2D()
         self._last_update_stamp_s: float | None = None
         self._pending_since_s: float | None = None
+        self._pending_physical_xy: float = 0.0
+        self._pending_physical_yaw: float = 0.0
         self._last_optimize_stats: dict = {
             "iterations": 0,
             "cost": 0.0,
@@ -306,14 +308,19 @@ class PlanarPoseGraphSmoother:
 
     @property
     def pending_xy(self) -> float:
-        return math.hypot(
-            self._last_desired_corr.x - self._published_corr.x,
-            self._last_desired_corr.y - self._published_corr.y,
-        )
+        # Pending correction measured on the physical map pose at the current
+        # robot frame (desired vs published), not raw map->odom translation:
+        # a small yaw correction at a map position far from the odom origin
+        # implies a large correction-translation lever arm (~radius * dyaw)
+        # although the robot pose changes by centimetres. Using the physical
+        # pose avoids false pending_limit/LOST on a yaw glitch at distance
+        # (TEST-0095 live: 0.062 rad VO yaw glitch at r~14 m gave 0.85 m
+        # map->odom translation pending while the physical pose was 0.12 m).
+        return self._pending_physical_xy
 
     @property
     def pending_yaw(self) -> float:
-        return wrap_angle(self._last_desired_corr.yaw - self._published_corr.yaw)
+        return self._pending_physical_yaw
 
     @property
     def factor_counts(self) -> dict[str, int]:
@@ -602,15 +609,22 @@ class PlanarPoseGraphSmoother:
         desired_map = compose_pose(self._poses[-1], delta)
         return self._desired_correction_for(odom_pose, desired_map)
 
+    def _set_pending(self, odom_pose: Pose2D, desired_corr: Pose2D) -> tuple[float, float]:
+        """Update physical pending pose (map pose desired vs published)."""
+        self._last_desired_corr = desired_corr
+        desired_map = compose_pose(desired_corr, odom_pose)
+        published_map = compose_pose(self._published_corr, odom_pose)
+        delta = relative_pose(published_map, desired_map)
+        self._pending_physical_xy = math.hypot(delta.x, delta.y)
+        self._pending_physical_yaw = abs(wrap_angle(delta.yaw))
+        return self._pending_physical_xy, self._pending_physical_yaw
+
     def _maybe_reject_if_inconsistent(self, odom_pose: Pose2D, stamp_s: float) -> None:
         cfg = self.config
         desired = self._current_desired(odom_pose)
-        self._last_desired_corr = desired
-        pending_xy = math.hypot(desired.x - self._published_corr.x,
-                                desired.y - self._published_corr.y)
-        pending_yaw = wrap_angle(desired.yaw - self._published_corr.yaw)
+        pending_xy, pending_yaw = self._set_pending(odom_pose, desired)
         too_far = pending_xy > cfg.max_pending_xy_m + 1e-12
-        if pending_xy > 1e-9 or abs(pending_yaw) > 1e-9:
+        if pending_xy > 1e-9 or pending_yaw > 1e-9:
             if self._pending_since_s is None:
                 self._pending_since_s = stamp_s
             elapsed = stamp_s - self._pending_since_s
@@ -618,22 +632,19 @@ class PlanarPoseGraphSmoother:
             self._pending_since_s = None
             elapsed = 0.0
         timed_out = elapsed > cfg.max_pending_time_s + 1e-12 and (
-            pending_xy > 1e-9 or abs(pending_yaw) > 1e-9
+            pending_xy > 1e-9 or pending_yaw > 1e-9
         )
         if too_far or timed_out:
             reason = "pending_limit" if too_far else "pending_timeout"
             self._reject_reason = reason
             rejected = self._reject_newest_slam(reason)
             desired = self._current_desired(odom_pose)
-            self._last_desired_corr = desired
-            pending_xy = math.hypot(desired.x - self._published_corr.x,
-                                    desired.y - self._published_corr.y)
-            pending_yaw = wrap_angle(desired.yaw - self._published_corr.yaw)
+            pending_xy, pending_yaw = self._set_pending(odom_pose, desired)
             if pending_xy > cfg.max_pending_xy_m + 1e-12:
                 # Even after dropping the newest SLAM factor (when present),
                 # the required correction still exceeds the hard pending bound.
                 self.untrusted = True
-            elif pending_xy <= 1e-9 and abs(pending_yaw) <= 1e-9:
+            elif pending_xy <= 1e-9 and pending_yaw <= 1e-9:
                 self._pending_since_s = None
             elif rejected:
                 # The newest SLAM candidate was removed and the remaining
@@ -666,7 +677,7 @@ class PlanarPoseGraphSmoother:
                 raise ValueError("stamp_s must be finite when provided")
         self._maybe_reject_if_inconsistent(odom_pose, stamp)
         desired = self._current_desired(odom_pose)
-        self._last_desired_corr = desired
+        self._set_pending(odom_pose, desired)
         dx = desired.x - self._published_corr.x
         dy = desired.y - self._published_corr.y
         dyaw = wrap_angle(desired.yaw - self._published_corr.yaw)
@@ -674,24 +685,28 @@ class PlanarPoseGraphSmoother:
         dt = 0.0 if self._last_update_stamp_s is None else max(0.0, stamp - self._last_update_stamp_s)
         max_step_xy = cfg.correction_xy_rate_mps * dt
         max_step_yaw = cfg.correction_yaw_rate_radps * dt
-        if dist <= max_step_xy + 1e-12:
-            new_x, new_y = desired.x, desired.y
-        elif dist > 0.0:
-            scale = max_step_xy / dist
-            new_x = self._published_corr.x + dx * scale
-            new_y = self._published_corr.y + dy * scale
+        # Move translation and yaw together by one common fraction so both
+        # per-frame map->odom steps respect the configured rate caps; keeping
+        # them proportional avoids rotating the correction ahead of its
+        # translation lever arm when the robot is far from the odom origin.
+        frac = 1.0
+        if dist > max_step_xy + 1e-12 and dist > 0.0:
+            frac = min(frac, max_step_xy / dist)
+        if abs(dyaw) > max_step_yaw + 1e-12:
+            frac = min(frac, max_step_yaw / abs(dyaw))
+        if frac >= 1.0:
+            new_x, new_y, new_yaw = desired.x, desired.y, desired.yaw
         else:
-            new_x, new_y = self._published_corr.x, self._published_corr.y
-        if abs(dyaw) <= max_step_yaw + 1e-12:
-            new_yaw = desired.yaw
-        else:
-            new_yaw = wrap_angle(self._published_corr.yaw + math.copysign(max_step_yaw, dyaw))
+            new_x = self._published_corr.x + frac * dx
+            new_y = self._published_corr.y + frac * dy
+            new_yaw = wrap_angle(self._published_corr.yaw + frac * dyaw)
         step_xy = math.hypot(new_x - self._published_corr.x, new_y - self._published_corr.y)
         step_yaw = wrap_angle(new_yaw - self._published_corr.yaw)
         self._published_corr = Pose2D(new_x, new_y, new_yaw)
         self._last_update_stamp_s = stamp
         self.last_correction_step_xy = step_xy
         self.last_correction_step_yaw = abs(step_yaw)
-        if abs(wrap_angle(desired.x - new_x)) < 1e-12 and abs(wrap_angle(desired.y - new_y)) < 1e-12 and abs(wrap_angle(desired.yaw - new_yaw)) < 1e-12:
+        pending_xy, pending_yaw = self._set_pending(odom_pose, desired)
+        if pending_xy <= 1e-12 and pending_yaw <= 1e-12:
             self._pending_since_s = None
         return compose_pose(self._published_corr, odom_pose)
