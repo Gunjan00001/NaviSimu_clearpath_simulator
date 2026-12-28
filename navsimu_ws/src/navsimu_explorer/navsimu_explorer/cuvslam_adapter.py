@@ -180,9 +180,10 @@ class CuVSLAMAdapter(Node):
             'imu_frequency_hz': 100.0,
             # cuVSLAM Slam.Config.max_map_size: 0 keeps every keyframe (no pruning).
             'slam_max_map_size': 0,
-            # Odometry bundle-adjustment mode: matrix winner uses default true;
-            # async_sba=false failed live ATE under RTF cap (TEST-0078).
-            'async_sba': True,
+            # Odometry bundle-adjustment mode: false restores the clean full-rate
+            # live VO behavior of TEST-0078 under RTF cap 0.15 (raw SLAM false
+            # closures are now gated by the pose graph; TEST-0096/0098).
+            'async_sba': False,
             'use_motion_model': True,
             'use_slam': True,
             # Loaded from cuvslam.yaml in production. The planar pose-graph

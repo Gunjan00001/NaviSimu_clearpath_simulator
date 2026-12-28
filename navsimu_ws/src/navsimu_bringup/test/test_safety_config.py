@@ -176,7 +176,7 @@ def test_cuvslam_config_exposes_planar_constraint_switch():
     # constraints. Pose-graph parameters are added disabled until replay proof.
     assert params["slam_sync_mode"] is False
     assert params["slam_planar_constraints"] is False
-    assert params["async_sba"] is True
+    assert params["async_sba"] is False
     assert params["use_motion_model"] is True
     assert params["use_slam"] is True
     assert params["use_imu"] is False
@@ -213,7 +213,7 @@ def test_cuvslam_pose_graph_parameters_parse_and_disabled_until_replay():
     # Smoother requires non-blocking cuVSLAM SLAM.
     assert params["slam_sync_mode"] is False
     assert params["use_slam"] is True
-    assert params["async_sba"] is True
+    assert params["async_sba"] is False
     assert params["use_imu"] is False
 
 

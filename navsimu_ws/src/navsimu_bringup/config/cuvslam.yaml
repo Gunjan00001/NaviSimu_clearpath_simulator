@@ -34,11 +34,16 @@ cuvslam_adapter:
     imu_frequency_hz: 100.0
     # 0 = keep every SLAM keyframe (no pruning during a 30 minute run).
     slam_max_map_size: 0
-    # cuVSLAM OdometryConfig.async_sba: async_sba=false tested live with RTF cap
-    # 0.15 (TEST-0078) tracked well (7 losses) but async SLAM false loop closure
-    # caused a 10 m map jump at t=1750 (ATE 2.352 m). Restored to true for the
-    # matrix sync-mode winner retest under RTF cap (TEST-0079).
-    async_sba: true
+    # cuVSLAM OdometryConfig.async_sba: live diagnostics TEST-0096/0098 showed
+    # async_sba=true under live RTF 0.15 + shared-node contention produced raw
+    # cuVSLAM VO yaw/translation glitches and late divergence (even though the
+    # offline slower-than-real-time replay passed). TEST-0078 with
+    # async_sba=false under RTF cap 0.15 processed all 30 Hz frames (57,300
+    # pairs / 2 drops), 0 VO jumps, max_img_gap 0.594 s, 0.98 m/s VO; its only
+    # failure was a late raw SLAM false loop closure, which the planar pose
+    # graph now gates/rejects (TEST-0096/0097). Restore async_sba=false with
+    # slam_sync_mode=false (non-blocking asynchronous SLAM).
+    async_sba: false
     use_motion_model: true
     use_slam: true
     # Production with the planar pose-graph smoother uses asynchronous cuVSLAM
