@@ -394,6 +394,7 @@ class CuVSLAMAdapter(Node):
         self._prev_diag_pose = None
         self._diag = {
             'rgb_rx': 0, 'depth_rx': 0, 'depth_drop': 0, 'pairs': 0, 'rgb_drop': 0,
+            'odom_ms_sum': 0.0, 'slam_ms_sum': 0.0, 'frame_ms_sum': 0.0, 'timed_frames': 0,
             'imu_rx': 0, 'imu_sent': 0, 'imu_late': 0, 'track_none': 0,
             'imu_wait_timeouts': 0,
             'last_pair_ns': None, 'last_imu_ns': None,
@@ -811,7 +812,10 @@ class CuVSLAMAdapter(Node):
                     f"pg_iters={self._smoother.optimization_stats['iterations']} "
                     f"pg_cost={self._smoother.optimization_stats['cost']:.4f} "
                     f"pg_resid={self._smoother.optimization_stats['residual']:.4f} "
-                    f"pg_untrusted={int(self._smoother.untrusted)}"
+                    f"pg_untrusted={int(self._smoother.untrusted)} "
+                    f"timing_ms=(odom={d['odom_ms_sum'] / max(1, d['timed_frames']):.1f} "
+                    f"slam={d['slam_ms_sum'] / max(1, d['timed_frames']):.1f} "
+                    f"frame={d['frame_ms_sum'] / max(1, d['timed_frames']):.1f})"
                 )
         self._pending_rgb = remaining[-self.max_pending_rgb_frames:]
 
@@ -859,13 +863,16 @@ class CuVSLAMAdapter(Node):
                         self._gravity_error_logged = True
                         self.get_logger().warn(f'Cannot create cuVSLAM Internals for keyframe forcing: {exc}')
             internals = self._kf_internals
+        t_frame0 = time.perf_counter()
         try:
+            t_odom0 = time.perf_counter()
             if internals is not None:
                 odom_est = self._odom.track(
                     stamp_ns, [rgb], depths=[depth_mm], internals=internals
                 )
             else:
                 odom_est = self._odom.track(stamp_ns, [rgb], depths=[depth_mm])
+            self._diag['odom_ms_sum'] += (time.perf_counter() - t_odom0) * 1000.0
         except Exception as exc:  # pragma: no cover - runtime only
             self.get_logger().warn(f'cuVSLAM track failed: {exc}', throttle_duration_sec=2.0)
             return
@@ -948,8 +955,10 @@ class CuVSLAMAdapter(Node):
         slam_pose = None
         if self._startup_ready and self._slam is not None:
             try:
+                t_slam0 = time.perf_counter()
                 self._slam.track(self._odom.get_state(), None)
                 slam_pose = self._slam.get_pose()
+                self._diag['slam_ms_sum'] += (time.perf_counter() - t_slam0) * 1000.0
             except Exception as exc:  # pragma: no cover - runtime only
                 self._diag['slam_track_errors'] += 1
                 self.get_logger().warn(f'cuVSLAM SLAM track failed: {exc}', throttle_duration_sec=2.0)
@@ -1124,6 +1133,8 @@ class CuVSLAMAdapter(Node):
         self.odom_pub.publish(odom_msg)
 
         self.health.mark_pose(stamp_s)
+        self._diag['frame_ms_sum'] += (time.perf_counter() - t_frame0) * 1000.0
+        self._diag['timed_frames'] += 1
 
     def _on_tf_refresh(self) -> None:
         """Re-stamp the latest pose transforms at the current sim time.
