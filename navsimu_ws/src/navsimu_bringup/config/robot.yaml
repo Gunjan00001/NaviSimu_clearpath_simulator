@@ -15,6 +15,13 @@
 #   - Intel RealSense d435 (front RGB-D, 640x480 @ 30 Hz) on front_0_mount;
 #   - Hokuyo UST 2D LiDAR on default_mount (upstream 40 Hz; the bring-up overlay
 #     adds a 10 Hz, 360 degree, 720-beam, 25 m GPU LiDAR that becomes /navsimu/scan);
+#   - Sensor mount plane: default_mount is attached to chassis_link at the J100
+#     top-deck height (z = 0.184 m), and front_0_mount is its child on the same
+#     plane. The d435 bottom_screw_frame origin and the Hokuyo bracket base are
+#     their body bottoms, so both sensors use xyz z = 0.0 to rest flush on the
+#     deck (no floating z offsets or invisible supports). Resulting base_link
+#     heights: camera body bottom 0.184 m (top ~0.209 m), Hokuyo base 0.184 m
+#     with laser plane ~0.2314 m. Mounts/sensors and LiDAR range/rate unchanged.
 #   - the J100 built-in IMU (50 Hz) stays upstream; the bring-up overlay adds a
 #     100 Hz IMU on imu_0_link that becomes /navsimu/imu for cuVSLAM;
 #   - wheel odometry is published by the diff-drive controller on /platform/odom
@@ -46,7 +53,7 @@ sensors:
       urdf_enabled: true
       launch_enabled: true
       parent: front_0_mount
-      xyz: [0.0, 0.0, 0.20]
+      xyz: [0.0, 0.0, 0.0]   # d435 bottom_screw_frame flush on top deck (z=0.184 m)
       rpy: [0.0, 0.0, 0.0]
       ros_parameters:
         intel_realsense:
@@ -62,7 +69,7 @@ sensors:
       urdf_enabled: true
       launch_enabled: true
       parent: default_mount
-      xyz: [0.0, 0.0, 0.25]
+      xyz: [0.0, 0.0, 0.0]   # Hokuyo bracket base flush on top deck (z=0.184 m; laser plane ~0.2314 m)
       rpy: [0.0, 0.0, 0.0]
       ros_parameters:
         urg_node:
