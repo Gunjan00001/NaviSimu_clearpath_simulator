@@ -176,6 +176,7 @@ def test_cuvslam_config_exposes_planar_constraint_switch():
     # constraints. Pose-graph parameters are added disabled until replay proof.
     assert params["slam_sync_mode"] is False
     assert params["slam_planar_constraints"] is False
+    assert params["slam_throttling_time_ms"] == 10000
     assert params["async_sba"] is False
     assert params["use_motion_model"] is True
     assert params["use_slam"] is True

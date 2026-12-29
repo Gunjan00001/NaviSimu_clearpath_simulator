@@ -203,6 +203,13 @@ class CuVSLAMAdapter(Node):
             # invokes this node without the YAML, so defaults mirror production.
             'slam_sync_mode': False,
             'slam_planar_constraints': False,
+            # cuVSLAM Slam.Config.throttling_time_ms: minimum spacing between
+            # loop-closure/PGO events. Live TEST-0114 window_max telemetry
+            # showed async Slam.track blocking the tracking callback 1.6-3.4 s
+            # (and a sustained 3-5 core background-SLAM CPU storm in one
+            # window) when loop-closure optimizations ran under shared-node
+            # contention; throttling loop closures spaces those events out.
+            'slam_throttling_time_ms': 10000,
             # Attach the IMU to the cuVSLAM rig (Multisensor RGB-D + IMU).
             # Disabled by default: cuVSLAM 17.0.1's experimental Multisensor
             # inertial pose factor quantizes each frame's preintegrated dt
@@ -301,6 +308,7 @@ class CuVSLAMAdapter(Node):
         self.use_slam = bool(p('use_slam'))
         self.slam_sync_mode = bool(p('slam_sync_mode'))
         self.slam_planar_constraints = bool(p('slam_planar_constraints'))
+        self.slam_throttling_time_ms = int(p('slam_throttling_time_ms'))
         self.use_imu = bool(p('use_imu'))
         self.imu_lever_arm = bool(p('imu_lever_arm'))
         self.startup_force_enabled = bool(p('startup_force_enabled'))
@@ -422,6 +430,7 @@ class CuVSLAMAdapter(Node):
             'last_vo_xy': None, 'last_map_xy': None,
             'max_img_gap_s': 0.0, 'max_imu_gap_s': 0.0,
             'wheel_rx': 0, 'wheel_invalid': 0, 'wheel_late': 0,
+            'wheel_used': 0, 'wheel_missing': 0,
             'raw_map_jumps': 0, 'raw_max_map_speed': 0.0, 'raw_last_map_xy': None,
             'pose_graph_opt_ms': 0.0, 'pose_graph_iters': 0,
         }
@@ -669,6 +678,7 @@ class CuVSLAMAdapter(Node):
                 sync_mode=self.slam_sync_mode,
                 max_map_size=self.slam_max_map_size,
                 planar_constraints=self.slam_planar_constraints,
+                throttling_time_ms=self.slam_throttling_time_ms,
             )
             # The release wheel's top-level package re-exports Tracker and
             # calibration types; Odometry/Slam live in cuvslam.core (pycuvslam).
@@ -684,6 +694,7 @@ class CuVSLAMAdapter(Node):
                 f'{int(self._camera_info.height)}, {mode_label}, max_map_size={self.slam_max_map_size}, '
                 f'slam_sync_mode={self.slam_sync_mode}, async_sba={self.async_sba}, '
                 f'planar_constraints={self.slam_planar_constraints}, '
+                f'throttling_time_ms={self.slam_throttling_time_ms}, '
                 f'cuVSLAM {vslam.get_version()[0]})'
             )
             return True
@@ -851,7 +862,12 @@ class CuVSLAMAdapter(Node):
                     f"slam_ms={d['slam_ms_max']:.1f} frame_ms={d['frame_ms_max']:.1f} "
                     f"wall_gap_ms={d['frame_gap_ms_max']:.0f} "
                     f"rgb_gap_s={d['rgb_stamp_gap_s_max']:.3f}) "
-                    f"vo_yaw={d['last_vo_yaw']} map_yaw={d['last_map_yaw']}"
+                    f"vo_yaw={d['last_vo_yaw']} map_yaw={d['last_map_yaw']} "
+                    f"factor_counts=(vo={int(self._smoother.factor_counts['vo'])} "
+                    f"wheel={int(self._smoother.factor_counts['wheel'])} "
+                    f"gyro={int(self._smoother.factor_counts['gyro'])} "
+                    f"slam={int(self._smoother.factor_counts['slam'])}) "
+                    f"wheel_used={int(d['wheel_used'])} wheel_missing={int(d['wheel_missing'])}"
                 )
                 # Reset per-window timing maxima/averages at each periodic log
                 # so contention stalls are attributed to the window where they
@@ -1052,8 +1068,13 @@ class CuVSLAMAdapter(Node):
             vo2d = pose2d_from_matrix(t_odom_base)
             if self._pg_last_node_stamp_s is None:
                 # Node 0 fixed at (0,0,0); no SLAM candidate on the origin node.
+                wheel_pose0 = self._sample_wheel_pose(stamp_s)
+                if wheel_pose0 is None:
+                    self._diag['wheel_missing'] += 1
+                else:
+                    self._diag['wheel_used'] += 1
                 self._smoother.add_node(
-                    stamp_s, vo2d, wheel_pose=self._sample_wheel_pose(stamp_s),
+                    stamp_s, vo2d, wheel_pose=wheel_pose0,
                     gyro_yaw_delta=None, slam_candidate=None,
                 )
                 self._pg_last_node_stamp_s = stamp_s
@@ -1076,8 +1097,13 @@ class CuVSLAMAdapter(Node):
                     slam_cand = None
                     if t_slam_aligned_base is not None and self._slam_aligner.initialized:
                         slam_cand = pose2d_from_matrix(t_slam_aligned_base)
+                    wheel_pose = self._sample_wheel_pose(stamp_s)
+                    if wheel_pose is None:
+                        self._diag['wheel_missing'] += 1
+                    else:
+                        self._diag['wheel_used'] += 1
                     self._smoother.add_node(
-                        stamp_s, vo2d, wheel_pose=self._sample_wheel_pose(stamp_s),
+                        stamp_s, vo2d, wheel_pose=wheel_pose,
                         gyro_yaw_delta=gyro_delta, slam_candidate=slam_cand,
                     )
                     opt_stats = self._smoother.optimize()

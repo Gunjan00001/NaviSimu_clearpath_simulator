@@ -60,6 +60,14 @@ cuvslam_adapter:
     # Candidate for long-run planar pose-graph constraint validation by replay
     # before changing the production value.
     slam_planar_constraints: false
+    # cuVSLAM Slam.Config.throttling_time_ms: minimum spacing between loop
+    # closure/PGO events (TEST-0116). Live TEST-0114 window_max showed async
+    # Slam.track blocking the tracking callback 1.6-3.4 s (and a sustained
+    # 3-5 core background-SLAM storm) when loop-closure optimizations ran
+    # under shared-node contention, causing frame gaps/health LOST and raw
+    # VO/SLAM corruption. Throttle loop closures so background PGO cannot
+    # monopolize the node while keeping cuVSLAM SLAM loop closures enabled.
+    slam_throttling_time_ms: 10000
     # cuVSLAM 17.0.1 Multisensor mode runs RGB-D-only: its experimental
     # RGB-D + IMU inertial factor does not account for the timing phase
     # between 30 Hz frames and 100 Hz IMU samples, producing per-frame
