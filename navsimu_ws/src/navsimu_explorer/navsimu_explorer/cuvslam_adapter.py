@@ -271,7 +271,7 @@ class CuVSLAMAdapter(Node):
             'pose_graph_sigma_gyro_yaw': 0.005,
             'pose_graph_sigma_slam_xy': 0.10,
             'pose_graph_sigma_slam_yaw': 0.05,
-            'pose_graph_slam_accept_xy_m': 0.30,
+            'pose_graph_slam_accept_xy_m': 0.50,
             'pose_graph_slam_accept_yaw_rad': 0.10,
             'pose_graph_huber_delta': 1.5,
             'pose_graph_max_iterations': 5,

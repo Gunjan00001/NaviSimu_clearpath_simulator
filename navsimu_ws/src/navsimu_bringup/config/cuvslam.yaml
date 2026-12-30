@@ -101,7 +101,13 @@ cuvslam_adapter:
     # drifting the map 1.65 m once raw SLAM locked out. VO sigma xy .15 /
     # yaw .04 reduces VO share to ~0.1% translation / ~1.5% yaw while keeping
     # the required VO relative factor. Wheel .005, gyro .005, gated SLAM
-    # .10/.05, gates 0.30 m / 0.10 rad, limiter/pending bounds unchanged.
+    # .10/.05, limiter/pending bounds unchanged. SLAM innovation gate
+    # translation retuned 0.30 -> 0.50 m (user-approved 2026-12-30, TEST-0118)
+    # after TEST-0117 live rejected a true 0.304 m loop-closure correction at
+    # the 0.30 m edge and locked out SLAM forever; 8.7-10 m false closures are
+    # still rejected by >17x. Yaw gate stays 0.10 rad; acceptance gates
+    # (coverage 0.95, ATE 0.25 m, FINISHED, 0 collisions, 0.31 m radius), seeds
+    # and RTF cap 0.15 unchanged.
     wheel_odom_topic: /navsimu/wheel_odom
     pose_graph_enabled: true
     pose_graph_node_spacing_m: 0.5
@@ -113,7 +119,7 @@ cuvslam_adapter:
     pose_graph_sigma_gyro_yaw: 0.005
     pose_graph_sigma_slam_xy: 0.10
     pose_graph_sigma_slam_yaw: 0.05
-    pose_graph_slam_accept_xy_m: 0.30
+    pose_graph_slam_accept_xy_m: 0.50
     pose_graph_slam_accept_yaw_rad: 0.10
     pose_graph_huber_delta: 1.5
     pose_graph_max_iterations: 5

@@ -1,7 +1,7 @@
 # Localization Recovery Plan — Single Planar Pose-Graph Smoother
 
 **Date:** 2026-12-26
-**Status:** APPROVED 2026-12-26 by user instruction ("fetch the latest from git and implement that plan"); Tasks 0–4 complete (replay gates TEST-0086–0088 pass, tuneC enabled), Task 5 live validation in progress. Approval of this plan is approval of the design amendment described in §2 and in `docs/acceptance-recovery-b3-report.md`.
+**Status:** APPROVED 2026-12-26 by user instruction ("fetch the latest from git and implement that plan"); Tasks 0–4 complete (replay gates TEST-0086–0088 pass, tuneC enabled), Task 5 live validation in progress. **Amendment 2026-12-30 (user-approved):** `slam_accept_xy_m` retuned 0.30 → 0.50 m after TEST-0117 live evidence showed a true 0.304 m raw-SLAM loop-closure correction rejected by 0.004 m at the 0.30 m edge, permanently locking SLAM out; 8.7–10 m false closures remain rejected by >17×. Yaw gate 0.10 rad, pending bounds, limiter rates, acceptance gates, evaluator radius 0.31 m, seeds and RTF cap 0.15 are unchanged. Approval of this plan is approval of the design amendment described in §2 and in `docs/acceptance-recovery-b3-report.md`.
 **Audience:** GPU runtime agent (`jiit-gpu01` / PBS / Pixi RoboStack stack)
 **Base:** `origin/build/foundation` at `087b6a0` (pull/rebase first)
 **Supersedes:** the B3 "stop / no supported cuVSLAM setting" endpoint in `docs/plan-acceptance-recovery.md` as the path to `v0.1.0`. The B3 stop evidence, gates, envelope, cluster-only retirement, RTF cap, and all append-only test logs remain valid and unchanged.
@@ -38,7 +38,7 @@ Latest evidence (`docs/acceptance-recovery-b3-report.md`, TEST-0065–TEST-0079)
   3. **IMU yaw-rate factor**: integrate gyro z between node timestamps and add relative-yaw factor. Confirm gyro axis/sign from the J100 URDF and offline bag before enabling; do not feed IMU into the cuVSLAM rig (`use_imu: false` stays).
   4. **Candidate cuVSLAM SLAM pose observation** at each node, from the origin-aligned raw SLAM pose (existing `SlamOriginAligner` output):
      - First compute its innovation against the current graph prediction (with motion propagation from the last optimized node).
-     - **Hard gate:** accept only if translation ≤ `slam_accept_xy_m` (starting 0.30 m) and yaw ≤ `slam_accept_yaw_rad` (starting 0.10 rad). A 10 m false closure is rejected; a small correction consistent with wheel/VO is accepted.
+     - **Hard gate:** accept only if translation ≤ `slam_accept_xy_m` (starting 0.30 m; user-approved production value **0.50 m** from 2026-12-30 per TEST-0117/0118) and yaw ≤ `slam_accept_yaw_rad` (starting 0.10 rad). A 10 m false closure is rejected; a small correction consistent with wheel/VO is accepted.
      - Accepted observations become unary pose factors with a Huber robust loss; rejected observations are logged and never touch the graph.
      - Tune thresholds on a development bag only; freeze before a held-out bag/live test. If no threshold rejects false closures while accepting useful ones, stop and report — do not widen the gates.
 - Solve with a sparse Gauss-Newton/Levenberg step using SciPy (`scipy.sparse`), fixing node 0, starting at ≤5 iterations on node add / `optimize_period_s`. Bearings only from odometry/IMU/SLAM candidates — never from scan/reference data.

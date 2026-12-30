@@ -556,3 +556,31 @@ def test_corrupted_vo_direction_cannot_steer_wheel_gyro_graph():
     assert max(errs) < 0.12, f'corrupted VO leaked too much: max err {max(errs):.3f} m'
     assert math.sqrt(sum(e * e for e in errs) / len(errs)) < 0.08
 
+def test_default_gate_accepts_true_0p30m_correction_and_rejects_false_closure():
+    # TEST-0117 live: a true 0.304 m raw-SLAM loop-closure correction was
+    # rejected by the old 0.30 m gate at the 0.304 m edge, causing permanent
+    # lockout. User-approved TEST-0118 retune: 0.50 m accepts it; 10 m false
+    # closures remain rejected. Yaw gate stays 0.10 rad.
+    cfg = PoseGraphConfig()
+    assert cfg.slam_accept_xy_m == 0.50
+    assert cfg.slam_accept_yaw_rad == 0.10
+    sm = PlanarPoseGraphSmoother(cfg)
+    # Node 0 origin, then nodes every 0.5 m along x with exact VO/wheel/gyro.
+    for i in range(8):
+        sm.add_node(0.5 * i, Pose2D(0.5 * i, 0.0, 0.0),
+                    wheel_pose=Pose2D(0.5 * i, 0.0, 0.0), gyro_yaw_delta=0.0)
+    sm.optimize()
+    # True 0.304 m correction passes the retuned gate.
+    sm.add_node(4.0, Pose2D(4.0, 0.0, 0.0),
+                wheel_pose=Pose2D(4.0, 0.0, 0.0), gyro_yaw_delta=0.0,
+                slam_candidate=Pose2D(4.0, 0.304, 0.0))
+    sm.optimize()
+    assert len(sm.accepted_slam) == 1
+    # A 10 m false closure is still rejected by the 0.50 m gate.
+    sm.add_node(4.5, Pose2D(4.5, 0.0, 0.0),
+                wheel_pose=Pose2D(4.5, 0.0, 0.0), gyro_yaw_delta=0.0,
+                slam_candidate=Pose2D(4.5, 10.0, 0.0))
+    sm.optimize()
+    assert sm.rejected_slam[-1].reason == "xy_gate"
+    assert len(sm.accepted_slam) == 1
+

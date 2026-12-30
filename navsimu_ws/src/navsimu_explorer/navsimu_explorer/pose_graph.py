@@ -101,7 +101,13 @@ class PoseGraphConfig:
     sigma_gyro_yaw: float = 0.005
     sigma_slam_xy: float = 0.10
     sigma_slam_yaw: float = 0.05
-    slam_accept_xy_m: float = 0.30
+    # SLAM innovation acceptance gate: user-approved retune 0.30 -> 0.50 m
+    # (2026-12-30, TEST-0118) after TEST-0117 live showed a true 0.304 m
+    # lo-closure correction rejected by 0.004 m, causing permanent SLAM
+    # lockout. False closures on the held-out/old bags are ~8.7-10 m and are
+    # still rejected by >17x. Yaw gate 0.10 rad and all acceptance gates,
+    # pending bounds and limiter rates are unchanged.
+    slam_accept_xy_m: float = 0.50
     slam_accept_yaw_rad: float = 0.10
     huber_delta: float = 1.5
     max_iterations: int = 5
