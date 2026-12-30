@@ -126,11 +126,17 @@ def test_goal_hysteresis_blocks_diag18_preemption_with_stronger_margin():
     # by a phantom-frontier challenger (score 28.29) under margin 0.25,
     # confirmations 2. With margin 0.75 / confirmations 3 the threshold is
     # 16.70 * 1.75 = 29.225, so 28.29 must not preempt even after 3 replans.
-    h = GoalHysteresis(switch_margin=0.75, confirmations=3)
+    h = GoalHysteresis(switch_margin=1.25, confirmations=3)
     h.set_current(16.70)
     for _ in range(5):
         assert h.consider(28.29, has_current=True) is False
-    # A clearly better challenger above the 75% margin needs 3 confirmations.
-    assert h.consider(30.0, has_current=True) is False
-    assert h.consider(30.0, has_current=True) is False
-    assert h.consider(30.0, has_current=True) is True
+    # TEST-0126 diag19: the north-opening goal seq 25 (15.40) was preempted
+    # by a 27.93 phantom-frontier challenger under margin 0.75; margin 1.25
+    # (threshold 15.40*2.25 = 34.65) must block it.
+    h.set_current(15.40)
+    for _ in range(5):
+        assert h.consider(27.93, has_current=True) is False
+    # A genuine >2.25x challenger still switches after 3 confirmations.
+    assert h.consider(40.0, has_current=True) is False
+    assert h.consider(40.0, has_current=True) is False
+    assert h.consider(40.0, has_current=True) is True

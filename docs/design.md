@@ -183,7 +183,7 @@ score = gain_m2
 ### 5.5 Goal selection and hysteresis
 
 - Re-evaluate once per simulated second while a goal is active.
-- Keep the current goal until it is reached, becomes invalid, the action aborts/times out, localization pauses, or a different goal scores at least 75% higher on three consecutive evaluations (`switch_margin: 0.75`, `switch_confirmations: 3`; TEST-0125 raised from 25%/2 after TEST-0124 diag18 preempted the north-strip goal seq 75 at score 16.70 for a 28.29 phantom-frontier goal that immediately became invalid).
+- Keep the current goal until it is reached, becomes invalid, the action aborts/times out, localization pauses, or a different goal scores at least 125% higher on three consecutive evaluations (`switch_margin: 1.25`, `switch_confirmations: 3`; TEST-0125 raised from 25%/2 to 75%/3 after TEST-0124 diag18 preempted north-strip goal seq 75 at 16.70 for a 28.29 phantom-frontier goal; TEST-0127 raised to 125%/3 after TEST-0126 diag19 again preempted north-opening goal seq 25 at 15.40 for a 27.93 phantom goal that became invalid; the 2.25× threshold blocks these 1.7–1.85× phantom preemptions while allowing genuine >2.25× improvements).
 - On arrival, wait 1.0 simulated second of map settling before replanning.
 - Goal timeout is 120 simulated seconds; the mission cancels and treats it as a failed goal.
 

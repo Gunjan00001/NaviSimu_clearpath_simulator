@@ -44,15 +44,17 @@ class PlannerParams:
     cleanup_min_gain_m2: float = 0.1
     travel_weight: float = 0.20
     clearance_weight: float = 0.50
-    # TEST-0124 live diag18: 39 blacklisted viewpoints / 25 replacement goals
-    # consumed the 1800 s budget re-trying marginal viewpoints near the north
-    # unknown band and preempting the productive north-strip goal seq 75
-    # (score 16.70) for phantom-frontier challengers (28.29). Stronger goal
-    # hysteresis and a viewpoint clearance buffer (fallback to min clearance in
-    # tight spaces) keep the mission on productive long-range frontiers without
-    # changing the documented 1 m viewpoint blacklist / no-radial-dead-zone rule.
+    # TEST-0124/0126 live diag18/19: phantom-frontier challengers near the
+    # north unknown band (scores 27.9-28.3) preempted the productive north-
+    # opening goals (scores 15.4-16.7) under margins 0.25 and 0.75, then
+    # immediately became invalid; retiring their clusters removed the north
+    # frontier and left the north strip/west corridor unvisited. A 1.25 margin
+    # (challenger must score >= 2.25x current for 3 consecutive replans) blocks
+    # those 1.7-1.85x phantom preemptions while still allowing genuine >2.25x
+    # improvements. The 1 m viewpoint blacklist / no-radial-dead-zone rule is
+    # unchanged; viewpoint_clearance_buffer_m reduces marginal invalid goals.
     blacklist_radius_m: float = 1.0
-    switch_margin: float = 0.75
+    switch_margin: float = 1.25
     switch_confirmations: int = 3
     viewpoint_clearance_buffer_m: float = 0.15
     replan_period_s: float = 1.0

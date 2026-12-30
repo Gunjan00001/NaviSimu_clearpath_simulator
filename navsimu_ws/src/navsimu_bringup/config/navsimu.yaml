@@ -28,7 +28,7 @@ mission_node:
     # a 28.29 phantom frontier under margin 0.25). The 1 m failure blacklist
     # and no-radial-dead-zone rule are unchanged.
     blacklist_radius_m: 1.0
-    switch_margin: 0.75
+    switch_margin: 1.25
     switch_confirmations: 3
     viewpoint_clearance_buffer_m: 0.15
     replan_period_s: 1.0

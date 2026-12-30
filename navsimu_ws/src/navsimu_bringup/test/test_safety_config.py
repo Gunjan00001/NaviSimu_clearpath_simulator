@@ -250,7 +250,7 @@ def test_mission_planner_antis_tall_goal_churn_parameters():
     # TEST-0124 diag18 coverage fix: suppress repeated marginal/invalid goals
     # and avoid preempting productive long-range goals.
     assert n["blacklist_radius_m"] == 1.0
-    assert n["switch_margin"] == 0.75
+    assert n["switch_margin"] == 1.25
     assert n["switch_confirmations"] == 3
     assert n["viewpoint_clearance_buffer_m"] == 0.15
     # Clearance, path, safety and timeout semantics stay unchanged.
