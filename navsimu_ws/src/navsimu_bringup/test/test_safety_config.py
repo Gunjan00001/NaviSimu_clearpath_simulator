@@ -253,6 +253,8 @@ def test_mission_planner_anti_stall_goal_churn_parameters():
     assert n["switch_margin"] == 1.25
     assert n["switch_confirmations"] == 3
     assert n["viewpoint_clearance_buffer_m"] == 0.15
+    assert n["travel_weight"] == 0.50
+    assert n["max_gain_m2"] == 3.0
     # Clearance, path, safety and timeout semantics stay unchanged.
     assert n["robot_radius_m"] == 0.35
     assert n["safety_margin_m"] == 0.25

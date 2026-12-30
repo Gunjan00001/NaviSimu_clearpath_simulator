@@ -13,7 +13,6 @@ from navsimu_explorer.frontier_core import (
     gain_threshold,
     generate_viewpoints,
     information_gain_m2,
-    is_known_free_cell,
     min_cluster_cells,
     passable_mask,
     score_viewpoint,
@@ -90,10 +89,15 @@ def test_unreachable_frontier_is_ignored():
     assert choose_goal(grid, (0.45, 0.55), p) is None
 
 
-def test_score_prefers_near_over_far_with_same_gain():
+def test_score_prefers_near_over_far_and_caps_phantom_gain():
     p = PlannerParams()
-    assert score_viewpoint(10.0, 5.0, 0.8, p) == pytest.approx(9.0)
-    assert score_viewpoint(10.0, 10.0, 0.8, p) == pytest.approx(8.0)
+    # TEST-0131: gain is capped at max_gain_m2 (3.0) and travel weight is 0.5/m.
+    assert score_viewpoint(10.0, 5.0, 0.8, p) == pytest.approx(3.0 - 0.5 * 5.0)
+    assert score_viewpoint(10.0, 10.0, 0.8, p) == pytest.approx(3.0 - 0.5 * 10.0)
+    assert score_viewpoint(1.5, 5.0, 0.8, p) == pytest.approx(1.5 - 0.5 * 5.0)
+    # Gains above the cap no longer make distant phantom band goals dominate.
+    assert score_viewpoint(30.0, 20.0, 0.8, p) == pytest.approx(3.0 - 0.5 * 20.0)
+    assert score_viewpoint(3.0, 20.0, 0.8, p) == pytest.approx(score_viewpoint(30.0, 20.0, 0.8, p))
     assert score_viewpoint(10.0, 5.0, 0.3, p) < score_viewpoint(10.0, 5.0, 0.8, p)
 
 
@@ -224,16 +228,3 @@ def test_viewpoint_clearance_buffer_preferred_with_tight_fallback():
     assert fallback is not None
     assert fallback.viewpoint.clearance_m + 1e-9 >= impossible_buffer.min_clearance_m
 
-
-def test_is_known_free_cell_hard_invalid_predicate():
-    # Mid-goal viewpoint invalidation (TEST-0129) only aborts when the
-    # viewpoint cell itself is no longer known FREE; a clearance drop while
-    # the cell remains FREE must not count as invalid.
-    occ = np.array([[FREE, UNKNOWN], [OCCUPIED, FREE]], dtype=np.int8)
-    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
-    assert is_known_free_cell(grid, 0.05, 0.05) is True
-    assert is_known_free_cell(grid, 0.05, 0.15) is False  # unknown
-    assert is_known_free_cell(grid, 0.15, 0.05) is False  # occupied
-    assert is_known_free_cell(grid, 0.15, 0.15) is True
-    assert is_known_free_cell(grid, -0.05, 0.05) is False
-    assert is_known_free_cell(grid, 0.05, 5.0) is False

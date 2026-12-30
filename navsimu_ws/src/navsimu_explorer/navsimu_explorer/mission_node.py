@@ -34,7 +34,6 @@ from .frontier_core import (
     choose_goal,
     clip_planning_grid_to_bounds,
     compute_clearance,
-    is_known_free_cell,
     passable_mask,
 )
 from .map_io import save_occupancy_map
@@ -365,15 +364,16 @@ class MissionNode(Node):
             ignored_frontier=self._ignored_frontier_mask(grid),
         )
 
-    def _viewpoint_still_free(self, grid, viewpoint) -> bool:
-        # Mid-goal validity check: only abort a goal if its viewpoint cell is no
-        # longer known FREE (occupied/unknown/out of bounds). A clearance drop
-        # below the planner's conservative min_clearance_m while the cell stays
-        # FREE is often mapping noise near shelves/unknown bands; aborting then
-        # wastes the trip and retires frontier clusters that can still contain
-        # the only route into unexplored regions (TEST-0126/0128). Nav2
-        # costmaps, collision monitor and goal timeout still enforce safety.
-        return is_known_free_cell(grid, viewpoint.x, viewpoint.y)
+    def _viewpoint_passable(self, grid, viewpoint) -> bool:
+        # Fast invalid-viewpoint abort (TEST-0131 reverted the TEST-0129 hard
+        # FREE-only check): phantom unknown-band viewpoints became 75 s
+        # timeouts (20 failures = 958 sim s in diag21) instead of ~13 s
+        # invalid aborts. Clearance-based invalidation frees the mission to
+        # keep sweeping nearby real frontiers.
+        clearance = compute_clearance(grid)
+        passable = passable_mask(grid, clearance, self.planner_params.min_clearance_m)
+        r, c = grid.world_to_cell(viewpoint.x, viewpoint.y)
+        return 0 <= r < passable.shape[0] and 0 <= c < passable.shape[1] and bool(passable[r, c])
 
     def _plan(self, cleanup: bool, now: float) -> tuple[str, GoalDecision | None]:
         inputs = self._plan_inputs(now)
@@ -628,7 +628,7 @@ class MissionNode(Node):
         self.last_plan_s = now
         # Keep the active goal while its viewpoint stays valid, even when no
         # alternative frontier yields a goal (it may be the last frontier).
-        if not self._viewpoint_still_free(grid, active.decision.viewpoint):
+        if not self._viewpoint_passable(grid, active.decision.viewpoint):
             self._fail_active_goal(now, add_to_blacklist=True, reason='viewpoint became invalid')
             return
         decision = self._choose(grid, xy, cleanup)

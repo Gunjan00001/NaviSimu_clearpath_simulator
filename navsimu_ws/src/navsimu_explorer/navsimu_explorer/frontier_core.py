@@ -42,7 +42,13 @@ class PlannerParams:
     cleanup_min_cluster_cells: int = 1
     main_min_gain_m2: float = 0.5
     cleanup_min_gain_m2: float = 0.1
-    travel_weight: float = 0.20
+    # TEST-0131: nearest-frontier exploration. Cap predicted gain at 3 m2 and
+    # weight travel 0.5/m so the robot systematically clears the nearest
+    # worthwhile frontier instead of zigzagging across the warehouse chasing
+    # 15-30 m2 phantom gains along unknown shelf bands (diag18-21 runs skipped
+    # south/north regions while jumping between distant band goals).
+    travel_weight: float = 0.50
+    max_gain_m2: float = 3.0
     clearance_weight: float = 0.50
     # TEST-0124/0126 live diag18/19: phantom-frontier challengers near the
     # north unknown band (scores 27.9-28.3) preempted the productive north-
@@ -125,16 +131,6 @@ def gain_threshold(params: PlannerParams, cleanup: bool) -> float:
 
 def min_cluster_cells(params: PlannerParams, cleanup: bool) -> int:
     return params.cleanup_min_cluster_cells if cleanup else params.main_min_cluster_cells
-
-
-def is_known_free_cell(grid: PlanningGrid, x: float, y: float) -> bool:
-    """True when (x, y) maps to an in-bounds known-FREE planning cell."""
-    r, c = grid.world_to_cell(float(x), float(y))
-    return (
-        0 <= r < grid.occupancy.shape[0]
-        and 0 <= c < grid.occupancy.shape[1]
-        and int(grid.occupancy[r, c]) == FREE
-    )
 
 
 def build_planning_grid(
@@ -329,7 +325,8 @@ def information_gain_m2(grid: PlanningGrid, row: int, col: int, params: PlannerP
 
 def score_viewpoint(gain_m2: float, path_distance_m: float, clearance_m: float, params: PlannerParams) -> float:
     shortfall = max(0.0, params.preferred_clearance_m - clearance_m)
-    return float(gain_m2 - params.travel_weight * path_distance_m - params.clearance_weight * shortfall)
+    capped_gain = min(float(gain_m2), float(params.max_gain_m2))
+    return float(capped_gain - params.travel_weight * path_distance_m - params.clearance_weight * shortfall)
 
 
 def _line_of_sight(grid: PlanningGrid, start: tuple[int, int], end: tuple[int, int]) -> bool:
