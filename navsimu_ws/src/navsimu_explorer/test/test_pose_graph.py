@@ -556,30 +556,40 @@ def test_corrupted_vo_direction_cannot_steer_wheel_gyro_graph():
     assert max(errs) < 0.12, f'corrupted VO leaked too much: max err {max(errs):.3f} m'
     assert math.sqrt(sum(e * e for e in errs) / len(errs)) < 0.08
 
-def test_default_gate_accepts_true_0p30m_correction_and_rejects_false_closure():
-    # TEST-0117 live: a true 0.304 m raw-SLAM loop-closure correction was
-    # rejected by the old 0.30 m gate at the 0.304 m edge, causing permanent
-    # lockout. User-approved TEST-0118 retune: 0.50 m accepts it; 10 m false
-    # closures remain rejected. Yaw gate stays 0.10 rad.
+def test_default_gate_accepts_true_correction_within_guards_and_rejects_false_closure():
+    # TEST-0118 user-approved 0.50 m graph gate is still the innovation gate;
+    # TEST-0123 tightens the absolute DR envelope to 0.25 m / 0.03 rad (clean
+    # live phase dr_xy <=0.16 m, corrupted raw-SLAM offsets 0.30-0.43 m were
+    # pulling the graph in TEST-0122). A 0.24 m correction consistent with DR
+    # passes; a 0.304 m offset from DR is rejected by dr_xy_gate even though
+    # it is within the 0.50 m graph gate; a 10 m false closure fails xy_gate.
     cfg = PoseGraphConfig()
     assert cfg.slam_accept_xy_m == 0.50
     assert cfg.slam_accept_yaw_rad == 0.10
+    assert cfg.slam_dr_xy_m == 0.25 and cfg.slam_dr_yaw_rad == 0.03
     sm = PlanarPoseGraphSmoother(cfg)
     # Node 0 origin, then nodes every 0.5 m along x with exact VO/wheel/gyro.
     for i in range(8):
         sm.add_node(0.5 * i, Pose2D(0.5 * i, 0.0, 0.0),
                     wheel_pose=Pose2D(0.5 * i, 0.0, 0.0), gyro_yaw_delta=0.0)
     sm.optimize()
-    # True 0.304 m correction passes the retuned gate.
+    # 0.24 m correction is within both the 0.50 m graph gate and 0.25 m DR gate.
     sm.add_node(4.0, Pose2D(4.0, 0.0, 0.0),
                 wheel_pose=Pose2D(4.0, 0.0, 0.0), gyro_yaw_delta=0.0,
-                slam_candidate=Pose2D(4.0, 0.304, 0.0))
+                slam_candidate=Pose2D(4.0, 0.24, 0.0))
     sm.optimize()
     assert len(sm.accepted_slam) == 1
-    # A 10 m false closure is still rejected by the 0.50 m gate.
+    # 0.304 m from exact DR passes the 0.50 m graph gate but fails dr_xy_gate.
     sm.add_node(4.5, Pose2D(4.5, 0.0, 0.0),
                 wheel_pose=Pose2D(4.5, 0.0, 0.0), gyro_yaw_delta=0.0,
-                slam_candidate=Pose2D(4.5, 10.0, 0.0))
+                slam_candidate=Pose2D(4.5, 0.304, 0.0))
+    sm.optimize()
+    assert sm.rejected_slam[-1].reason == "dr_xy_gate"
+    assert len(sm.accepted_slam) == 1
+    # A 10 m false closure is still rejected by the 0.50 m graph gate.
+    sm.add_node(5.0, Pose2D(5.0, 0.0, 0.0),
+                wheel_pose=Pose2D(5.0, 0.0, 0.0), gyro_yaw_delta=0.0,
+                slam_candidate=Pose2D(5.0, 10.0, 0.0))
     sm.optimize()
     assert sm.rejected_slam[-1].reason == "xy_gate"
     assert len(sm.accepted_slam) == 1
@@ -633,18 +643,38 @@ def test_smooth_slam_drift_rejected_by_dr_guard_and_recovers_after_snapback():
 
 
 def test_dr_guard_accepts_accurate_slam_while_dr_drifts_slowly():
-    # Accurate SLAM must still be accepted when the wheel/gyro/VO DR chain
-    # drifts slowly (0.3 m over 120 nodes -> 0.05 m per 20-node window,
-    # below the 0.08 m window guard) and must keep map error small.
+    # Accurate SLAM is accepted while the wheel/gyro/VO DR chain stays inside
+    # the 0.25 m absolute envelope (0.3 m drift over 120 nodes -> accepted
+    # through node 99, then rejected by dr_xy_gate) and keeps map error small.
     n = 120
     sm, errs = _drift_run(
         n=n,
         drift_fn=lambda k: 0.0,
         dr_y_fn=lambda k: 0.3 * (k / (n - 1)),
     )
-    assert not sm.rejected_slam
-    assert len(sm.accepted_slam) == n - 25
-    assert errs[-1] < 0.12
+    assert len(sm.accepted_slam) == 75
+    assert sm.accepted_slam[-1].node == 99
+    assert len(sm.rejected_slam) == 20
+    assert all(r.reason == "dr_xy_gate" for r in sm.rejected_slam)
+    assert errs[-1] < 0.2
+
+
+def test_persistent_raw_slam_offset_rejected_by_dr_envelope():
+    # TEST-0122 diag17b: raw SLAM corrupted during shared-node contention
+    # settled at a persistent 0.30-0.43 m offset from DR; after the 20-node
+    # window cleared, the old 0.55 m DR envelope accepted it and pulled graph
+    # error to 0.40 m. With the tightened 0.25 m envelope the persistent
+    # 0.35 m offset must be rejected and graph error stay near zero.
+    n = 70
+
+    def drift(k):
+        return 0.0 if k < 30 else 0.35
+
+    sm, errs = _drift_run(n=n, drift_fn=drift)
+    assert [a.node for a in sm.accepted_slam] == [25, 26, 27, 28, 29]
+    assert sm.rejected_slam
+    assert all("dr_xy_gate" in r.reason for r in sm.rejected_slam)
+    assert max(errs) < 0.02
 
 
 def test_slam_yaw_warp_rejected_by_dr_guard_and_yaw_not_twisted():

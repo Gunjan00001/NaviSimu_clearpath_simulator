@@ -117,6 +117,10 @@ cuvslam_adapter:
     # warps while still accepting accurate SLAM loop closures after a
     # <=20 s delay. Guard is additional tightening on top of the 0.50 m /
     # 0.10 rad graph gate; pending/limiter/acceptance gates unchanged.
+    # TEST-0122 diag17b: tightened absolute DR envelope 0.55/0.05 -> 0.25/0.03
+    # after persistent 0.30-0.43 m raw-SLAM corruption offsets passed the
+    # 20-node window and pulled graph error to 0.40 m while DR stayed accurate
+    # (clean live phase had dr_xy <=0.16 m, dr_yaw <=0.018 rad).
     wheel_odom_topic: /navsimu/wheel_odom
     pose_graph_enabled: true
     pose_graph_node_spacing_m: 0.5
@@ -130,8 +134,8 @@ cuvslam_adapter:
     pose_graph_sigma_slam_yaw: 0.05
     pose_graph_slam_accept_xy_m: 0.50
     pose_graph_slam_accept_yaw_rad: 0.10
-    pose_graph_slam_dr_xy_m: 0.55
-    pose_graph_slam_dr_yaw_rad: 0.05
+    pose_graph_slam_dr_xy_m: 0.25
+    pose_graph_slam_dr_yaw_rad: 0.03
     pose_graph_slam_window_nodes: 20
     pose_graph_slam_window_xy_m: 0.08
     pose_graph_slam_window_yaw_rad: 0.05

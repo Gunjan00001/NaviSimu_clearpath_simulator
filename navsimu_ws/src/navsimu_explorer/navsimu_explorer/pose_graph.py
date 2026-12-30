@@ -129,8 +129,17 @@ class PoseGraphConfig:
     # at DR's slow drift rate) pass; after a loop closure the window guard
     # delays acceptance by at most slam_window_nodes nodes. These are extra
     # tightening checks on top of the unchanged 0.50 m / 0.10 rad graph gate.
-    slam_dr_xy_m: float = 0.55
-    slam_dr_yaw_rad: float = 0.05
+    # TEST-0122 diag17b: raw cuVSLAM SLAM/SLAM-pose corruption during shared-
+    # node contention settled at a persistent 0.30-0.43 m offset from DR;
+    # after the 20-node window passed, the 0.55 m absolute envelope accepted
+    # those corrupted anchors and pulled graph error 0.25 -> 0.40 m while DR
+    # stayed accurate (TEST-0121 partial diag17: graph error 0.01-0.14 m for
+    # 280 s with raw VO up to 1.39 m). Tightened absolute DR envelope to
+    # 0.25 m / 0.03 rad (clean live phase accepted dr_xy <=0.16 m, dr_yaw
+    # <=0.018 rad; raw-SLAM corruption during contention shifted to 0.3-0.4 m
+    # and 0.04-0.07 rad). Window 20 nodes / 0.08 m unchanged.
+    slam_dr_xy_m: float = 0.25
+    slam_dr_yaw_rad: float = 0.03
     slam_window_nodes: int = 20
     slam_window_xy_m: float = 0.08
     slam_window_yaw_rad: float = 0.05
