@@ -241,3 +241,20 @@ def test_single_tf_broadcaster_and_pose_graph_adapter_wiring():
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
         assert "TransformBroadcaster(" not in text
+
+
+def test_mission_planner_antis_tall_goal_churn_parameters():
+    n = yaml.safe_load((CONFIG / "navsimu.yaml").read_text(encoding="utf-8"))["mission_node"][
+        "ros__parameters"
+    ]
+    # TEST-0124 diag18 coverage fix: suppress repeated marginal/invalid goals
+    # and avoid preempting productive long-range goals.
+    assert n["blacklist_radius_m"] == 1.0
+    assert n["switch_margin"] == 0.75
+    assert n["switch_confirmations"] == 3
+    assert n["viewpoint_clearance_buffer_m"] == 0.15
+    # Clearance, path, safety and timeout semantics stay unchanged.
+    assert n["robot_radius_m"] == 0.35
+    assert n["safety_margin_m"] == 0.25
+    assert n["preferred_clearance_m"] == 0.80
+    assert n["goal_timeout_s"] == 120.0

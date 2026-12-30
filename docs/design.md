@@ -159,7 +159,8 @@ For each cluster, candidate viewpoints are passable cell centres on a 0.5 m latt
 
 1. finite path distance from the robot;
 2. the candidate is not within `blacklist_radius_m` of a blacklisted viewpoint (`blacklist_radius_m = 1.0 m`);
-3. line of sight to at least one cell of the cluster through known-free planning cells.
+3. line of sight to at least one cell of the cluster through known-free planning cells;
+4. a clearance buffer: candidates with `clearance_m >= min_clearance_m + viewpoint_clearance_buffer_m` (`0.60 + 0.15 = 0.75 m`, TEST-0125) are preferred so viewpoints stay valid while the robot approaches and the map updates; if no viewpoint meets the buffered threshold in a cluster, selection falls back to `min_clearance_m = 0.60 m` so tight reachable areas are not lost.
 
 If more than 64 candidates qualify, keep the 64 with smallest path distance, tie-breaking by row, then column. Goal yaw faces the cluster centroid.
 
@@ -182,7 +183,7 @@ score = gain_m2
 ### 5.5 Goal selection and hysteresis
 
 - Re-evaluate once per simulated second while a goal is active.
-- Keep the current goal until it is reached, becomes invalid, the action aborts/times out, localization pauses, or a different goal scores at least 25% higher on two consecutive evaluations.
+- Keep the current goal until it is reached, becomes invalid, the action aborts/times out, localization pauses, or a different goal scores at least 75% higher on three consecutive evaluations (`switch_margin: 0.75`, `switch_confirmations: 3`; TEST-0125 raised from 25%/2 after TEST-0124 diag18 preempted the north-strip goal seq 75 at score 16.70 for a 28.29 phantom-frontier goal that immediately became invalid).
 - On arrival, wait 1.0 simulated second of map settling before replanning.
 - Goal timeout is 120 simulated seconds; the mission cancels and treats it as a failed goal.
 

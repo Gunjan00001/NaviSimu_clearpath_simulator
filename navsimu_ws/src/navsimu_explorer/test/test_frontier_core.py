@@ -134,7 +134,9 @@ def test_blacklist_removes_viewpoint():
         first.cluster, grid, passable, clearance, dist, params, [(first.viewpoint.x, first.viewpoint.y)]
     )
     assert all(
-        math.hypot(v.x - first.viewpoint.x, v.y - first.viewpoint.y) >= 1.0 - 1e-9 for v in remaining
+        math.hypot(v.x - first.viewpoint.x, v.y - first.viewpoint.y)
+        >= params.blacklist_radius_m - 1e-9
+        for v in remaining
     )
 
 
@@ -201,3 +203,22 @@ def test_choose_goal_can_escape_from_nearby_passable_start():
     goal = choose_goal(grid, (0.65, 1.55), p, nearest_start_max_m=1.0)
     assert goal is not None
     assert goal.viewpoint.clearance_m >= p.min_clearance_m
+
+
+def test_viewpoint_clearance_buffer_preferred_with_tight_fallback():
+    # Open room: chosen viewpoint should satisfy min clearance + buffer when
+    # such a viewpoint exists (avoids marginal viewpoints becoming invalid as
+    # the map updates while driving).
+    grid, params = _open_room(), PlannerParams()
+    goal = choose_goal(grid, (1.55, 1.55), params)
+    assert goal is not None
+    assert goal.viewpoint.clearance_m + 1e-9 >= (
+        params.min_clearance_m + params.viewpoint_clearance_buffer_m
+    )
+
+    # If no viewpoint can satisfy the buffer, the planner must fall back to the
+    # exact minimum clearance threshold instead of giving up reachability.
+    impossible_buffer = PlannerParams(viewpoint_clearance_buffer_m=5.0)
+    fallback = choose_goal(grid, (1.55, 1.55), impossible_buffer)
+    assert fallback is not None
+    assert fallback.viewpoint.clearance_m + 1e-9 >= impossible_buffer.min_clearance_m

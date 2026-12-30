@@ -119,3 +119,18 @@ def test_goal_retirement_has_no_radial_zone():
         assert result["blacklist_xy"] == (3.0, -4.0)
         # No zone/radius keys or values exist: retirement is cluster-only.
         assert set(result) == {"reason", "frontier_cells", "blacklist_xy"}
+
+
+def test_goal_hysteresis_blocks_diag18_preemption_with_stronger_margin():
+    # TEST-0124 diag18: north-strip goal seq 75 (score 16.70) was preempted
+    # by a phantom-frontier challenger (score 28.29) under margin 0.25,
+    # confirmations 2. With margin 0.75 / confirmations 3 the threshold is
+    # 16.70 * 1.75 = 29.225, so 28.29 must not preempt even after 3 replans.
+    h = GoalHysteresis(switch_margin=0.75, confirmations=3)
+    h.set_current(16.70)
+    for _ in range(5):
+        assert h.consider(28.29, has_current=True) is False
+    # A clearly better challenger above the 75% margin needs 3 confirmations.
+    assert h.consider(30.0, has_current=True) is False
+    assert h.consider(30.0, has_current=True) is False
+    assert h.consider(30.0, has_current=True) is True

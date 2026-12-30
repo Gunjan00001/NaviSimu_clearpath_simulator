@@ -44,9 +44,17 @@ class PlannerParams:
     cleanup_min_gain_m2: float = 0.1
     travel_weight: float = 0.20
     clearance_weight: float = 0.50
+    # TEST-0124 live diag18: 39 blacklisted viewpoints / 25 replacement goals
+    # consumed the 1800 s budget re-trying marginal viewpoints near the north
+    # unknown band and preempting the productive north-strip goal seq 75
+    # (score 16.70) for phantom-frontier challengers (28.29). Stronger goal
+    # hysteresis and a viewpoint clearance buffer (fallback to min clearance in
+    # tight spaces) keep the mission on productive long-range frontiers without
+    # changing the documented 1 m viewpoint blacklist / no-radial-dead-zone rule.
     blacklist_radius_m: float = 1.0
-    switch_margin: float = 0.25
-    switch_confirmations: int = 2
+    switch_margin: float = 0.75
+    switch_confirmations: int = 3
+    viewpoint_clearance_buffer_m: float = 0.15
     replan_period_s: float = 1.0
     arrival_settle_s: float = 1.0
     goal_timeout_s: float = 120.0
@@ -424,13 +432,26 @@ def generate_viewpoints(
     if not cells:
         return []
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-    raw: list[tuple[float, int, int]] = []
-    for d, r, c in candidates:
-        ordered = sorted(cells, key=lambda cell: (cell[0] - r) ** 2 + (cell[1] - c) ** 2)
-        if any(_line_of_sight(grid, (r, c), cell) for cell in ordered):
-            raw.append((d, r, c))
-            if len(raw) >= max_candidates:
-                break
+
+    def _select(min_clearance_m: float) -> list[tuple[float, int, int]]:
+        selected: list[tuple[float, int, int]] = []
+        for d, r, c in candidates:
+            if float(clearance[r, c]) + _EPS < float(min_clearance_m):
+                continue
+            ordered = sorted(cells, key=lambda cell: (cell[0] - r) ** 2 + (cell[1] - c) ** 2)
+            if any(_line_of_sight(grid, (r, c), cell) for cell in ordered):
+                selected.append((d, r, c))
+                if len(selected) >= max_candidates:
+                    break
+        return selected
+
+    # Prefer viewpoints with a clearance buffer so they stay passable while
+    # the robot approaches and the map updates; fall back to the exact minimum
+    # clearance in genuinely tight areas so reachability is preserved.
+    buffer_m = max(0.0, float(params.viewpoint_clearance_buffer_m))
+    raw = _select(params.min_clearance_m + buffer_m)
+    if not raw:
+        raw = _select(params.min_clearance_m)
 
     viewpoints: list[Viewpoint] = []
     for d, r, c in raw:

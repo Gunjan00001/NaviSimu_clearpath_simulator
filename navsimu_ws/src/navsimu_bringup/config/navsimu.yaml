@@ -21,9 +21,16 @@ mission_node:
     cleanup_min_gain_m2: 0.1
     travel_weight: 0.20
     clearance_weight: 0.50
+    # TEST-0124 diag18: stronger switching hysteresis and a clearance buffer
+    # for viewpoints (with fallback to min clearance) suppress repeated invalid
+    # goals near the north unknown band and avoid preempting productive
+    # long-range goals (e.g. the north-strip goal 75, score 16.70, preempted by
+    # a 28.29 phantom frontier under margin 0.25). The 1 m failure blacklist
+    # and no-radial-dead-zone rule are unchanged.
     blacklist_radius_m: 1.0
-    switch_margin: 0.25
-    switch_confirmations: 2
+    switch_margin: 0.75
+    switch_confirmations: 3
+    viewpoint_clearance_buffer_m: 0.15
     replan_period_s: 1.0
     arrival_settle_s: 1.0
     goal_timeout_s: 120.0
