@@ -34,6 +34,7 @@ from .frontier_core import (
     choose_goal,
     clip_planning_grid_to_bounds,
     compute_clearance,
+    is_known_free_cell,
     passable_mask,
 )
 from .map_io import save_occupancy_map
@@ -43,6 +44,7 @@ from .mission_core import (
     MissionEvent,
     MissionFSM,
     MissionState,
+    failure_retires_cluster,
     goal_progress_sufficient,
     goal_retirement,
 )
@@ -363,11 +365,15 @@ class MissionNode(Node):
             ignored_frontier=self._ignored_frontier_mask(grid),
         )
 
-    def _viewpoint_passable(self, grid, viewpoint) -> bool:
-        clearance = compute_clearance(grid)
-        passable = passable_mask(grid, clearance, self.planner_params.min_clearance_m)
-        r, c = grid.world_to_cell(viewpoint.x, viewpoint.y)
-        return 0 <= r < passable.shape[0] and 0 <= c < passable.shape[1] and bool(passable[r, c])
+    def _viewpoint_still_free(self, grid, viewpoint) -> bool:
+        # Mid-goal validity check: only abort a goal if its viewpoint cell is no
+        # longer known FREE (occupied/unknown/out of bounds). A clearance drop
+        # below the planner's conservative min_clearance_m while the cell stays
+        # FREE is often mapping noise near shelves/unknown bands; aborting then
+        # wastes the trip and retires frontier clusters that can still contain
+        # the only route into unexplored regions (TEST-0126/0128). Nav2
+        # costmaps, collision monitor and goal timeout still enforce safety.
+        return is_known_free_cell(grid, viewpoint.x, viewpoint.y)
 
     def _plan(self, cleanup: bool, now: float) -> tuple[str, GoalDecision | None]:
         inputs = self._plan_inputs(now)
@@ -510,6 +516,20 @@ class MissionNode(Node):
                 f'({viewpoint.x:.2f}, {viewpoint.y:.2f}); retiring only '
                 f'{len(retirement["frontier_cells"])} frontier cells'
             )
+        elif failure_retires_cluster(reason):
+            # Nav2 status failure/timeout: retire only this goal's frontier
+            # cluster cells plus its 1 m blacklist point (cluster-only, no
+            # radial dead zone) so the planner does not re-attempt neighboring
+            # viewpoints of the same unreachable cluster for repeated timeouts.
+            cells = self._cluster_world_cells(active.decision)
+            retirement = goal_retirement(reason, (viewpoint.x, viewpoint.y), cells)
+            self.dead_frontier_cells.extend(retirement['frontier_cells'])
+            self.blacklist.append(retirement['blacklist_xy'])
+            self.get_logger().warn(
+                f'Goal seq={active.sequence} failed ({reason}) at '
+                f'({viewpoint.x:.2f}, {viewpoint.y:.2f}); retiring only '
+                f'{len(retirement["frontier_cells"])} frontier cells'
+            )
         else:
             if add_to_blacklist:
                 self.blacklist.append((float(viewpoint.x), float(viewpoint.y)))
@@ -608,7 +628,7 @@ class MissionNode(Node):
         self.last_plan_s = now
         # Keep the active goal while its viewpoint stays valid, even when no
         # alternative frontier yields a goal (it may be the last frontier).
-        if not self._viewpoint_passable(grid, active.decision.viewpoint):
+        if not self._viewpoint_still_free(grid, active.decision.viewpoint):
             self._fail_active_goal(now, add_to_blacklist=True, reason='viewpoint became invalid')
             return
         decision = self._choose(grid, xy, cleanup)

@@ -59,7 +59,11 @@ class PlannerParams:
     viewpoint_clearance_buffer_m: float = 0.15
     replan_period_s: float = 1.0
     arrival_settle_s: float = 1.0
-    goal_timeout_s: float = 120.0
+    # TEST-0129: longest successful goal observed in full runs was 65 sim s
+    # (diag19); 120 s timeouts on unreachable west-cluster goals burned 702 s
+    # in diag20. 75 s leaves margin for legitimate cross-warehouse goals while
+    # cutting stuck-goal cost; failed clusters are also retired once.
+    goal_timeout_s: float = 75.0
 
     @property
     def min_clearance_m(self) -> float:
@@ -121,6 +125,16 @@ def gain_threshold(params: PlannerParams, cleanup: bool) -> float:
 
 def min_cluster_cells(params: PlannerParams, cleanup: bool) -> int:
     return params.cleanup_min_cluster_cells if cleanup else params.main_min_cluster_cells
+
+
+def is_known_free_cell(grid: PlanningGrid, x: float, y: float) -> bool:
+    """True when (x, y) maps to an in-bounds known-FREE planning cell."""
+    r, c = grid.world_to_cell(float(x), float(y))
+    return (
+        0 <= r < grid.occupancy.shape[0]
+        and 0 <= c < grid.occupancy.shape[1]
+        and int(grid.occupancy[r, c]) == FREE
+    )
 
 
 def build_planning_grid(

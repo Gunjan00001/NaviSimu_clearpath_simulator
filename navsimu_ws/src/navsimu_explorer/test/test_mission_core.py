@@ -6,6 +6,7 @@ from navsimu_explorer.mission_core import (
     goal_progress_sufficient,
     goal_retirement,
     nonfinite_beam_fraction,
+    failure_retires_cluster,
 )
 
 
@@ -140,3 +141,17 @@ def test_goal_hysteresis_blocks_diag18_preemption_with_stronger_margin():
     assert h.consider(40.0, has_current=True) is False
     assert h.consider(40.0, has_current=True) is False
     assert h.consider(40.0, has_current=True) is True
+
+
+def test_failure_retires_cluster_only_for_nav2_status_and_timeout():
+    # TEST-0129: repeated Nav2 status failures/timeouts in the same unreachable
+    # west cluster burned 702 sim s in diag20; status/timeout retire the goal's
+    # specific cluster (cluster-only, no radial dead zone). Action-server
+    # rejections and result exceptions stay transient (blacklist viewpoint only).
+    assert failure_retires_cluster("timeout") is True
+    assert failure_retires_cluster("status 6") is True
+    assert failure_retires_cluster("status 4") is True
+    assert failure_retires_cluster("rejected") is False
+    assert failure_retires_cluster("action server unavailable") is False
+    assert failure_retires_cluster("result exception") is False
+    assert failure_retires_cluster("viewpoint became invalid") is False

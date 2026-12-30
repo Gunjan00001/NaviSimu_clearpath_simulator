@@ -13,6 +13,7 @@ from navsimu_explorer.frontier_core import (
     gain_threshold,
     generate_viewpoints,
     information_gain_m2,
+    is_known_free_cell,
     min_cluster_cells,
     passable_mask,
     score_viewpoint,
@@ -222,3 +223,17 @@ def test_viewpoint_clearance_buffer_preferred_with_tight_fallback():
     fallback = choose_goal(grid, (1.55, 1.55), impossible_buffer)
     assert fallback is not None
     assert fallback.viewpoint.clearance_m + 1e-9 >= impossible_buffer.min_clearance_m
+
+
+def test_is_known_free_cell_hard_invalid_predicate():
+    # Mid-goal viewpoint invalidation (TEST-0129) only aborts when the
+    # viewpoint cell itself is no longer known FREE; a clearance drop while
+    # the cell remains FREE must not count as invalid.
+    occ = np.array([[FREE, UNKNOWN], [OCCUPIED, FREE]], dtype=np.int8)
+    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
+    assert is_known_free_cell(grid, 0.05, 0.05) is True
+    assert is_known_free_cell(grid, 0.05, 0.15) is False  # unknown
+    assert is_known_free_cell(grid, 0.15, 0.05) is False  # occupied
+    assert is_known_free_cell(grid, 0.15, 0.15) is True
+    assert is_known_free_cell(grid, -0.05, 0.05) is False
+    assert is_known_free_cell(grid, 0.05, 5.0) is False

@@ -144,6 +144,19 @@ def goal_retirement(
     }
 
 
+def failure_retires_cluster(reason: str) -> bool:
+    """True when a Nav2 status failure/timeout should retire the goal's cluster.
+
+    TEST-0129: goal timeouts/aborts in the same unreachable west cluster burned
+    702 sim s in TEST-0124 diag20 (six failures, ~117 s each). Retire only that
+    goal's specific frontier cluster cells (no radial dead zone), matching the
+    existing invalid/zero-progress retirement; transient action-server
+    rejections do not retire clusters.
+    """
+    text = str(reason)
+    return text == "timeout" or text.startswith("status ")
+
+
 def nonfinite_beam_fraction(ranges) -> float:
     """Fraction of LiDAR beams with no finite return (INF/NaN).
 

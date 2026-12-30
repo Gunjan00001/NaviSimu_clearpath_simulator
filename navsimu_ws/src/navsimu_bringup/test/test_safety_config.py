@@ -243,7 +243,7 @@ def test_single_tf_broadcaster_and_pose_graph_adapter_wiring():
         assert "TransformBroadcaster(" not in text
 
 
-def test_mission_planner_antis_tall_goal_churn_parameters():
+def test_mission_planner_anti_stall_goal_churn_parameters():
     n = yaml.safe_load((CONFIG / "navsimu.yaml").read_text(encoding="utf-8"))["mission_node"][
         "ros__parameters"
     ]
@@ -257,4 +257,4 @@ def test_mission_planner_antis_tall_goal_churn_parameters():
     assert n["robot_radius_m"] == 0.35
     assert n["safety_margin_m"] == 0.25
     assert n["preferred_clearance_m"] == 0.80
-    assert n["goal_timeout_s"] == 120.0
+    assert n["goal_timeout_s"] == 75.0

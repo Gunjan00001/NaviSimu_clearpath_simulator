@@ -33,7 +33,9 @@ mission_node:
     viewpoint_clearance_buffer_m: 0.15
     replan_period_s: 1.0
     arrival_settle_s: 1.0
-    goal_timeout_s: 120.0
+    # TEST-0129: 75 s timeout (longest successful goal observed 65 sim s);
+    # failed status/timeout goals also retire their specific frontier cluster.
+    goal_timeout_s: 75.0
     # Mission, recovery, saving
     recovery_angular_speed_rad_s: 0.2
     # 60 s simulated (not wall): under extreme shared-node load a cuVSLAM input
