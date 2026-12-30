@@ -268,11 +268,16 @@ class CuVSLAMAdapter(Node):
             'pose_graph_sigma_vo_yaw': 0.04,
             'pose_graph_sigma_wheel_xy': 0.005,
             'pose_graph_sigma_wheel_yaw': 0.005,
-            'pose_graph_sigma_gyro_yaw': 0.005,
-            'pose_graph_sigma_slam_xy': 0.10,
+            'pose_graph_sigma_gyro_yaw': 0.00001,
+            'pose_graph_sigma_slam_xy': 0.20,
             'pose_graph_sigma_slam_yaw': 0.05,
             'pose_graph_slam_accept_xy_m': 0.50,
             'pose_graph_slam_accept_yaw_rad': 0.10,
+            'pose_graph_slam_dr_xy_m': 0.55,
+            'pose_graph_slam_dr_yaw_rad': 0.05,
+            'pose_graph_slam_window_nodes': 20,
+            'pose_graph_slam_window_xy_m': 0.08,
+            'pose_graph_slam_window_yaw_rad': 0.05,
             'pose_graph_huber_delta': 1.5,
             'pose_graph_max_iterations': 5,
             'pose_graph_optimize_period_s': 1.0,
@@ -341,6 +346,11 @@ class CuVSLAMAdapter(Node):
             sigma_slam_yaw=float(p('pose_graph_sigma_slam_yaw')),
             slam_accept_xy_m=float(p('pose_graph_slam_accept_xy_m')),
             slam_accept_yaw_rad=float(p('pose_graph_slam_accept_yaw_rad')),
+            slam_dr_xy_m=float(p('pose_graph_slam_dr_xy_m')),
+            slam_dr_yaw_rad=float(p('pose_graph_slam_dr_yaw_rad')),
+            slam_window_nodes=int(p('pose_graph_slam_window_nodes')),
+            slam_window_xy_m=float(p('pose_graph_slam_window_xy_m')),
+            slam_window_yaw_rad=float(p('pose_graph_slam_window_yaw_rad')),
             huber_delta=float(p('pose_graph_huber_delta')),
             max_iterations=int(p('pose_graph_max_iterations')),
             optimize_period_s=float(p('pose_graph_optimize_period_s')),
@@ -574,12 +584,16 @@ class CuVSLAMAdapter(Node):
             self.get_logger().info(
                 f'pose graph SLAM observation accepted at t={rec.stamp_s:.3f} node={rec.node}: '
                 f'innovation_xy={rec.innovation_xy:.3f} innovation_yaw={rec.innovation_yaw:.3f} '
+                f'dr_xy={rec.dr_innovation_xy:.3f} dr_yaw={rec.dr_innovation_yaw:.3f} '
+                f'window_xy={rec.window_xy:.3f} window_yaw={rec.window_yaw:.3f} '
                 f'nodes={self._smoother.node_count}'
             )
         for rec in rej[prev_rejected:]:
             self.get_logger().warn(
                 f'pose graph SLAM observation rejected at t={rec.stamp_s:.3f} node={rec.node}: '
                 f'innovation_xy={rec.innovation_xy:.3f} innovation_yaw={rec.innovation_yaw:.3f} '
+                f'dr_xy={rec.dr_innovation_xy:.3f} dr_yaw={rec.dr_innovation_yaw:.3f} '
+                f'window_xy={rec.window_xy:.3f} window_yaw={rec.window_yaw:.3f} '
                 f'reason={rec.reason} nodes={self._smoother.node_count}'
             )
 

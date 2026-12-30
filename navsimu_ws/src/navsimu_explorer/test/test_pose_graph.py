@@ -584,3 +584,110 @@ def test_default_gate_accepts_true_0p30m_correction_and_rejects_false_closure():
     assert sm.rejected_slam[-1].reason == "xy_gate"
     assert len(sm.accepted_slam) == 1
 
+
+
+def _drift_run(n=120, drift_fn=None, yaw_fn=None, dr_y_fn=None):
+    cfg = PoseGraphConfig()
+    sm = PlanarPoseGraphSmoother(cfg)
+    true_poses = []
+    for k in range(n):
+        tx, ty = 0.5 * k, 0.0
+        true_poses.append(Pose2D(tx, ty, 0.0))
+        dr_y = dr_y_fn(k) if dr_y_fn else 0.0
+        meas = Pose2D(tx, dr_y, 0.0)
+        cand = None
+        if drift_fn is not None and k >= 25:
+            cand = Pose2D(tx, drift_fn(k), yaw_fn(k) if yaw_fn else 0.0)
+        sm.add_node(float(k), meas, wheel_pose=meas, gyro_yaw_delta=0.0,
+                    slam_candidate=cand)
+        sm.optimize()
+    errs = [
+        math.hypot(sm.poses[k].x - true_poses[k].x, sm.poses[k].y - true_poses[k].y)
+        for k in range(n)
+    ]
+    return sm, errs
+
+
+def test_smooth_slam_drift_rejected_by_dr_guard_and_recovers_after_snapback():
+    # TEST-0120 regression of TEST-0119 live diag16: raw cuVSLAM SLAM drifted
+    # smoothly 0.5 m over 50 nodes (0.01 m/node, well under the 0.50 m graph
+    # gate per node) and then snapped back to truth. The independent DR chain
+    # is exact here, so the multi-node window guard must reject smooth drift
+    # and accept the true pose again after the window clears.
+    n = 130
+
+    def drift(k):
+        if k < 80:
+            return 0.01 * (k - 25)
+        if k < 95:
+            return 0.55
+        return 0.0
+
+    sm, errs = _drift_run(n=n, drift_fn=drift)
+    assert any("dr_window_xy_gate" in d.reason for d in sm.rejected_slam)
+    assert max(errs) < 0.25
+    # After the snap-back at k=95 the 20-node window clears by k=115 and the
+    # true SLAM pose is accepted again (innovation <= 0.50 m graph gate).
+    assert sm.accepted_slam[-1].node >= 110
+    assert errs[-1] < 0.05
+
+
+def test_dr_guard_accepts_accurate_slam_while_dr_drifts_slowly():
+    # Accurate SLAM must still be accepted when the wheel/gyro/VO DR chain
+    # drifts slowly (0.3 m over 120 nodes -> 0.05 m per 20-node window,
+    # below the 0.08 m window guard) and must keep map error small.
+    n = 120
+    sm, errs = _drift_run(
+        n=n,
+        drift_fn=lambda k: 0.0,
+        dr_y_fn=lambda k: 0.3 * (k / (n - 1)),
+    )
+    assert not sm.rejected_slam
+    assert len(sm.accepted_slam) == n - 25
+    assert errs[-1] < 0.12
+
+
+def test_slam_yaw_warp_rejected_by_dr_guard_and_yaw_not_twisted():
+    # Raw SLAM yaw offset 0.08 rad passes the 0.10 rad graph gate but is a
+    # yaw warp relative to the accurate DR yaw -> dr_yaw_gate; the graph yaw
+    # must remain governed by gyro (no yaw twist from translation anchors).
+    n = 70
+
+    def drift(k):
+        return min(0.4, 0.01 * (k - 25))
+
+    sm, errs = _drift_run(n=n, drift_fn=drift, yaw_fn=lambda k: 0.08)
+    assert any(d.reason == "dr_yaw_gate" for d in sm.rejected_slam)
+    assert max(abs(p.yaw) for p in sm.poses) < 1e-3
+    assert max(errs) < 0.2
+
+
+def test_dr_guard_metrics_are_recorded_and_config_validated():
+    # Rejected diagnostics include the independent DR offset and window
+    # mismatch so live logs distinguish graph-gate rejects from DR-guard
+    # rejects; non-positive guard thresholds and tiny windows are rejected.
+    for bad in (
+        dict(slam_dr_xy_m=0.0),
+        dict(slam_dr_yaw_rad=0.0),
+        dict(slam_window_xy_m=0.0),
+        dict(slam_window_yaw_rad=0.0),
+        dict(slam_window_nodes=1),
+    ):
+        try:
+            PoseGraphConfig(**bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {bad}")
+    sm = PlanarPoseGraphSmoother(PoseGraphConfig())
+    for k in range(3):
+        p = Pose2D(0.5 * k, 0.0, 0.0)
+        sm.add_node(float(k), p, wheel_pose=p, gyro_yaw_delta=0.0)
+    sm.optimize()
+    p = Pose2D(1.5, 0.0, 0.0)
+    sm.add_node(3.0, p, wheel_pose=p, gyro_yaw_delta=0.0,
+                slam_candidate=Pose2D(1.5, 0.9, 0.08))
+    rec = sm.rejected_slam[-1]
+    assert rec.reason == "xy_gate"
+    assert rec.dr_innovation_xy > 0.85
+    assert rec.dr_innovation_yaw > 0.07

@@ -98,8 +98,18 @@ class PoseGraphConfig:
     sigma_vo_yaw: float = 0.04
     sigma_wheel_xy: float = 0.005
     sigma_wheel_yaw: float = 0.005
-    sigma_gyro_yaw: float = 0.005
-    sigma_slam_xy: float = 0.10
+    # TEST-0119 live diag16: raw cuVSLAM SLAM drifted smoothly 1.67 m and
+    # ~5 deg in a long aisle while raw VO stayed 0.22 m RMSE. With the old
+    # sigma_gyro_yaw=0.005 the optimizer could twist graph yaw slightly to
+    # fit dense SLAM translation anchors, then extrapolate the yaw error along
+    # the tail. Wheel+gyro DR on the full recorded bag has <=0.3 deg yaw error
+    # (0.005 rad over 1834 s), so gyro-integrated yaw is treated as near-rigid
+    # (sigma 1e-5 per node) and SLAM translation anchors can no longer rotate
+    # the trajectory. sigma_slam_xy is relaxed to 0.20 m so isolated raw-SLAM
+    # drift candidates cannot yank the graph while clean SLAM still corrects
+    # DR drift over dense observations.
+    sigma_gyro_yaw: float = 0.00001
+    sigma_slam_xy: float = 0.20
     sigma_slam_yaw: float = 0.05
     # SLAM innovation acceptance gate: user-approved retune 0.30 -> 0.50 m
     # (2026-12-30, TEST-0118) after TEST-0117 live showed a true 0.304 m
@@ -109,6 +119,21 @@ class PoseGraphConfig:
     # pending bounds and limiter rates are unchanged.
     slam_accept_xy_m: float = 0.50
     slam_accept_yaw_rad: float = 0.10
+    # Multi-node relative-motion consistency guard (TEST-0120). Keeps an
+    # independent dead-reckoned chain from the allowed relative VO/wheel/gyro
+    # factors only (never SLAM). A candidate must be within the absolute DR
+    # envelope and its displacement over the last slam_window_nodes nodes must
+    # agree with the DR displacement over the same window. Smooth raw-SLAM
+    # warps (diag16: 1.2 m over ~180 nodes) fail the window test while genuine
+    # raw-SLAM loop closures or accurate SLAM (whose offset vs DR changes only
+    # at DR's slow drift rate) pass; after a loop closure the window guard
+    # delays acceptance by at most slam_window_nodes nodes. These are extra
+    # tightening checks on top of the unchanged 0.50 m / 0.10 rad graph gate.
+    slam_dr_xy_m: float = 0.55
+    slam_dr_yaw_rad: float = 0.05
+    slam_window_nodes: int = 20
+    slam_window_xy_m: float = 0.08
+    slam_window_yaw_rad: float = 0.05
     huber_delta: float = 1.5
     max_iterations: int = 5
     optimize_period_s: float = 1.0
@@ -137,6 +162,10 @@ class PoseGraphConfig:
             "sigma_slam_yaw",
             "slam_accept_xy_m",
             "slam_accept_yaw_rad",
+            "slam_dr_xy_m",
+            "slam_dr_yaw_rad",
+            "slam_window_xy_m",
+            "slam_window_yaw_rad",
             "correction_xy_rate_mps",
             "correction_yaw_rate_radps",
             "max_pending_xy_m",
@@ -152,6 +181,10 @@ class PoseGraphConfig:
             raise ValueError("huber_delta must be positive")
         if int(self.max_iterations) < 1:
             raise ValueError("max_iterations must be >= 1")
+        if isinstance(self.slam_window_nodes, bool) or int(self.slam_window_nodes) != self.slam_window_nodes:
+            raise ValueError("slam_window_nodes must be an integer")
+        if int(self.slam_window_nodes) < 2:
+            raise ValueError("slam_window_nodes must be >= 2")
 
 
 @dataclass
@@ -193,6 +226,10 @@ class SlamDiagnostic:
     innovation_yaw: float
     reason: str
     accepted: bool
+    dr_innovation_xy: float = 0.0
+    dr_innovation_yaw: float = 0.0
+    window_xy: float = 0.0
+    window_yaw: float = 0.0
 
 
 def pose2d_from_matrix(matrix) -> Pose2D:
@@ -282,6 +319,12 @@ class PlanarPoseGraphSmoother:
         self._vo_poses: list[Pose2D] = []
         self._stamps: list[float] = []
         self._wheel_poses: list[Pose2D | None] = []
+        # Independent dead-reckoned chain (VO/wheel/gyro only, no SLAM) used
+        # by the relative-motion consistency guard; and the raw SLAM candidate
+        # received at each node (including guard-rejected ones) for the
+        # multi-node window comparison.
+        self._dr_poses: list[Pose2D] = []
+        self._slam_candidates: list[Pose2D | None] = []
         self._rel_edges: list[_RelEdge] = []
         self._gyro_edges: list[_GyroEdge] = []
         self._slam_edges: list[_SlamEdge] = []
@@ -363,6 +406,28 @@ class PlanarPoseGraphSmoother:
     def _desired_correction_for(self, odom_pose: Pose2D, map_pose: Pose2D) -> Pose2D:
         return compose_pose(map_pose, inverse_pose(odom_pose))
 
+    def _slam_dr_metrics(self, node: int, candidate: Pose2D) -> tuple[float, float, float, float]:
+        """Candidate vs independent DR chain: absolute offset and window delta."""
+        dr_now = self._dr_poses[node]
+        dr_xy = math.hypot(candidate.x - dr_now.x, candidate.y - dr_now.y)
+        dr_yaw = abs(wrap_angle(candidate.yaw - dr_now.yaw))
+        win_xy = 0.0
+        win_yaw = 0.0
+        j = node - int(self.config.slam_window_nodes)
+        if j >= 0:
+            c_prev = self._slam_candidates[j]
+            if c_prev is not None and _is_finite_pose(c_prev):
+                dr_prev = self._dr_poses[j]
+                vsx = candidate.x - c_prev.x
+                vsy = candidate.y - c_prev.y
+                vsyaw = wrap_angle(candidate.yaw - c_prev.yaw)
+                vdx = dr_now.x - dr_prev.x
+                vdy = dr_now.y - dr_prev.y
+                vdyaw = wrap_angle(dr_now.yaw - dr_prev.yaw)
+                win_xy = math.hypot(vsx - vdx, vsy - vdy)
+                win_yaw = abs(wrap_angle(vsyaw - vdyaw))
+        return dr_xy, dr_yaw, win_xy, win_yaw
+
     def _append_slam_candidate(
         self, node: int, stamp_s: float, candidate: Pose2D, predicted: Pose2D
     ) -> None:
@@ -374,21 +439,37 @@ class PlanarPoseGraphSmoother:
             return
         innov_xy = math.hypot(candidate.x - predicted.x, candidate.y - predicted.y)
         innov_yaw = abs(wrap_angle(candidate.yaw - predicted.yaw))
-        if innov_xy <= cfg.slam_accept_xy_m + 1e-12 and innov_yaw <= cfg.slam_accept_yaw_rad + 1e-12:
+        dr_xy, dr_yaw, win_xy, win_yaw = self._slam_dr_metrics(node, candidate)
+        reason: list[str] = []
+        # Existing approved graph-innovation gate first (0.50 m / 0.10 rad).
+        if innov_xy > cfg.slam_accept_xy_m + 1e-12:
+            reason.append("xy_gate")
+        if innov_yaw > cfg.slam_accept_yaw_rad + 1e-12:
+            reason.append("yaw_gate")
+        if not reason:
+            # Tightening guard: candidate must stay within the independent
+            # wheel/gyro/VO dead-reckoned envelope and its multi-node
+            # displacement must agree with DR (rejects smooth raw-SLAM warps).
+            if dr_xy > cfg.slam_dr_xy_m + 1e-12:
+                reason.append("dr_xy_gate")
+            if dr_yaw > cfg.slam_dr_yaw_rad + 1e-12:
+                reason.append("dr_yaw_gate")
+        if not reason and win_xy > cfg.slam_window_xy_m + 1e-12:
+            reason.append("dr_window_xy_gate")
+        if not reason and win_yaw > cfg.slam_window_yaw_rad + 1e-12:
+            reason.append("dr_window_yaw_gate")
+        if not reason:
             edge = _SlamEdge(node=node, stamp_s=stamp_s, pose=candidate,
                              innovation_xy=innov_xy, innovation_yaw=innov_yaw)
             self._slam_edges.append(edge)
             self.accepted_slam.append(
-                SlamDiagnostic(node, stamp_s, candidate, innov_xy, innov_yaw, "accepted", True)
+                SlamDiagnostic(node, stamp_s, candidate, innov_xy, innov_yaw, "accepted", True,
+                               dr_xy, dr_yaw, win_xy, win_yaw)
             )
         else:
-            reason = []
-            if innov_xy > cfg.slam_accept_xy_m + 1e-12:
-                reason.append("xy_gate")
-            if innov_yaw > cfg.slam_accept_yaw_rad + 1e-12:
-                reason.append("yaw_gate")
             self.rejected_slam.append(
-                SlamDiagnostic(node, stamp_s, candidate, innov_xy, innov_yaw, "+".join(reason), False)
+                SlamDiagnostic(node, stamp_s, candidate, innov_xy, innov_yaw,
+                               "+".join(reason), False, dr_xy, dr_yaw, win_xy, win_yaw)
             )
 
     def add_node(
@@ -421,6 +502,8 @@ class PlanarPoseGraphSmoother:
             self._vo_poses.append(vo_pose)
             self._stamps.append(stamp)
             self._wheel_poses.append(wheel_pose)
+            self._dr_poses.append(Pose2D(0.0, 0.0, 0.0))
+            self._slam_candidates.append(slam_candidate)
             # Publish the graph origin aligned to this first frame without a jump.
             desired = self._desired_correction_for(vo_pose, self._poses[0])
             self._published_corr = desired
@@ -444,6 +527,7 @@ class PlanarPoseGraphSmoother:
                      cfg.sigma_vo_xy, cfg.sigma_vo_yaw, "vo")
         )
         prev_wheel = self._wheel_poses[prev_index]
+        wheel_rel = None
         if prev_wheel is not None and wheel_pose is not None:
             wheel_rel = relative_pose(prev_wheel, wheel_pose)
             self._rel_edges.append(
@@ -454,9 +538,41 @@ class PlanarPoseGraphSmoother:
             self._gyro_edges.append(
                 _GyroEdge(prev_index, node_id, float(gyro_yaw_delta), cfg.sigma_gyro_yaw)
             )
+        # Independent dead-reckoned chain built only from allowed relative
+        # VO/wheel/gyro factors. Never corrected by SLAM; used by the
+        # relative-motion consistency guard.
+        dr_rel = self._fuse_dr_relative(vo_rel, wheel_rel, gyro_yaw_delta)
+        self._dr_poses.append(compose_pose(self._dr_poses[-1], dr_rel))
+        self._slam_candidates.append(slam_candidate)
         if slam_candidate is not None:
             self._append_slam_candidate(node_id, stamp, slam_candidate, predicted)
         return node_id
+
+    def _fuse_dr_relative(
+        self,
+        vo_rel: Pose2D,
+        wheel_rel: Pose2D | None,
+        gyro_yaw_delta: float | None,
+    ) -> Pose2D:
+        """Inverse-variance fused relative motion for the independent DR chain."""
+        cfg = self.config
+        if wheel_rel is not None:
+            w_vo = 1.0 / (cfg.sigma_vo_xy ** 2)
+            w_wheel = 1.0 / (cfg.sigma_wheel_xy ** 2)
+            dx = (w_vo * vo_rel.x + w_wheel * wheel_rel.x) / (w_vo + w_wheel)
+            dy = (w_vo * vo_rel.y + w_wheel * wheel_rel.y) / (w_vo + w_wheel)
+        else:
+            dx, dy = vo_rel.x, vo_rel.y
+        terms: list[tuple[float, float]] = [(vo_rel.yaw, 1.0 / (cfg.sigma_vo_yaw ** 2))]
+        if wheel_rel is not None:
+            terms.append((wheel_rel.yaw, 1.0 / (cfg.sigma_wheel_yaw ** 2)))
+        if gyro_yaw_delta is not None:
+            terms.append((float(gyro_yaw_delta), 1.0 / (cfg.sigma_gyro_yaw ** 2)))
+        base = terms[0][0]
+        sx = sum(w * math.sin(a - base) for a, w in terms)
+        cx = sum(w * math.cos(a - base) for a, w in terms)
+        dyaw = wrap_angle(base + math.atan2(sx, cx)) if (sx or cx) else base
+        return Pose2D(dx, dy, dyaw)
 
     # -------------------------------------------------------------- optimizer
     def _residuals_and_jacobian(self, poses: list[Pose2D]):

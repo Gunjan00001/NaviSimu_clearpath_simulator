@@ -201,9 +201,15 @@ def test_cuvslam_pose_graph_parameters_parse_and_disabled_until_replay():
     assert params["pose_graph_sigma_vo_yaw"] == 0.04
     assert params["pose_graph_sigma_wheel_xy"] == 0.005
     assert params["pose_graph_sigma_wheel_yaw"] == 0.005
-    assert params["pose_graph_sigma_gyro_yaw"] == 0.005
+    assert params["pose_graph_sigma_gyro_yaw"] == 0.00001
+    assert params["pose_graph_sigma_slam_xy"] == 0.20
     assert params["pose_graph_slam_accept_xy_m"] == 0.50
     assert params["pose_graph_slam_accept_yaw_rad"] == 0.10
+    assert params["pose_graph_slam_dr_xy_m"] == 0.55
+    assert params["pose_graph_slam_dr_yaw_rad"] == 0.05
+    assert params["pose_graph_slam_window_nodes"] == 20
+    assert params["pose_graph_slam_window_xy_m"] == 0.08
+    assert params["pose_graph_slam_window_yaw_rad"] == 0.05
     assert params["pose_graph_huber_delta"] == 1.5
     assert params["pose_graph_max_iterations"] == 5
     assert params["pose_graph_correction_xy_rate_mps"] == 0.15

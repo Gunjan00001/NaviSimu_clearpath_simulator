@@ -100,14 +100,23 @@ cuvslam_adapter:
     # direction rotated -40..-65 deg while step-length ratio stayed 1.00),
     # drifting the map 1.65 m once raw SLAM locked out. VO sigma xy .15 /
     # yaw .04 reduces VO share to ~0.1% translation / ~1.5% yaw while keeping
-    # the required VO relative factor. Wheel .005, gyro .005, gated SLAM
-    # .10/.05, limiter/pending bounds unchanged. SLAM innovation gate
-    # translation retuned 0.30 -> 0.50 m (user-approved 2026-12-30, TEST-0118)
-    # after TEST-0117 live rejected a true 0.304 m loop-closure correction at
-    # the 0.30 m edge and locked out SLAM forever; 8.7-10 m false closures are
+    # the required VO relative factor. Wheel .005, gated SLAM .20/.05,
+    # limiter/pending bounds unchanged. SLAM innovation gate translation
+    # retuned 0.30 -> 0.50 m (user-approved 2026-12-30, TEST-0118) after
+    # TEST-0117 live rejected a true 0.304 m loop-closure correction at the
+    # 0.30 m edge and locked out SLAM forever; 8.7-10 m false closures are
     # still rejected by >17x. Yaw gate stays 0.10 rad; acceptance gates
     # (coverage 0.95, ATE 0.25 m, FINISHED, 0 collisions, 0.31 m radius), seeds
     # and RTF cap 0.15 unchanged.
+    # TEST-0119/0120 (diag16): raw cuVSLAM SLAM drifted smoothly 1.67 m and
+    # ~5 deg along a long aisle while raw VO stayed 0.22 m RMSE, and dense
+    # SLAM factors dragged the graph with it. Multi-node relative-motion
+    # consistency guard (independent DR chain from allowed VO/wheel/gyro
+    # relative factors only) + near-rigid gyro yaw (bag wheel+gyro DR yaw
+    # error <=0.3 deg over 1834 s) + sigma_slam_xy .20 reject smooth raw-SLAM
+    # warps while still accepting accurate SLAM loop closures after a
+    # <=20 s delay. Guard is additional tightening on top of the 0.50 m /
+    # 0.10 rad graph gate; pending/limiter/acceptance gates unchanged.
     wheel_odom_topic: /navsimu/wheel_odom
     pose_graph_enabled: true
     pose_graph_node_spacing_m: 0.5
@@ -116,11 +125,16 @@ cuvslam_adapter:
     pose_graph_sigma_vo_yaw: 0.04
     pose_graph_sigma_wheel_xy: 0.005
     pose_graph_sigma_wheel_yaw: 0.005
-    pose_graph_sigma_gyro_yaw: 0.005
-    pose_graph_sigma_slam_xy: 0.10
+    pose_graph_sigma_gyro_yaw: 0.00001
+    pose_graph_sigma_slam_xy: 0.20
     pose_graph_sigma_slam_yaw: 0.05
     pose_graph_slam_accept_xy_m: 0.50
     pose_graph_slam_accept_yaw_rad: 0.10
+    pose_graph_slam_dr_xy_m: 0.55
+    pose_graph_slam_dr_yaw_rad: 0.05
+    pose_graph_slam_window_nodes: 20
+    pose_graph_slam_window_xy_m: 0.08
+    pose_graph_slam_window_yaw_rad: 0.05
     pose_graph_huber_delta: 1.5
     pose_graph_max_iterations: 5
     pose_graph_optimize_period_s: 1.0
