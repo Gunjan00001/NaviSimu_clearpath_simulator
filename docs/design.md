@@ -160,7 +160,7 @@ For each cluster, candidate viewpoints are passable cell centres on a 0.5 m latt
 1. finite path distance from the robot;
 2. the candidate is not within `blacklist_radius_m` of a blacklisted viewpoint (`blacklist_radius_m = 1.0 m`);
 3. line of sight to at least one cell of the cluster through known-free planning cells;
-4. a clearance buffer: candidates with `clearance_m >= min_clearance_m + viewpoint_clearance_buffer_m` (`0.60 + 0.15 = 0.75 m`, TEST-0125) are preferred so viewpoints stay valid while the robot approaches and the map updates; if no viewpoint meets the buffered threshold in a cluster, selection falls back to `min_clearance_m = 0.60 m` so tight reachable areas are not lost.
+4. a clearance buffer: candidates with `clearance_m >= min_clearance_m + viewpoint_clearance_buffer_m` (`0.60 + 0.25 = 0.85 m`, TEST-0125/TEST-0138) are preferred so viewpoints stay valid while the robot approaches and the map updates; if no viewpoint meets the buffered threshold in a cluster, selection falls back to `min_clearance_m = 0.60 m` so tight reachable areas are not lost.
 
 If more than 64 candidates qualify, keep the 64 with smallest path distance, tie-breaking by row, then column. Goal yaw faces the cluster centroid.
 

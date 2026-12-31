@@ -44,6 +44,7 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     # SmacPlanner2D treats the inscribed radius as lethal: 0.50 m keeps global
     # paths clear of the 0.45 m collision-monitor stop zone and shelf corners.
     assert g["robot_radius"] == 0.50
+    assert g["inflation_layer"]["inflation_radius"] == 0.70
     assert g["static_layer"]["map_subscribe_transient_local"] is True
     assert g["static_layer"]["map_topic"] == "/map"
     planner = p["planner_server"]["ros__parameters"]["GridBased"]
@@ -86,6 +87,7 @@ def test_nav2_uses_our_map_and_indirect_cmd_vel():
     # a YAML float (6.0) aborts controller_server/planner_server at startup.
     assert isinstance(local["width"], int) and isinstance(local["height"], int)
     assert local["robot_radius"] == 0.45
+    assert local["inflation_layer"]["inflation_radius"] == 0.55
     assert "obstacle_layer" in local["plugins"]
     assert local["obstacle_layer"]["scan"]["topic"] == "/navsimu/scan"
     assert local["obstacle_layer"]["scan"]["data_type"] == "LaserScan"
@@ -252,7 +254,7 @@ def test_mission_planner_anti_stall_goal_churn_parameters():
     assert n["blacklist_radius_m"] == 1.0
     assert n["switch_margin"] == 1.25
     assert n["switch_confirmations"] == 3
-    assert n["viewpoint_clearance_buffer_m"] == 0.15
+    assert n["viewpoint_clearance_buffer_m"] == 0.25
     assert n["travel_weight"] == 0.20
     # Clearance, path, safety and timeout semantics stay unchanged.
     assert n["robot_radius_m"] == 0.35

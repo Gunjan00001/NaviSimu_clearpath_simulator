@@ -33,7 +33,7 @@ mission_node:
     blacklist_radius_m: 1.0
     switch_margin: 1.25
     switch_confirmations: 3
-    viewpoint_clearance_buffer_m: 0.15
+    viewpoint_clearance_buffer_m: 0.25
     replan_period_s: 1.0
     arrival_settle_s: 1.0
     # TEST-0129: 75 s timeout (longest successful goal observed 65 sim s);

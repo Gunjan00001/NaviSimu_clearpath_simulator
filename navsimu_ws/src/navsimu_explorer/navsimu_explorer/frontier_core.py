@@ -62,7 +62,10 @@ class PlannerParams:
     blacklist_radius_m: float = 1.0
     switch_margin: float = 1.25
     switch_confirmations: int = 3
-    viewpoint_clearance_buffer_m: float = 0.15
+    # TEST-0138: raised 0.15 -> 0.25 m (prefer clearance >=0.85 m) after
+    # diag23 lost 439 s to 16 viewpoint-invalid aborts; fallback to exact
+    # min_clearance still preserves tight passages.
+    viewpoint_clearance_buffer_m: float = 0.25
     replan_period_s: float = 1.0
     arrival_settle_s: float = 1.0
     # TEST-0129: longest successful goal observed in full runs was 65 sim s

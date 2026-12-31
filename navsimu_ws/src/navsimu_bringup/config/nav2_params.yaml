@@ -159,9 +159,11 @@ local_costmap:
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         cost_scaling_factor: 3.0
-        # Match the 0.65 m collision-monitor SlowdownZone instead of a wide
-        # 0.85 m cost halo that made DWB stop before shelf corners.
-        inflation_radius: 0.65
+        # TEST-0138: lowered 0.65 -> 0.55 so mission-planned clearance >=0.60 m
+        # cells carry zero inflation cost in DWB; diag22c/diag23 spent 13+ goals
+        # stalled/timed out in the west corridor with 0.65 halo. Robot radius
+        # 0.45 inscribed lethal and collision-monitor StopZone 0.45 unchanged.
+        inflation_radius: 0.55
       always_send_full_costmap: true
 global_costmap:
   global_costmap:
@@ -191,7 +193,9 @@ global_costmap:
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         cost_scaling_factor: 3.0
-        inflation_radius: 0.85
+        # TEST-0138: lowered 0.85 -> 0.70 to reduce narrow-corridor avoidance
+        # while keeping robot_radius 0.50 lethal clearance.
+        inflation_radius: 0.70
       always_send_full_costmap: true
 planner_server:
   ros__parameters:
