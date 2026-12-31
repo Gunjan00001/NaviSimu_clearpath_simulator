@@ -28,10 +28,10 @@ _Last updated: 2026-12-30_
 
 | Result | Count |
 |---|---|
-| PASS | 47 |
-| FAIL | 78 |
+| PASS | 48 |
+| FAIL | 79 |
 | BLOCKED | 2 |
-| NOT RUN | 4 |
+| NOT RUN | 5 |
 
 ## Index
 
@@ -78,6 +78,9 @@ _Last updated: 2026-12-30_
 | TEST-0129 | 2026-12-30 | e2030cb | login node Pixi env + YAML/compile | Coverage/termination fix after TEST-0128 diag20 (south strip 138.8 m² missed, 702 s lost to failed west goals, 219 s to invalid goals) | `pixi run python -m pytest -q`; compileall; YAML; launch diag21 | PASS (local: **134 tests pass**, compileall/YAML clean; (1) mid-goal viewpoint invalidation now only aborts when viewpoint cell is no longer known FREE (`is_known_free_cell`); clearance drop while FREE no longer aborts/retires cluster; (2) Nav2 `status N` failures/timeouts retire only that goal's frontier cluster cells via `failure_retires_cluster`/`goal_retirement` (cluster-only, no radial dead zone) so neighboring viewpoints of same unreachable cluster aren't retried; transient rejections unchanged; (3) `goal_timeout_s` 120→**75 s** (longest successful goal observed ~65 s; cuts stuck-goal waste); 1 m blacklist/clearance buffer/hysteresis 1.25/localization config unchanged; new tests `test_is_known_free_cell_hard_invalid_predicate`, `test_failure_retires_cluster_only_for_nav2_status_and_timeout`, navsimu.yaml timeout=75; live diag21 launched as TEST-0130) |
 | TEST-0130 | 2026-12-30/31 | e2030cb | non-headless GUI `run_acceptance_gui.sh` on `jiit-gpu01` GPU 7, domain 91 (`mount-post-diag21`) full 1800 s | Live diagnostic seed 11 with TEST-0129 fixes (relaxed invalidation, timeout75, failed-cluster retirement, hysteresis 1.25, clearance buffer) | `CUDA_VISIBLE_DEVICES=7 SEEDS="11" RUN_TAG=mount-post-diag21 TIME_LIMIT=1800 TIMEOUT_S=20000 ...` | FAIL (**localization PASS ATE 0.176727 m**, **0 collisions PASS**, **maps loadable PASS**, artifacts OK, 0 losses; FAIL **coverage 0.685961 <0.95** and **INCOMPLETE** (sim 1863.4 s, path 570.7 m, known area 1010.9 m²); graph periodic error 0.01–0.20 m, accepted SLAM frozen 397 after t≈912 while raw VO error 0.65–1.47 m rejected (970 rejects); **20 failed goals consumed 958 s** (mean 48 s, max 75) because relaxed invalidation let phantom y≈16–19 band goals run to 75 s timeouts instead of ~13 s invalid aborts; 0 invalid, 24 reached (642 s), 5 switches (92 s); missed 340.47 m² / 58 comps: **south 159.56 + 95.53 = 255.1 m²**, north 68.7 m², west 13.2 m², east 7.7 m²; GT range x[-10.4,9.9] y[-16.7,17.6], neither north strip nor deeper south visited; 21 blacklists) |
 | TEST-0131 | 2026-12-31 | 2c305d4 | login node Pixi env + YAML/compile | Nearest-frontier exploration + restore fast invalid abort after TEST-0130 diag21 (coverage 0.686, 20 timeouts=958 s) | `pixi run python -m pytest -q`; compileall; YAML; launch diag22 | PASS (local: **133 tests pass**, compileall/YAML clean; (1) `PlannerParams.max_gain_m2=3.0` caps gain in `score_viewpoint` and `travel_weight` 0.20→**0.50** → nearest worthwhile frontier dominates, sweeping local frontiers systematically instead of zigzagging for 15–30 m² phantom unknown-band gains; (2) reverted TEST-0129 relaxed invalidation to fast clearance-based `_viewpoint_passable` abort (~13 s vs 75 s timeouts; removes `is_known_free_cell`); kept `failure_retires_cluster` for status/timeout and `goal_timeout_s=75`; kept hysteresis 1.25/3, clearance buffer 0.15, 1 m blacklist/no-radial-dead-zone; updated score test for gain cap/travel weight, removed hard-invalid test, added navsimu.yaml travel/max_gain assertions; live diag22 launched as TEST-0132) |
+| TEST-0132 | 2026-12-31 | 2c305d4 | non-headless GUI `run_acceptance_gui.sh` on `jiit-gpu01` GPU 7, domain 91 (`mount-post-diag22`) | Live diagnostic seed 11 after TEST-0131 nearest-frontier policy | `CUDA_VISIBLE_DEVICES=7 SEEDS="11" RUN_TAG=mount-post-diag22 ...` | NOT RUN (startup stall: robot never spawned; `spawn_robot`/`controller_manager` waited on `robot_description`/clock, adapter never got frames, ground truth stationary 0,0 for sim t≈452 s / 50 min wall; aborted 00:48 UTC; no motion/status lines; relaunched as TEST-0133 `mount-post-diag22b`) |
+| TEST-0133 | 2026-12-31 | 2c305d4 | non-headless GUI `run_acceptance_gui.sh` on `jiit-gpu01` GPU 7, domain 91 (`mount-post-diag22b`) | Live diagnostic seed 11 TEST-0131 nearest-frontier policy (max_gain 3, travel 0.5) | `CUDA_VISIBLE_DEVICES=7 SEEDS="11" RUN_TAG=mount-post-diag22b ...` | FAIL (aborted at sim t≈18 s after startup proved healthy: nearest-frontier scoring produced **0.5 m micro-goals** — seq2 at (0.55,0.05) score 2.75 d=0.50, seq3 at (1.05,0.05) score 2.65 d=0.70, robot crept one 0.5 m lattice step per goal with stop/settle overhead; `Mapper waiting for map -> scan TF` transient early warnings; policy regression diagnosed immediately; aborted before wasting 3.5 h; fix TEST-0134) |
+| TEST-0134 | 2026-12-31 | e82cb5f | login node Pixi env + YAML/compile | Revert nearest-frontier micro-goal scoring; restore validated gain-based utility with fast invalid abort + 75 s timeout + failed-cluster retirement | `pixi run python -m pytest -q`; compileall; YAML; launch diag22c | PASS (local: `PlannerParams.travel_weight` restored 0.50→**0.20**, removed `max_gain_m2` gain cap from `score_viewpoint` (original `gain - 0.20*dist - 0.50*clearance_shortfall`); kept TEST-0129/timeout improvements: fast clearance-based `_viewpoint_passable` invalid abort, `failure_retires_cluster` on status/timeout (cluster-only), `goal_timeout_s=75`; kept hysteresis 1.25/3, clearance buffer 0.15, 1 m blacklist/no-radial-dead-zone; restored score test, navsimu.yaml assertions; **133 tests pass**, compileall/YAML clean; docs §5.4/§5.6 updated; live diag22c launched as TEST-0135) |
 | TEST-0001 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Task 1 / Task 2 — Phase 0 | Simulation bring-up, sensor contract, cuVSLAM tracking gate | BLOCKED |
 | TEST-0002 | 2026-12-22 | n/a (docs baseline) | Windows authoring host | Tasks 2–7 | Pure-logic unit checks (initial empty-workspace status) | NOT RUN |
 | TEST-0003 | 2026-12-22 | 4b91878 (code on `build/foundation`) | Windows authoring host (local `.venv`, not runtime) | Tasks 2, 3, 4-config, 5, 6-core, 7 | Pure-logic unit tests and static config checks | PASS |
@@ -2494,4 +2497,33 @@ Copy this block for every new test attempt and add a row to the index and summar
 - **Evidence:** `frontier_core.py`, `mission_node.py`, `navsimu.yaml`, tests, docs/design.md §5.4/§5.6.
 - **Cause / diagnosis:** diag21 20 failed goals = 958 s timeouts from relaxed invalidation + phantom-band gain dominance; nearest-frontier + fast invalid abort addresses both.
 - **Fix / next:** TEST-0132 live diag22 (`mount-post-diag22`, GPU 7, domain 91, 1800 s, detached, sysmon/rosmon); require FINISHED/coverage ≥0.95/ATE ≤0.25/0 collisions/maps+artifacts, then sequential seeds 11/22/33.
+
+### TEST-0132 — Diag22 startup stall (NOT RUN: robot never spawned; aborted after ~50 min wall at sim t≈452 s with stationary ground truth)
+
+- **Date (UTC):** 2026-12-30 23:57 – 2026-12-31 00:48
+- **Result:** NOT RUN (startup stall; no motion/localization; aborted)
+- **Commit:** 2c305d4 (nearest-frontier policy)
+- **Evidence:** `runs/acceptance-mount-post-diag22/runs/acceptance-20261230T235746Z-seed11/launch.log` — `spawn_robot`/`controller_manager` waiting for `robot_description`/clock, adapter never received frames (no `Localization status` lines), ground truth stayed (0,0) for sim t≈452 s. Cleaned all remote processes and relaunched fresh.
+
+### TEST-0133 — Diag22b nearest-frontier policy regression (FAIL: 0.5 m micro-goals, aborted at t≈18 s sim before wasting run; policy reverted)
+
+- **Date (UTC):** 2026-12-31 00:49–00:52
+- **Result:** FAIL (nearest-frontier exploration policy produced 0.5 m micro-goals; aborted immediately)
+- **Commit:** 2c305d4
+- **Host:** `jiit-gpu01` GPU 7, domain 91, `mount-post-diag22b`.
+- **Actual:** startup healthy (tracking, exploration started); mission sent seq2 at (0.55,0.05) score 2.75 gain 3.70 d=0.50, then seq3 at (1.05,0.05) score 2.65 gain 4.73 d=0.70 — robot crept one 0.5 m planning-lattice step per goal because capping gain at 3 m² with travel weight 0.5 made the nearest 0.5 m frontier viewpoint always win. Stop/settle overhead per 0.5 m step would destroy throughput. Aborted at sim t≈18 s. Root cause: nearest-frontier score too myopic; the validated gain-based utility (travel_weight 0.20, uncapped gain) is required.
+- **Fix / next:** TEST-0134 revert scoring to validated utility while keeping timeout 75 s + failed-cluster retirement + fast invalid abort.
+
+### TEST-0134 — Revert nearest-frontier scoring; keep fast invalid abort + timeout 75 s + failed-cluster retirement (PASS local; live diag22c launched as TEST-0135)
+
+- **Date (UTC):** 2026-12-31 00:52–00:56
+- **Result:** PASS (local code/config/tests; live validation pending TEST-0135)
+- **Commit:** e82cb5f
+- **Host:** login node Pixi env; live launch `jiit-gpu01` GPU 7.
+- **Plan area / phase:** mission scoring revert after TEST-0133.
+- **Command / check:** `pixi run python -m pytest -q`; compileall; YAML parse; launch diag22c.
+- **Expected:** Validated gain-based frontier selection again (first goal (-3.95,-1.45) score 44.42 etc.), plus fast ~13 s invalid aborts, 75 s timeout and one-time failed-cluster retirement saving the time lost in diag20 (702 s west failures) while preserving the coverage quality of diag19 (0.939) / earlier.
+- **Actual:** `travel_weight` 0.50→**0.20**, `max_gain_m2` removed; `score_viewpoint` restored to `gain_m2 - 0.20*distance - 0.50*clearance_shortfall`. Kept: `_viewpoint_passable` fast invalid abort, `failure_retires_cluster` for timeout/status failures (cluster-only), `goal_timeout_s=75`, `switch_margin=1.25`/3, `viewpoint_clearance_buffer_m=0.15`, `blacklist_radius_m=1.0`, no radial dead zone, all localization/cuVSLAM config. Tests restored/updated; **133 tests pass**, compileall/YAML clean; docs §5.4/§5.6 updated.
+- **Evidence:** `frontier_core.py`, `navsimu.yaml`, tests, docs/design.md.
+- **Fix / next:** TEST-0135 live diag22c (`mount-post-diag22c`, GPU 7, domain 91, 1800 s, detached, sysmon/rosmon); require FINISHED/coverage ≥0.95/ATE ≤0.25/0 collisions/maps+artifacts, then sequential seeds 11/22/33.
 
