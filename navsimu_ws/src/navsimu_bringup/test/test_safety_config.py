@@ -6,6 +6,7 @@ import yaml
 
 PKG = Path(__file__).resolve().parents[1]
 CONFIG = PKG / "config"
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def test_warehouse_envelope_is_set_identically_for_mapper_and_mission():
@@ -29,11 +30,11 @@ def test_warehouse_envelope_is_set_identically_for_mapper_and_mission():
     }
     assert values["warehouse_x_max_m"] - values["warehouse_x_min_m"] == pytest.approx(30.2)
     assert values["warehouse_y_max_m"] - values["warehouse_y_min_m"] == pytest.approx(50.2)
-    # TEST-0140 mapper obstacle persistence and correction-resample thresholds.
+    # TEST-0140/0146 mapper obstacle persistence; no grid warping on corrections.
     assert m["log_odds_occupied_hit"] == 1.20
     assert m["free_space_margin_m"] == 0.15
-    assert m["correction_translation_threshold_m"] == 0.25
-    assert m["correction_yaw_threshold_rad"] == pytest.approx(0.0174532925)
+    assert "correction_translation_threshold_m" not in m
+    assert "correction_yaw_threshold_rad" not in m
     # Radial dead-zone/INF exclusion config is superseded by cluster-only retirement.
     assert "open_boundary_beam_fraction" not in values
     assert "dead_zones" not in values
@@ -276,3 +277,16 @@ def test_mission_planner_anti_stall_goal_churn_parameters():
     # TEST-0142: obstacle-halo/speckle unknown sealing for frontier termination.
     assert n["frontier_halo_radius_m"] == 0.30
     assert n["min_unknown_component_cells"] == 5
+
+
+def test_occupancy_mapper_never_warps_the_fixed_map_grid_on_corrections():
+    # TEST-0146: diag24/25/26 grid warps on map->odom corrections shifted
+    # previously accurate map content away from the fixed map frame and
+    # destroyed coverage after correction bursts despite low ATE. Scans must
+    # be inserted directly at the live map->scan TF.
+    src = (REPO_ROOT / "navsimu_ws" / "src" / "navsimu_explorer" / "navsimu_explorer"
+           / "occupancy_mapper.py").read_text(encoding="utf-8")
+    assert "apply_correction" not in src
+    assert "CorrectionTracker" not in src
+    assert "stabilized_map_to_scan" not in src
+    assert "_planar_xyyaw(map_to_scan)" in src

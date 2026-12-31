@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Occupancy mapper node: projects /navsimu/scan into the cuVSLAM-corrected map frame.
+"""Occupancy mapper node: projects /navsimu/scan into the fixed map frame.
 
 Pure logic lives in mapper_core.py. This node owns ROS subscriptions, TF lookup,
-grid growth, correction tracking, and /map publication.
+grid growth, and /map publication. The grid is never warped when map->odom
+corrections change: each scan is inserted at the live map->scan TF, so the map
+frame stays fixed while pose-graph corrections move the robot pose in it
+(TEST-0146; diag24/25/26 showed grid warps moved previously accurate map
+content away from the map frame and destroyed coverage).
 """
 
 from __future__ import annotations
@@ -26,12 +30,10 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from .mapper_core import (
     UNKNOWN,
-    CorrectionTracker,
     LogOddsGrid,
     MapperParams,
     WarehouseBounds,
     clip_occupancy_to_bounds,
-    stabilized_map_to_scan,
 )
 
 
@@ -64,12 +66,6 @@ class OccupancyMapper(Node):
         self.declare_parameter('log_odds_clip', 4.0)
         self.declare_parameter('free_space_margin_m', 0.15)
         self.declare_parameter('tf_max_age_s', 0.10)
-        # TEST-0140/0143: only rigidly resample the grid for large map->odom
-        # changes (0.25 m / 1 deg). diag24 diffused thin obstacles with 508
-        # bilinear warps; diag25 then showed map->odom oscillating +-0.11 m
-        # (40 nearest-neighbour warps) and shredding the grid.
-        self.declare_parameter('correction_translation_threshold_m', 0.25)
-        self.declare_parameter('correction_yaw_threshold_rad', 0.017453292519943295)
         self.declare_parameter('base_frame_required', 'base_link')
         # Known warehouse outer envelope (buildings dimensions, not a floor plan).
         self.declare_parameter('warehouse_x_min_m', -15.1)
@@ -87,10 +83,6 @@ class OccupancyMapper(Node):
         self.sensor_range_m = float(gp('sensor_range_m').value)
         self.initial_half_extent_m = float(gp('initial_half_extent_m').value)
         self.tf_max_age_s = float(gp('tf_max_age_s').value)
-        self.correction_translation_threshold_m = float(
-            gp('correction_translation_threshold_m').value
-        )
-        self.correction_yaw_threshold_rad = float(gp('correction_yaw_threshold_rad').value)
         self.params = MapperParams(
             resolution_m=float(gp('resolution_m').value),
             log_odds_occupied_hit=float(gp('log_odds_occupied_hit').value),
@@ -117,11 +109,8 @@ class OccupancyMapper(Node):
         self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.grid: LogOddsGrid | None = None
-        self.tracker: CorrectionTracker | None = None
-        self._applied_map_to_odom: tuple[float, float, float] | None = None
         self._waiting_logged = False
         self._stale_logged = False
-        self._correction_log_counter = 0
 
         # Reliable scan subscription (canonical bridge publishes reliable;
         # small LiDAR frames are cheap to deliver reliably and must not be
@@ -173,50 +162,26 @@ class OccupancyMapper(Node):
                 self._stale_logged = True
             return
 
-        # 2) Initialize the grid and correction baseline once the robot pose exists in map.
-        map_to_odom = self._lookup(self.map_frame, self.odom_frame, scan_stamp)
-        if map_to_odom is None:
-            return
+        # 2) Initialize the grid once the robot pose exists in map.
         if self.grid is None:
             map_to_base = self._lookup(self.map_frame, self.base_frame, scan_stamp)
             if map_to_base is None:
                 return
             bx, by, _ = _planar_xyyaw(map_to_base)
             self.grid = LogOddsGrid.centered((bx, by), self.params, self.initial_half_extent_m)
-            self.tracker = CorrectionTracker(
-                translation_threshold_m=self.correction_translation_threshold_m,
-                yaw_threshold_rad=self.correction_yaw_threshold_rad,
-            )
-            current_map_to_odom = _planar_xyyaw(map_to_odom)
-            self.tracker.update(current_map_to_odom)
-            self._applied_map_to_odom = current_map_to_odom
             self.get_logger().info(
                 f'Occupancy grid initialized at ({bx:.2f}, {by:.2f}); '
                 f'{self.grid.rows}x{self.grid.cols} cells @ {self.params.resolution_m} m'
             )
 
-        # 3) Apply a loop-closure correction to the existing grid before inserting this scan.
-        assert self.tracker is not None and self._applied_map_to_odom is not None
-        current_map_to_odom = _planar_xyyaw(map_to_odom)
-        delta = self.tracker.update(current_map_to_odom)
-        if delta is not None:
-            self.grid.apply_correction(delta[0], delta[1], delta[2])
-            self._applied_map_to_odom = current_map_to_odom
-            self.get_logger().info(
-                f'Applied cuVSLAM correction dx={delta[0]:.3f} dy={delta[1]:.3f} '
-                f'dyaw={delta[2]:.4f} rad'
-            )
-
-        # 4) Grow the grid around this scan, then integrate it in the grid's
-        # applied map->odom frame (ignores sub-threshold map->odom jitter).
+        # 3) Grow the grid around this scan and integrate it at the live
+        # map->scan pose. map->odom corrections already move the robot pose in
+        # the map frame; warping the fixed map grid by those deltas would move
+        # previously accurate map content away from the map frame (TEST-0146).
         eff_range_max = min(float(scan.range_max), self.sensor_range_m)
         if not math.isfinite(eff_range_max) or eff_range_max <= 0.0:
             return
-        ox, oy, yaw = stabilized_map_to_scan(
-            self._applied_map_to_odom,
-            current_map_to_odom,
-            _planar_xyyaw(map_to_scan),
-        )
+        ox, oy, yaw = _planar_xyyaw(map_to_scan)
         padding = eff_range_max + 2.0
         self.grid.ensure_world_bounds((ox - padding, oy - padding), (ox + padding, oy + padding))
         self.grid.integrate_scan(

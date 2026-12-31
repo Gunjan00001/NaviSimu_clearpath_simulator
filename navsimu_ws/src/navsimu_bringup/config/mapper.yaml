@@ -19,12 +19,12 @@ occupancy_mapper:
     log_odds_clip: 4.0
     free_space_margin_m: 0.15
     tf_max_age_s: 0.10
-    # TEST-0140/0143: resample only for >=25 cm or >=1 deg map->odom changes;
-    # diag24 applied 508 bilinear 2.5 cm / 0.5 deg warps (smeared obstacles),
-    # diag25 applied 40 nearest-neighbour +-0.11 m jitter warps and shredded
-    # the west/north-west map. Scans are inserted in the last applied frame.
-    correction_translation_threshold_m: 0.25
-    correction_yaw_threshold_rad: 0.0174532925
+    # TEST-0146: the occupancy grid is never warped on map->odom corrections.
+    # Scans are inserted at the live map->scan TF in the fixed map frame;
+    # pose-graph corrections move the robot pose, not previously mapped cells.
+    # diag24/25/26 showed correction warps (bilinear or nearest-neighbour)
+    # shifted accurate map content away from the map frame and destroyed
+    # coverage after correction bursts despite ATE <= 0.14 m.
     # Known warehouse outer envelope (30.2 m x 50.2 m; matches navsimu.yaml and
     # the supplied warehouse/reference frame). Cells outside are blocked in the
     # published /map so Nav2/global planning cannot leave through the open

@@ -181,26 +181,6 @@ def _inverse_2d(p: tuple[float, float, float]) -> tuple[float, float, float]:
     return (-c * x - s * y, s * x - c * y, wrap_angle(-yaw))
 
 
-def stabilized_map_to_scan(
-    applied_map_to_odom: tuple[float, float, float],
-    current_map_to_odom: tuple[float, float, float],
-    current_map_to_scan: tuple[float, float, float],
-) -> tuple[float, float, float]:
-    """Project the scan into the grid frame at the last applied correction.
-
-    The occupancy grid is drawn in the map frame at ``applied_map_to_odom``.
-    Current ``map->scan`` (from TF) uses the live ``current_map_to_odom`` which
-    may jitter by tens of cm between pose-graph updates. Convert scan through
-    the odom frame (``odom->scan = inv(current_map_to_odom) o current_map_to_scan``)
-    and re-apply the grid's applied correction so scan insertion stays in the
-    same stable frame (TEST-0143: diag25 map->odom oscillated +-0.11 m and
-    warped/eroded the grid; sealing with sub-threshold changes ignored and
-    scans inserted in the applied frame keeps the map crisp).
-    """
-    odom_to_scan = _compose_2d(_inverse_2d(current_map_to_odom), current_map_to_scan)
-    return _compose_2d(applied_map_to_odom, odom_to_scan)
-
-
 class CorrectionTracker:
     """Track the map->odom correction at which the current grid was drawn.
 
