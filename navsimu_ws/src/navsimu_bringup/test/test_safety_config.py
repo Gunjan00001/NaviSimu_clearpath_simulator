@@ -259,3 +259,5 @@ def test_mission_planner_anti_stall_goal_churn_parameters():
     assert n["safety_margin_m"] == 0.25
     assert n["preferred_clearance_m"] == 0.80
     assert n["goal_timeout_s"] == 75.0
+    assert n["stall_timeout_s"] == 25.0
+    assert n["stall_progress_m"] == 0.5

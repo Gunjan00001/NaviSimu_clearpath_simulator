@@ -149,6 +149,7 @@ def test_failure_retires_cluster_only_for_nav2_status_and_timeout():
     # specific cluster (cluster-only, no radial dead zone). Action-server
     # rejections and result exceptions stay transient (blacklist viewpoint only).
     assert failure_retires_cluster("timeout") is True
+    assert failure_retires_cluster("stalled") is True
     assert failure_retires_cluster("status 6") is True
     assert failure_retires_cluster("status 4") is True
     assert failure_retires_cluster("rejected") is False

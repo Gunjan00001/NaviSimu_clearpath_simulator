@@ -78,6 +78,8 @@ class ActiveGoal:
     settle_map_count: int = 0
     known_area_start_m2: float = 0.0
     rejected: bool = False
+    best_dist_m: float | None = None
+    last_progress_s: float | None = None
 
 
 def _recovery_message(angular_z: float, stamp) -> TwistStamped:
@@ -409,12 +411,17 @@ class MissionNode(Node):
         goal.pose.pose.position.z = 0.0
         goal.pose.pose.orientation.z = math.sin(vp.yaw / 2.0)
         goal.pose.pose.orientation.w = math.cos(vp.yaw / 2.0)
+        dist0 = None
+        if self.robot_pose is not None:
+            dist0 = math.hypot(self.robot_pose[0] - vp.x, self.robot_pose[1] - vp.y)
         self.active = ActiveGoal(
             decision=decision,
             cleanup=cleanup,
             sequence=seq,
             sent_s=now,
             known_area_start_m2=self._known_area_m2(),
+            best_dist_m=dist0,
+            last_progress_s=now,
         )
         self.fsm.handle(MissionEvent.CLEANUP_GOAL_SENT if cleanup else MissionEvent.GOAL_SENT, now)
         self.get_logger().info(
@@ -677,12 +684,17 @@ class MissionNode(Node):
         goal.pose.pose.position.z = 0.0
         goal.pose.pose.orientation.z = math.sin(vp.yaw / 2.0)
         goal.pose.pose.orientation.w = math.cos(vp.yaw / 2.0)
+        dist0 = None
+        if self.robot_pose is not None:
+            dist0 = math.hypot(self.robot_pose[0] - vp.x, self.robot_pose[1] - vp.y)
         self.active = ActiveGoal(
             decision=decision,
             cleanup=cleanup,
             sequence=seq,
             sent_s=now,
             known_area_start_m2=self._known_area_m2(),
+            best_dist_m=dist0,
+            last_progress_s=now,
         )
         self.get_logger().info(f'Replacement goal seq={seq} at ({vp.x:.2f}, {vp.y:.2f})')
         if not self.nav_client.server_is_ready():
@@ -911,6 +923,28 @@ class MissionNode(Node):
             if settled_for >= self.planner_params.arrival_settle_s - 1e-9 and fresh_maps >= 2:
                 self._complete_success(now)
             return
+
+        if active is not None and self.robot_pose is not None and self.planner_params.stall_timeout_s > 0.0:
+            vp = active.decision.viewpoint
+            dist = math.hypot(self.robot_pose[0] - vp.x, self.robot_pose[1] - vp.y)
+            progress = max(0.0, float(self.planner_params.stall_progress_m))
+            if active.best_dist_m is None or active.last_progress_s is None:
+                active.best_dist_m = dist
+                active.last_progress_s = now
+            elif dist <= active.best_dist_m - progress + 1e-9:
+                active.best_dist_m = dist
+                active.last_progress_s = now
+            if (
+                dist > 0.6
+                and now - active.last_progress_s >= self.planner_params.stall_timeout_s - 1e-9
+            ):
+                self.get_logger().warn(
+                    f'Goal seq={active.sequence} stalled at ({vp.x:.2f}, {vp.y:.2f}) '
+                    f'(distance {dist:.2f} m, no {progress:.2f} m progress for '
+                    f'{now - active.last_progress_s:.1f} s)'
+                )
+                self._fail_active_goal(now, add_to_blacklist=True, reason='stalled')
+                active = self.active
 
         if active is not None and now - active.sent_s > self.planner_params.goal_timeout_s:
             self._fail_active_goal(now, add_to_blacklist=True, reason='timeout')

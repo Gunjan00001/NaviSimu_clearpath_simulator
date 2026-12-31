@@ -154,7 +154,7 @@ def failure_retires_cluster(reason: str) -> bool:
     rejections do not retire clusters.
     """
     text = str(reason)
-    return text == "timeout" or text.startswith("status ")
+    return text in ("timeout", "stalled") or text.startswith("status ")
 
 
 def nonfinite_beam_fraction(ranges) -> float:

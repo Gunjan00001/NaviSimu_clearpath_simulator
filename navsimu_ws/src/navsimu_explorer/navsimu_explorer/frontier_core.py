@@ -70,6 +70,14 @@ class PlannerParams:
     # in diag20. 75 s leaves margin for legitimate cross-warehouse goals while
     # cutting stuck-goal cost; failed clusters are also retired once.
     goal_timeout_s: float = 75.0
+    # TEST-0136: diag22c finished coverage 0.9467 (3.6 m2 short) but lost
+    # 447 sim s to six 75 s timeouts (five consecutive stuck goals around
+    # (4.55,-8.6..-13.6)). Abort a goal as stalled when the robot makes no
+    # >=0.5 m approach progress toward its viewpoint for 25 s sim; the failed
+    # cluster is retired once, freeing time to cover the remaining north-west
+    # strip/west pockets and finish before 1800 s.
+    stall_timeout_s: float = 25.0
+    stall_progress_m: float = 0.5
 
     @property
     def min_clearance_m(self) -> float:
