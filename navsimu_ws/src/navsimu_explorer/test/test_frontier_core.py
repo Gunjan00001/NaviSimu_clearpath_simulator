@@ -266,3 +266,28 @@ def test_seal_unknown_near_obstacles_preserves_open_room_goal():
     )
     goal = choose_goal(sealed, (1.55, 1.55), PlannerParams())
     assert goal is not None and goal.viewpoint.gain_m2 >= 0.5
+
+
+def test_viewpoint_prefilter_prefers_frontier_near_candidates_over_robot_near():
+    # Long 1.3 m wide corridor (rows 4..16 free, occupied walls) with an
+    # unknown block beyond the far right end (cols 251..259). Robot is at the
+    # left end; sensor range 3 m so robot-near candidates see zero unknown,
+    # while a viewpoint near the right frontier has high gain. With
+    # max_candidates=1 the old path-distance prefilter picked a robot-near
+    # candidate with ~0 gain; the TEST-0148 frontier-distance ranking must
+    # pick the viewpoint near the frontier instead.
+    occ = np.full((21, 260), OCCUPIED, dtype=np.int8)
+    occ[4:17, 4:251] = FREE
+    occ[4:17, 251:260] = UNKNOWN
+    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
+    p = PlannerParams(
+        sensor_range_m=3.0,
+        max_candidates=1,
+        preferred_clearance_m=0.5,
+        viewpoint_clearance_buffer_m=0.0,
+    )
+    goal = choose_goal(grid, (1.05, 1.05), p)
+    assert goal is not None and not goal.cleanup
+    assert goal.viewpoint.x > 20.0
+    assert goal.viewpoint.gain_m2 > 0.2
+    assert math.isfinite(goal.viewpoint.path_distance_m)

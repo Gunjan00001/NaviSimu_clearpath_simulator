@@ -503,7 +503,26 @@ def generate_viewpoints(
     cells = [cell for cell in cluster.cells if int(free_labels[cell]) == int(component_label)]
     if not cells:
         return []
-    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    # TEST-0148: pre-filter the lattice by proximity to the frontier, not by
+    # proximity to the robot. Sorting candidates by path distance (old
+    # behaviour) filled the max_candidates cap with low-gain viewpoints near
+    # the robot whenever the frontier was ~10 m away across mapped free floor
+    # (diag27 at (5.75,22.07): north-west frontier 11 m away; the 64 closest
+    # candidates all had gain <= 0.37 m2 < 0.5 threshold, so choose_goal
+    # returned None and the mission declared FINISHED with 33.6 m2 north-west
+    # + 26.2 m2 west still unexplored, coverage 0.9446). Sorting by Euclidean
+    # distance to the nearest cluster cell lets the cap consider viewpoints
+    # near the frontier where information gain is actually high; path
+    # distance still enters the score (-travel_weight * path_distance_m).
+    cell_arr = np.asarray(cells, dtype=np.float64)
+    ranked: list[tuple[float, float, int, int]] = []
+    for d, r, c in candidates:
+        d_front = float(
+            np.sqrt(np.min((cell_arr[:, 0] - r) ** 2 + (cell_arr[:, 1] - c) ** 2))
+        )
+        ranked.append((d_front, d, r, c))
+    ranked.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    candidates = [(d, r, c) for _, d, r, c in ranked]
 
     def _select(min_clearance_m: float) -> list[tuple[float, int, int]]:
         selected: list[tuple[float, int, int]] = []
