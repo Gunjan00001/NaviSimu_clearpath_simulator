@@ -89,15 +89,10 @@ def test_unreachable_frontier_is_ignored():
     assert choose_goal(grid, (0.45, 0.55), p) is None
 
 
-def test_score_prefers_near_over_far_and_caps_phantom_gain():
+def test_score_prefers_near_over_far_with_same_gain():
     p = PlannerParams()
-    # TEST-0131: gain is capped at max_gain_m2 (3.0) and travel weight is 0.5/m.
-    assert score_viewpoint(10.0, 5.0, 0.8, p) == pytest.approx(3.0 - 0.5 * 5.0)
-    assert score_viewpoint(10.0, 10.0, 0.8, p) == pytest.approx(3.0 - 0.5 * 10.0)
-    assert score_viewpoint(1.5, 5.0, 0.8, p) == pytest.approx(1.5 - 0.5 * 5.0)
-    # Gains above the cap no longer make distant phantom band goals dominate.
-    assert score_viewpoint(30.0, 20.0, 0.8, p) == pytest.approx(3.0 - 0.5 * 20.0)
-    assert score_viewpoint(3.0, 20.0, 0.8, p) == pytest.approx(score_viewpoint(30.0, 20.0, 0.8, p))
+    assert score_viewpoint(10.0, 5.0, 0.8, p) == pytest.approx(9.0)
+    assert score_viewpoint(10.0, 10.0, 0.8, p) == pytest.approx(8.0)
     assert score_viewpoint(10.0, 5.0, 0.3, p) < score_viewpoint(10.0, 5.0, 0.8, p)
 
 

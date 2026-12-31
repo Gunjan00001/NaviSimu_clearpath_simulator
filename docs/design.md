@@ -173,12 +173,12 @@ The viewpoint is the grid cell centre; the robot may stop up to one planning cel
 - Score:
 
 ```text
-score = min(gain_m2, 3.0)
-        − 0.50 × path_distance_m
+score = gain_m2
+        − 0.20 × path_distance_m
         − 0.50 × max(0, 0.80 − clearance_m)
 ```
 
-TEST-0131 capped gain at `max_gain_m2 = 3.0` and raised `travel_weight` 0.20→0.50 (nearest-frontier exploration) after four full runs showed 15–30 m² virtual gains on phantom unknown shelf bands causing cross-warehouse zigzagging and skipped south/north regions; nearest worthwhile frontier now dominates, sweeping local frontiers systematically.
+TEST-0131 briefly tried nearest-frontier exploration (`max_gain_m2 = 3.0`, `travel_weight = 0.50`), but TEST-0132 showed this produced 0.5 m micro-goals because the nearest frontier viewpoint was always one 0.5 m lattice step ahead (robot crept goal-to-goal at (0.55,0.05), (1.05,0.05)…). Reverted to the validated gain-based utility above; the time saved by fast invalid aborts, 75 s timeout and failed-cluster retirement is retained.
 
 - Normal exploration requires `gain_m2 >= 0.5`; cleanup requires `gain_m2 >= 0.1`. Unreachable or below-threshold clusters produce no goal.
 

@@ -19,11 +19,10 @@ mission_node:
     cleanup_min_cluster_cells: 1
     main_min_gain_m2: 0.5
     cleanup_min_gain_m2: 0.1
-    # TEST-0131 nearest-frontier exploration: cap gain at 3 m2 and weight
-    # travel 0.5/m to sweep local frontiers systematically instead of chasing
-    # distant phantom unknown-band gains (diag18-21 missed south/north regions).
-    travel_weight: 0.50
-    max_gain_m2: 3.0
+    # TEST-0132: nearest-frontier cap/travel (3 m2 / 0.5 per m) caused 0.5 m
+    # micro-goals; restored validated gain-based utility (travel 0.20, uncapped
+    # gain) with fast invalid abort + 75 s timeout + failed-cluster retirement.
+    travel_weight: 0.20
     clearance_weight: 0.50
     # TEST-0124 diag18: stronger switching hysteresis and a clearance buffer
     # for viewpoints (with fallback to min clearance) suppress repeated invalid
