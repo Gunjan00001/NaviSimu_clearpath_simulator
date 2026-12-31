@@ -8,13 +8,13 @@
 
 The robot starts at the warehouse centre, consumes only simulated sensor data, explores the reachable warehouse, and stops with a saved 2D occupancy map and a saved cuVSLAM landmark map.
 
-**Runtime stopping rule:** no reachable, non-blacklisted frontier remains after one cleanup pass.
+**Runtime stopping rule:** no reachable, non-blacklisted normal frontier remains (≥3 cells, gain ≥0.5 m²) and the bounded cleanup safety net (≥3 cells, gain ≥1.5 m²) finds no meaningful leftover frontier; sub-m² map speckle is ignored.
 
 **Acceptance gates for a full warehouse run**
 
 | Gate | Value |
 |---|---|
-| Termination | Frontier exhaustion plus completed cleanup (`FINISHED`), not timeout or crash |
+| Termination | Frontier exhaustion (normal thresholds plus bounded cleanup safety net) (`FINISHED`), not timeout or crash |
 | Coverage | At least 95% of ground-truth reachable free area is known-free in the final map |
 | Collisions | Zero simulated contacts |
 | Saved outputs | 2D occupancy map and cuVSLAM map both exist and load |
@@ -151,7 +151,7 @@ Plan: `docs/plan-localization-pose-graph.md`; approval supersedes the B3 no-sett
 
 - Frontier cell: FREE cell with an 8-neighbour that is UNKNOWN.
 - Clusters are 8-connected components of frontier cells.
-- Normal exploration requires at least 3 cells; cleanup lowers the minimum to 1 cell.
+- Normal exploration requires at least 3 cells; cleanup also requires at least 3 cells (TEST-0145; no longer lowers to 1 cell).
 - Frontier identity is ephemeral; it is never used to remember failure.
 
 ### 5.3 Viewpoints
@@ -181,7 +181,7 @@ score = gain_m2
 
 TEST-0131 briefly tried nearest-frontier exploration (`max_gain_m2 = 3.0`, `travel_weight = 0.50`), but TEST-0132 showed this produced 0.5 m micro-goals because the nearest frontier viewpoint was always one 0.5 m lattice step ahead (robot crept goal-to-goal at (0.55,0.05), (1.05,0.05)…). Reverted to the validated gain-based utility above; the time saved by fast invalid aborts, 75 s timeout and failed-cluster retirement is retained.
 
-- Normal exploration requires `gain_m2 >= 0.5`; cleanup requires `gain_m2 >= 0.1`. Unreachable or below-threshold clusters produce no goal.
+- Normal exploration requires `gain_m2 >= 0.5`; cleanup safety net requires `gain_m2 >= 1.5` (TEST-0145; was 0.1). Unreachable or below-threshold clusters produce no goal.
 
 ### 5.5 Goal selection and hysteresis
 
@@ -201,7 +201,7 @@ TEST-0131 briefly tried nearest-frontier exploration (`max_gain_m2 = 3.0`, `trav
 ### 5.7 Cleanup and stopping
 
 - Normal phase ends when no cluster yields a goal meeting the normal thresholds.
-- Cleanup runs once: minimum cluster size 1, minimum gain 0.1 m², same safety, reachability, line-of-sight, and blacklist rules. Each remaining goal is attempted at most once.
+- Cleanup runs once as a bounded safety net: minimum cluster size 3, minimum gain 1.5 m² (TEST-0145; was 1 cell / 0.1 m²), same safety, reachability, line-of-sight, and blacklist rules. Each remaining goal is attempted at most once. Rationale: with the TEST-0140/0142/0143 mapper and obstacle-halo sealing fixes, normal exploration exhausts at ~99.5% coverage; TEST-0144 diag26 entered cleanup at t≈980 s with live coverage 99.48% (5.65 m² missed, all tiny edge slivers), yet the old 0.1 m² / 1-cell cleanup kept selecting sub-0.9 m² speckle clusters around shelves 30+ m from the robot (≥15 goals projected, >700 s), which would hit the 1800 s deadline before FINISHED. On the diag26 live snapshot no remaining reachable cluster has gain ≥1.0 m², so the 1.5 m² safety net finishes promptly while still catching any meaningful late-revealed frontier.
 - When cleanup yields no goal, the mission enters `SAVE`; final state is `FINISHED`.
 - If the tracking-recovery or simulated-time limit ends the run, the mission saves partial outputs and ends `FAILED_SAFE` or `INCOMPLETE` respectively.
 

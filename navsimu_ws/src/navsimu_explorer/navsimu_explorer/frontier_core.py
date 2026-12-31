@@ -39,9 +39,14 @@ class PlannerParams:
     max_candidates: int = 64
     rays: int = 72
     main_min_cluster_cells: int = 3
-    cleanup_min_cluster_cells: int = 1
+    # TEST-0145: cleanup was a low-gain mop-up (1 cell / 0.1 m2). With the
+    # TEST-0140/0142/0143 mapper+seal fixes, main exploration now finishes at
+    # ~99.5% coverage but cleanup still ground through >15 sub-0.9 m2 speckle
+    # clusters near shelves (30+ m away, projected >700 s), blocking FINISHED.
+    # Cleanup is now a bounded safety net for meaningful leftovers only.
+    cleanup_min_cluster_cells: int = 3
     main_min_gain_m2: float = 0.5
-    cleanup_min_gain_m2: float = 0.1
+    cleanup_min_gain_m2: float = 1.5
     # TEST-0132: nearest-frontier cap/travel experiment (max_gain 3 m2,
     # travel 0.5/m) caused 0.5 m micro-goals because the nearest frontier
     # viewpoint was always a 0.5 m lattice step ahead; reverted to the

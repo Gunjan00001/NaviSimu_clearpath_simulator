@@ -268,6 +268,11 @@ def test_mission_planner_anti_stall_goal_churn_parameters():
     assert n["goal_timeout_s"] == 75.0
     assert n["stall_timeout_s"] == 25.0
     assert n["stall_progress_m"] == 0.5
+    # TEST-0145: bounded cleanup safety net (was 1 cell / 0.1 m2).
+    assert n["main_min_cluster_cells"] == 3
+    assert n["cleanup_min_cluster_cells"] == 3
+    assert n["main_min_gain_m2"] == 0.5
+    assert n["cleanup_min_gain_m2"] == 1.5
     # TEST-0142: obstacle-halo/speckle unknown sealing for frontier termination.
     assert n["frontier_halo_radius_m"] == 0.30
     assert n["min_unknown_component_cells"] == 5

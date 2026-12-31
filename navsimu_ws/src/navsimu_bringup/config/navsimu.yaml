@@ -16,9 +16,11 @@ mission_node:
     max_candidates: 64
     rays: 72
     main_min_cluster_cells: 3
-    cleanup_min_cluster_cells: 1
+    # TEST-0145: bounded cleanup safety net (was 1 cell / 0.1 m2 -> unbounded
+    # speckle grinding after main exhaustion; see failure.md TEST-0144/0145).
+    cleanup_min_cluster_cells: 3
     main_min_gain_m2: 0.5
-    cleanup_min_gain_m2: 0.1
+    cleanup_min_gain_m2: 1.5
     # TEST-0132: nearest-frontier cap/travel (3 m2 / 0.5 per m) caused 0.5 m
     # micro-goals; restored validated gain-based utility (travel 0.20, uncapped
     # gain) with fast invalid abort + 75 s timeout + failed-cluster retirement.

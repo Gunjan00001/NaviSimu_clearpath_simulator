@@ -173,12 +173,12 @@ def test_cluster_retirement_keeps_nearby_interior_goal():
     ) < 12.0
 
 
-def test_cleanup_lowers_thresholds():
+def test_cleanup_is_bounded_safety_net_not_low_gain_mop_up():
     p = PlannerParams()
     assert gain_threshold(p, cleanup=False) == 0.5
-    assert gain_threshold(p, cleanup=True) == 0.1
+    assert gain_threshold(p, cleanup=True) == 1.5
     assert min_cluster_cells(p, cleanup=False) == 3
-    assert min_cluster_cells(p, cleanup=True) == 1
+    assert min_cluster_cells(p, cleanup=True) == 3
 
 
 def test_build_planning_grid_conservative_and_origin():
