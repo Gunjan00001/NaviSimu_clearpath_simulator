@@ -35,6 +35,7 @@ from .frontier_core import (
     clip_planning_grid_to_bounds,
     compute_clearance,
     passable_mask,
+    seal_unknown_near_obstacles,
 )
 from .map_io import save_occupancy_map
 from .mapper_core import FREE, WarehouseBounds, known_area_within_bounds
@@ -327,7 +328,14 @@ class MissionNode(Node):
         )
         # Defense in depth: even if a map arrives unclipped, frontier planning
         # never treats unknown space outside the warehouse envelope as interior.
-        return clip_planning_grid_to_bounds(grid, self.warehouse_bounds)
+        grid = clip_planning_grid_to_bounds(grid, self.warehouse_bounds)
+        # TEST-0142: seal the obstacle unknown halo and tiny unknown speckles so
+        # frontier exploration terminates instead of chasing phantom clusters.
+        return seal_unknown_near_obstacles(
+            grid,
+            halo_radius_m=float(self.planner_params.frontier_halo_radius_m),
+            min_unknown_component_cells=int(self.planner_params.min_unknown_component_cells),
+        )
 
     def _robot_pose_xy(self) -> tuple[float, float] | None:
         if self.robot_pose is None:

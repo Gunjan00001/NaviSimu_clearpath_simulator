@@ -42,6 +42,10 @@ mission_node:
     # TEST-0136: abort a stuck goal after 25 s without 0.5 m approach progress.
     stall_timeout_s: 25.0
     stall_progress_m: 0.5
+    # TEST-0142: seal obstacle-halo UNKNOWN and tiny speckles before frontier
+    # detection so exploration can reach FINISHED after real coverage.
+    frontier_halo_radius_m: 0.30
+    min_unknown_component_cells: 5
     # Mission, recovery, saving
     recovery_angular_speed_rad_s: 0.2
     # 60 s simulated (not wall): under extreme shared-node load a cuVSLAM input

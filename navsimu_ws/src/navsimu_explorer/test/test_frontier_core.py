@@ -16,6 +16,7 @@ from navsimu_explorer.frontier_core import (
     min_cluster_cells,
     passable_mask,
     score_viewpoint,
+    seal_unknown_near_obstacles,
     shortest_paths,
 )
 from navsimu_explorer.mapper_core import (
@@ -223,3 +224,45 @@ def test_viewpoint_clearance_buffer_preferred_with_tight_fallback():
     assert fallback is not None
     assert fallback.viewpoint.clearance_m + 1e-9 >= impossible_buffer.min_clearance_m
 
+
+
+def test_seal_unknown_near_obstacles_removes_halo_and_speckle_frontiers():
+    # 4.1 m x 4.1 m free space with a 2 m vertical wall at col 20
+    # (x = 2.05), a 2-cell UNKNOWN halo east of the wall, an isolated 1-cell
+    # UNKNOWN speckle, and a genuine 12-cell UNKNOWN island.
+    occ = np.full((41, 41), FREE, dtype=np.int8)
+    occ[10:30, 20] = OCCUPIED
+    occ[8:32, 21:23] = UNKNOWN
+    occ[35, 5] = UNKNOWN  # isolated 1-cell speckle, far from the island
+    occ[5:8, 5:9] = UNKNOWN
+    grid = PlanningGrid(occ, 0.1, (0.0, 0.0))
+    assert detect_frontiers(grid)
+
+    sealed = seal_unknown_near_obstacles(
+        grid, halo_radius_m=0.30, min_unknown_component_cells=5
+    )
+    # Halo cells within 0.30 m of the wall become occupied; terrain 0.4 m away
+    # stays free and no longer borders unknown.
+    assert np.all(sealed.occupancy[8:32, 21:23] == OCCUPIED)
+    assert np.all(sealed.occupancy[8:32, 23:25] == FREE)
+    # Isolated speckle is removed; the larger unknown island survives.
+    assert sealed.occupancy[35, 5] == OCCUPIED
+    assert np.all(sealed.occupancy[5:8, 5:9] == UNKNOWN)
+    # FREE mask (clearance/passability) and original grid are unchanged.
+    np.testing.assert_array_equal(grid.occupancy == FREE, sealed.occupancy == FREE)
+    assert grid.occupancy[35, 5] == UNKNOWN and grid.occupancy[20, 21] == UNKNOWN
+    # Only the genuine island still produces frontier cells near it; the wall
+    # does not.
+    frontier = detect_frontiers(sealed)
+    cells = {cell for cluster in frontier for cell in cluster.cells}
+    assert cells, "genuine unknown island should remain a frontier"
+    assert all(not (10 <= r < 30 and 22 <= c <= 25) for r, c in cells)
+
+
+def test_seal_unknown_near_obstacles_preserves_open_room_goal():
+    grid = _open_room()
+    sealed = seal_unknown_near_obstacles(
+        grid, halo_radius_m=0.30, min_unknown_component_cells=5
+    )
+    goal = choose_goal(sealed, (1.55, 1.55), PlannerParams())
+    assert goal is not None and goal.viewpoint.gain_m2 >= 0.5

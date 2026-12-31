@@ -81,6 +81,16 @@ class PlannerParams:
     # strip/west pockets and finish before 1800 s.
     stall_timeout_s: float = 25.0
     stall_progress_m: float = 0.5
+    # TEST-0142: after the TEST-0140 mapper fix the 0.15 m free-space ray margin
+    # and occlusion speckles left a permanent UNKNOWN halo around every mapped
+    # obstacle; every FREE cell touching that halo became a tiny frontier
+    # cluster (diag25: 407 clusters, 289 >= 3 cells; mission covered 99.7% by
+    # t~1200 s but kept chasing 1-4 m2 phantom clusters and would hit the
+    # deadline). Seal UNKNOWN cells within 0.30 m of OCCUPIED and tiny UNKNOWN
+    # components <= 5 planning cells (0.05 m2) to OCCUPIED before frontier
+    # detection/gain; FREE mask and passability are unchanged.
+    frontier_halo_radius_m: float = 0.30
+    min_unknown_component_cells: int = 5
 
     @property
     def min_clearance_m(self) -> float:
@@ -176,6 +186,40 @@ def clip_planning_grid_to_bounds(grid: PlanningGrid, bounds: WarehouseBounds) ->
         resolution_m=grid.resolution_m,
         origin_xy=grid.origin_xy,
     )
+
+
+def seal_unknown_near_obstacles(
+    grid: PlanningGrid,
+    halo_radius_m: float = 0.30,
+    min_unknown_component_cells: int = 5,
+) -> PlanningGrid:
+    """Return a copy of ``grid`` with obstacle-halo and speckle UNKNOWN sealed.
+
+    The mapper's free-space ray margin leaves a thin UNKNOWN band around every
+    observed obstacle face, and occlusions leave isolated tiny UNKNOWN holes in
+    known free space. Both touch FREE cells and otherwise appear as permanent
+    frontier clusters with small virtual-scan gain. Unknown cells within
+    ``halo_radius_m`` of a known OCCUPIED cell and 8-connected UNKNOWN
+    components of at most ``min_unknown_component_cells`` cells are converted
+    to OCCUPIED. The FREE mask (hence clearance and passability) is unchanged.
+    """
+    occ = np.asarray(grid.occupancy, dtype=np.int8)
+    out = occ.copy()
+    halo = float(halo_radius_m)
+    if halo > 0.0 and np.any(occ == OCCUPIED):
+        radius_cells = int(math.ceil(halo / grid.resolution_m - 1e-9))
+        y, x = np.ogrid[-radius_cells : radius_cells + 1, -radius_cells : radius_cells + 1]
+        disk = (x * x + y * y) <= radius_cells * radius_cells
+        near_obstacle = ndimage.binary_dilation(occ == OCCUPIED, structure=disk)
+        out[(out == UNKNOWN) & near_obstacle] = OCCUPIED
+    min_cells = int(min_unknown_component_cells)
+    if min_cells > 0 and np.any(out == UNKNOWN):
+        labels, _ = ndimage.label(out == UNKNOWN, structure=np.ones((3, 3), dtype=np.int32))
+        sizes = np.bincount(labels.ravel())
+        small = np.where((sizes > 0) & (sizes <= min_cells))[0]
+        if small.size:
+            out[np.isin(labels, small)] = OCCUPIED
+    return PlanningGrid(occupancy=out, resolution_m=grid.resolution_m, origin_xy=grid.origin_xy)
 
 
 def compute_clearance(grid: PlanningGrid) -> np.ndarray:

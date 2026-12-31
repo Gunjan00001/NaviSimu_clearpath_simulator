@@ -268,3 +268,6 @@ def test_mission_planner_anti_stall_goal_churn_parameters():
     assert n["goal_timeout_s"] == 75.0
     assert n["stall_timeout_s"] == 25.0
     assert n["stall_progress_m"] == 0.5
+    # TEST-0142: obstacle-halo/speckle unknown sealing for frontier termination.
+    assert n["frontier_halo_radius_m"] == 0.30
+    assert n["min_unknown_component_cells"] == 5
