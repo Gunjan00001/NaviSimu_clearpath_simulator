@@ -32,7 +32,7 @@ def test_warehouse_envelope_is_set_identically_for_mapper_and_mission():
     # TEST-0140 mapper obstacle persistence and correction-resample thresholds.
     assert m["log_odds_occupied_hit"] == 1.20
     assert m["free_space_margin_m"] == 0.15
-    assert m["correction_translation_threshold_m"] == 0.10
+    assert m["correction_translation_threshold_m"] == 0.25
     assert m["correction_yaw_threshold_rad"] == pytest.approx(0.0174532925)
     # Radial dead-zone/INF exclusion config is superseded by cluster-only retirement.
     assert "open_boundary_beam_fraction" not in values

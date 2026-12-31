@@ -31,6 +31,7 @@ from .mapper_core import (
     MapperParams,
     WarehouseBounds,
     clip_occupancy_to_bounds,
+    stabilized_map_to_scan,
 )
 
 
@@ -63,10 +64,11 @@ class OccupancyMapper(Node):
         self.declare_parameter('log_odds_clip', 4.0)
         self.declare_parameter('free_space_margin_m', 0.15)
         self.declare_parameter('tf_max_age_s', 0.10)
-        # TEST-0140: only rigidly resample the grid for meaningful map->odom
-        # changes (10 cm / 1 deg); 508 bilinear 2.5 cm / 0.5 deg warps in
-        # diag24 diffused thin obstacles away.
-        self.declare_parameter('correction_translation_threshold_m', 0.10)
+        # TEST-0140/0143: only rigidly resample the grid for large map->odom
+        # changes (0.25 m / 1 deg). diag24 diffused thin obstacles with 508
+        # bilinear warps; diag25 then showed map->odom oscillating +-0.11 m
+        # (40 nearest-neighbour warps) and shredding the grid.
+        self.declare_parameter('correction_translation_threshold_m', 0.25)
         self.declare_parameter('correction_yaw_threshold_rad', 0.017453292519943295)
         self.declare_parameter('base_frame_required', 'base_link')
         # Known warehouse outer envelope (buildings dimensions, not a floor plan).
@@ -116,6 +118,7 @@ class OccupancyMapper(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.grid: LogOddsGrid | None = None
         self.tracker: CorrectionTracker | None = None
+        self._applied_map_to_odom: tuple[float, float, float] | None = None
         self._waiting_logged = False
         self._stale_logged = False
         self._correction_log_counter = 0
@@ -184,27 +187,36 @@ class OccupancyMapper(Node):
                 translation_threshold_m=self.correction_translation_threshold_m,
                 yaw_threshold_rad=self.correction_yaw_threshold_rad,
             )
-            self.tracker.update(_planar_xyyaw(map_to_odom))
+            current_map_to_odom = _planar_xyyaw(map_to_odom)
+            self.tracker.update(current_map_to_odom)
+            self._applied_map_to_odom = current_map_to_odom
             self.get_logger().info(
                 f'Occupancy grid initialized at ({bx:.2f}, {by:.2f}); '
                 f'{self.grid.rows}x{self.grid.cols} cells @ {self.params.resolution_m} m'
             )
 
         # 3) Apply a loop-closure correction to the existing grid before inserting this scan.
-        assert self.tracker is not None
-        delta = self.tracker.update(_planar_xyyaw(map_to_odom))
+        assert self.tracker is not None and self._applied_map_to_odom is not None
+        current_map_to_odom = _planar_xyyaw(map_to_odom)
+        delta = self.tracker.update(current_map_to_odom)
         if delta is not None:
             self.grid.apply_correction(delta[0], delta[1], delta[2])
+            self._applied_map_to_odom = current_map_to_odom
             self.get_logger().info(
                 f'Applied cuVSLAM correction dx={delta[0]:.3f} dy={delta[1]:.3f} '
                 f'dyaw={delta[2]:.4f} rad'
             )
 
-        # 4) Grow the grid around this scan, then integrate it.
+        # 4) Grow the grid around this scan, then integrate it in the grid's
+        # applied map->odom frame (ignores sub-threshold map->odom jitter).
         eff_range_max = min(float(scan.range_max), self.sensor_range_m)
         if not math.isfinite(eff_range_max) or eff_range_max <= 0.0:
             return
-        ox, oy, yaw = _planar_xyyaw(map_to_scan)
+        ox, oy, yaw = stabilized_map_to_scan(
+            self._applied_map_to_odom,
+            current_map_to_odom,
+            _planar_xyyaw(map_to_scan),
+        )
         padding = eff_range_max + 2.0
         self.grid.ensure_world_bounds((ox - padding, oy - padding), (ox + padding, oy + padding))
         self.grid.integrate_scan(

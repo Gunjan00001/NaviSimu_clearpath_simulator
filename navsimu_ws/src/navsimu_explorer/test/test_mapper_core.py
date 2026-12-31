@@ -15,6 +15,7 @@ from navsimu_explorer.mapper_core import (
     coarsen_occupancy,
     correction_exceeds,
     known_area_within_bounds,
+    stabilized_map_to_scan,
 )
 
 
@@ -229,3 +230,25 @@ def test_grow_preserves_cells_and_origin():
         y = old_origin[1] + (r + 0.5) * 0.05
         nr, nc = g.world_to_cell(x, y)
         assert g.occupancy()[nr, nc] == OCCUPIED
+
+
+def test_stabilized_map_to_scan_ignores_jitter_but_follows_world():
+    # Grid drawn at applied map->odom; live map->odom shifted by +0.12 m x.
+    applied = (0.0, 0.0, 0.0)
+    current = (0.12, 0.0, 0.0)
+    # Robot at base (1.0, 2.0) yaw 0.5 in the live map frame:
+    # odom->scan = inv(current) o map->scan, so map->scan = current o odom->scan.
+    odom_scan = (1.0, 2.0, 0.5)
+    c, s = math.cos(current[2]), math.sin(current[2])
+    map_scan = (
+        current[0] + c * odom_scan[0] - s * odom_scan[1],
+        current[1] + s * odom_scan[0] + c * odom_scan[1],
+        odom_scan[2],
+    )
+    used = stabilized_map_to_scan(applied, current, map_scan)
+    # Scan lands at the applied-frame pose (odom->scan), not shifted by the
+    # +0.12 m map->odom jitter.
+    assert used == pytest.approx(odom_scan, abs=1e-9)
+    # With applied == current the result is the raw map->scan transform.
+    same = stabilized_map_to_scan(current, current, map_scan)
+    assert same == pytest.approx(map_scan, abs=1e-9)
