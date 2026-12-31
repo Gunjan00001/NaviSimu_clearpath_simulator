@@ -61,8 +61,13 @@ class OccupancyMapper(Node):
         self.declare_parameter('occupied_threshold', 0.70)
         self.declare_parameter('free_threshold', -0.40)
         self.declare_parameter('log_odds_clip', 4.0)
-        self.declare_parameter('free_space_margin_m', 0.10)
+        self.declare_parameter('free_space_margin_m', 0.15)
         self.declare_parameter('tf_max_age_s', 0.10)
+        # TEST-0140: only rigidly resample the grid for meaningful map->odom
+        # changes (10 cm / 1 deg); 508 bilinear 2.5 cm / 0.5 deg warps in
+        # diag24 diffused thin obstacles away.
+        self.declare_parameter('correction_translation_threshold_m', 0.10)
+        self.declare_parameter('correction_yaw_threshold_rad', 0.017453292519943295)
         self.declare_parameter('base_frame_required', 'base_link')
         # Known warehouse outer envelope (buildings dimensions, not a floor plan).
         self.declare_parameter('warehouse_x_min_m', -15.1)
@@ -80,6 +85,10 @@ class OccupancyMapper(Node):
         self.sensor_range_m = float(gp('sensor_range_m').value)
         self.initial_half_extent_m = float(gp('initial_half_extent_m').value)
         self.tf_max_age_s = float(gp('tf_max_age_s').value)
+        self.correction_translation_threshold_m = float(
+            gp('correction_translation_threshold_m').value
+        )
+        self.correction_yaw_threshold_rad = float(gp('correction_yaw_threshold_rad').value)
         self.params = MapperParams(
             resolution_m=float(gp('resolution_m').value),
             log_odds_occupied_hit=float(gp('log_odds_occupied_hit').value),
@@ -172,7 +181,8 @@ class OccupancyMapper(Node):
             bx, by, _ = _planar_xyyaw(map_to_base)
             self.grid = LogOddsGrid.centered((bx, by), self.params, self.initial_half_extent_m)
             self.tracker = CorrectionTracker(
-                translation_threshold_m=self.params.resolution_m / 2.0
+                translation_threshold_m=self.correction_translation_threshold_m,
+                yaw_threshold_rad=self.correction_yaw_threshold_rad,
             )
             self.tracker.update(_planar_xyyaw(map_to_odom))
             self.get_logger().info(

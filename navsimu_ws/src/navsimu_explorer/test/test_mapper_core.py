@@ -37,12 +37,12 @@ def test_integrate_scan_rotates_beam_by_robot_yaw():
 
 def test_free_space_margin_stops_short_of_endpoint():
     g = LogOddsGrid(MapperParams(), (0.0, 0.0), (50, 50))
-    # 1.0 m beam along +x: endpoint at col 45; margin 0.10 m keeps the two
-    # cells before the endpoint (cols 43, 44) from being cleared as free.
+    # 1.0 m beam along +x: endpoint at col 45; TEST-0140 margin 0.15 m keeps
+    # the three cells before the endpoint (cols 42, 43, 44) from being cleared.
     g.integrate_scan((1.275, 1.275), 0.0, [1.0], 0.0, 0.0, 0.05, 5.0)
     occ = g.occupancy()
-    assert occ[25, 25] == FREE and occ[25, 42] == FREE
-    assert occ[25, 43] == UNKNOWN and occ[25, 44] == UNKNOWN
+    assert occ[25, 25] == FREE and occ[25, 41] == FREE
+    assert occ[25, 42] == UNKNOWN and occ[25, 43] == UNKNOWN and occ[25, 44] == UNKNOWN
     assert occ[25, 45] == OCCUPIED
 
 
@@ -178,6 +178,34 @@ def test_apply_correction_translates_grid():
     g.apply_correction(0.20, 0.05, 0.0)
     assert g.occupancy()[11, 49] == OCCUPIED
     assert g.occupancy()[10, 45] != OCCUPIED
+
+
+def test_correction_tracker_large_threshold_ignores_small_shifts():
+    t = CorrectionTracker(translation_threshold_m=0.10, yaw_threshold_rad=math.radians(1.0))
+    assert t.update((0.0, 0.0, 0.0)) is None
+    assert t.update((0.05, 0.0, 0.0)) is None
+    assert t.update((0.09, 0.0, 0.0)) is None
+    delta = t.update((0.10, 0.0, 0.0))
+    assert delta == pytest.approx((0.10, 0.0, 0.0), abs=1e-9)
+    assert t.update((0.10, 0.0, 0.0)) is None
+    assert t.update((0.10, 0.0, math.radians(0.9))) is None
+    delta = t.update((0.10, 0.0, math.radians(1.0)))
+    assert delta is not None
+    assert delta[2] == pytest.approx(math.radians(1.0), abs=1e-9)
+    assert math.hypot(delta[0], delta[1]) < 0.002  # baseline offset rotated by 1 deg
+
+
+def test_apply_correction_keeps_thin_obstacle_line_occupied():
+    g = LogOddsGrid(MapperParams(), (0.0, 0.0), (60, 60))
+    g.log_odds[10:50, 40] = 4.0  # one-cell-thick occupied line
+    g.apply_correction(0.10, 0.0, 0.0)  # +2 columns, nearest-neighbour resample
+    occ = g.occupancy()
+    assert np.all(occ[10:50, 42] == OCCUPIED)
+    assert not np.any(occ[10:50, 43] == OCCUPIED)
+    # A stray free miss no longer erases a single hit under the TEST-0140 +1.20 weight.
+    hit = MapperParams().log_odds_occupied_hit
+    free = MapperParams().log_odds_free_hit
+    assert hit + free > MapperParams().occupied_threshold
 
 
 def test_zero_correction_leaves_grid_unchanged():

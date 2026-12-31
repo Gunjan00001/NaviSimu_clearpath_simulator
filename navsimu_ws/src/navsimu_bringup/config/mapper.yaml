@@ -10,13 +10,20 @@ occupancy_mapper:
     sensor_range_m: 12.0
     initial_half_extent_m: 30.0
     resolution_m: 0.05
-    log_odds_occupied_hit: 0.85
+    # TEST-0140: +1.20 hit (was 0.85) so one stray free ray cannot erase an
+    # observed barrier/shelf face; clip stays +/-4.0.
+    log_odds_occupied_hit: 1.20
     log_odds_free_hit: -0.40
     occupied_threshold: 0.70
     free_threshold: -0.40
     log_odds_clip: 4.0
-    free_space_margin_m: 0.10
+    free_space_margin_m: 0.15
     tf_max_age_s: 0.10
+    # TEST-0140: resample only for >=10 cm or >=1 degree map->odom changes;
+    # diag24 applied 508 bilinear 2.5 cm / 0.5 deg warps and smeared thin
+    # obstacles away, letting the mission plan through barriers/shelves.
+    correction_translation_threshold_m: 0.10
+    correction_yaw_threshold_rad: 0.0174532925
     # Known warehouse outer envelope (30.2 m x 50.2 m; matches navsimu.yaml and
     # the supplied warehouse/reference frame). Cells outside are blocked in the
     # published /map so Nav2/global planning cannot leave through the open

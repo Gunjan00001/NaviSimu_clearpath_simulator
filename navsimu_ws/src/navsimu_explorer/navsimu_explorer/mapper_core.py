@@ -23,7 +23,9 @@ _EPS = 1e-6
 @dataclass(frozen=True)
 class MapperParams:
     resolution_m: float = 0.05
-    log_odds_occupied_hit: float = 0.85
+    # TEST-0140: occupancy hits 0.85 -> 1.20 so a single barrier/shelf return
+    # is not erased by one stray free ray (log-odds 1.20-0.40 = 0.80 > 0.70).
+    log_odds_occupied_hit: float = 1.20
     log_odds_free_hit: float = -0.40
     occupied_threshold: float = 0.70
     free_threshold: float = -0.40
@@ -33,7 +35,9 @@ class MapperParams:
     # of ~1-3 cm can move endpoints between adjacent 5 cm cells; without this
     # margin, rays from another scan traverse the previous endpoint cell as
     # free and erase thin walls/shelf faces (TEST-0054).
-    free_space_margin_m: float = 0.10
+    # TEST-0140: 0.10 -> 0.15 m to protect thin obstacle faces against grazing
+    # free rays under map-frame jitter.
+    free_space_margin_m: float = 0.15
 
 
 @dataclass(frozen=True)
@@ -425,10 +429,15 @@ class LogOddsGrid:
         old_y = s * qx + c * qy
         col_f = (old_x - ox) / res - 0.5
         row_f = (old_y - oy) / res - 0.5
+        # TEST-0140: nearest-neighbour resampling (order=0) preserves the
+        # amplitude of 1-cell-wide barrier/shelf faces; bilinear warping
+        # (order=1) smeared them below the occupied threshold across hundreds
+        # of small pose-graph corrections (TEST-0139 diag24 mapped only
+        # 2,679 occupied cells and lost most barrier/shelf faces).
         warped = ndimage.map_coordinates(
             self.log_odds.astype(np.float64),
             [row_f, col_f],
-            order=1,
+            order=0,
             mode="constant",
             cval=0.0,
             prefilter=False,
