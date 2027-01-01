@@ -84,31 +84,37 @@ def _bar_chart(path: Path, title: str, subtitle: str, rows: list[dict], field: s
 
 
 def _tests_chart(path: Path, rows: list[dict]) -> None:
-    width, height = 940, 360
-    left, right, top, bottom = 70, 35, 72, 78
+    width, height = 940, 390
+    left, right, top, bottom = 350, 45, 76, 48
     plot_w, plot_h = width - left - right, height - top - bottom
     counts = [int(r["tests"]) for r in rows]
-    y_min, y_max = 60.0, 100.0
+    x_max = max(100, ((max(counts) + 49) // 40) * 40)  # headroom above max, ticks every 40
+    ticks = list(range(0, x_max + 1, 40))
     body = [
-        _text(left, 30, "Unit / config test suite growth", 20, INK, "start", "700"),
-        _text(left, 51, "Local tests passing as the stack was built and hardened (not a substitute for live acceptance)", 12.5, MUTED, "start"),
+        _text(70, 30, "Unit / config test suite growth", 20, INK, "start", "700"),
+        _text(70, 51, "Local tests passing as the stack was built and hardened (not a substitute for live acceptance)", 12.5, MUTED, "start"),
     ]
-    for tick in (60, 70, 80, 90, 100):
-        y = top + plot_h * (1.0 - (tick - y_min) / (y_max - y_min))
-        body.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="{GRID}" stroke-width="1"/>')
-        body.append(_text(left - 10, y + 4, str(tick), 12, MUTED, "end"))
-    xs = [left + plot_w * (i / (len(rows) - 1)) for i in range(len(rows))]
-    ys = [top + plot_h * (1.0 - (c - y_min) / (y_max - y_min)) for c in counts]
-    points = " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
-    body.append(f'<polyline points="{points}" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linejoin="round"/>')
-    for x, y, row in zip(xs, ys, rows):
-        body.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5.5" fill="#2563eb" stroke="{BG}" stroke-width="2"/>')
-        body.append(_text(x, y - 12, str(row["tests"]), 13, INK, "middle", "700"))
-        body.append(_text(x, top + plot_h + 24, row["label"], 11.5, MUTED))
-    body.append(
-        f'<text x="18" y="{top + plot_h / 2:.1f}" font-family="{FONT}" font-size="12" '
-        f'fill="{MUTED}" text-anchor="middle" transform="rotate(-90 18 {top + plot_h / 2:.1f})">tests passing</text>'
-    )
+    for tick in ticks:
+        x = left + plot_w * tick / x_max
+        body.append(f'<line x1="{x:.1f}" y1="{top - 6}" x2="{x:.1f}" y2="{top + plot_h}" stroke="{GRID}" stroke-width="1"/>')
+        body.append(_text(x, top + plot_h + 22, str(tick), 12, MUTED))
+    body.append(f'<line x1="{left}" y1="{top + plot_h}" x2="{left + plot_w}" y2="{top + plot_h}" stroke="#cbd5e1" stroke-width="1"/>')
+    row_h = plot_h / len(rows)
+    bar_h = min(20.0, row_h * 0.62)
+    for idx, (row, value) in enumerate(zip(rows, counts)):
+        cy = top + row_h * (idx + 0.5)
+        y = cy - bar_h / 2
+        bar_w = plot_w * value / x_max
+        color = "#0f766e" if idx == len(rows) - 1 else "#2563eb"
+        body.append(_text(left - 14, cy + 4, row["label"], 12, INK, "end", "500"))
+        body.append(
+            f'<rect x="{left}" y="{y:.1f}" width="{plot_w}" height="{bar_h:.1f}" rx="4" fill="#f3f4f6"/>'
+        )
+        body.append(
+            f'<rect x="{left}" y="{y:.1f}" width="{bar_w:.1f}" height="{bar_h:.1f}" rx="4" fill="{color}"/>'
+        )
+        body.append(_text(left + bar_w + 8, cy + 4, str(value), 12.5, INK, "start", "700"))
+    assert all(0 < c < x_max for c in counts)
     path.write_text(_svg(width, height, body), encoding="utf-8", newline="\n")
 
 
@@ -121,13 +127,13 @@ def main() -> None:
     _bar_chart(
         OUT / "coverage.svg",
         "Coverage progress by acceptance run",
-        "Higher is better. Only accepted/archived live attempts 20-22 are plotted; earlier aborted debug attempts are in failure.md.",
+        "Higher is better. Only accepted/archived live attempts 20-23 are plotted; earlier aborted debug attempts are in failure.md.",
         attempts, "coverage_pct", 100.0, [0, 25, 50, 75, 100], 95.0, "target 95%", "{:.2f}%", "reference reachable free space covered",
     )
     _bar_chart(
         OUT / "ate.svg",
         "Localization ATE progress by acceptance run",
-        "Lower is better. Attempt 22 fixed frame starvation (RTF 0.15) and exposed long-run false loop closures / map warping.",
+        "Lower is better. Attempt 22 exposed long-run false loop closures / map warping; attempt 23 passed all gates with the final pose-graph config.",
         attempts, "ate_rmse_m", 3.0, [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], 0.25, "target <= 0.25 m", "{:.3f} m", "ATE RMSE vs ground truth (m)",
     )
     _tests_chart(OUT / "tests.svg", tests)
