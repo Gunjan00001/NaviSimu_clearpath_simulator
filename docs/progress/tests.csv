@@ -5,3 +5,6 @@ spawner_textures,Spawner + envelope + textures,81
 pbr_renderer,Unique PBR + renderer,84
 recovery_a,Recovery A + replay matrix,90
 b3_stop,RTF cap + B3 stop audit,93
+posegraph_core,Pose-graph core + adapter,119
+mission_coverage,Mission coverage + localization fixes,133
+final_acceptance,Final mapper + mission acceptance fixes,139

@@ -14,7 +14,7 @@ BG = "#ffffff"
 INK = "#1f2937"
 MUTED = "#6b7280"
 GRID = "#e5e7eb"
-COLORS = {"20": "#2563eb", "21": "#dc2626", "22a": "#16a34a", "22b": "#7c3aed"}
+COLORS = {"20": "#2563eb", "21": "#dc2626", "22a": "#16a34a", "22b": "#7c3aed", "23": "#0f766e"}
 FONT = "Segoe UI, Arial, sans-serif"
 
 

@@ -12,24 +12,33 @@
 <text x="60.0" y="128.5" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end" font-weight="normal">90</text>
 <line x1="70" y1="72.0" x2="905" y2="72.0" stroke="#e5e7eb" stroke-width="1"/>
 <text x="60.0" y="76.0" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end" font-weight="normal">100</text>
-<polyline points="70.0,240.0 237.0,224.2 404.0,171.8 571.0,156.0 738.0,124.5 905.0,108.8" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linejoin="round"/>
+<polyline points="70.0,240.0 174.4,224.2 278.8,171.8 383.1,156.0 487.5,124.5 591.9,108.8 696.2,-27.8 800.6,-101.2 905.0,-132.8" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linejoin="round"/>
 <circle cx="70.0" cy="240.0" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
 <text x="70.0" y="228.0" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">68</text>
 <text x="70.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Foundation</text>
-<circle cx="237.0" cy="224.2" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
-<text x="237.0" y="212.2" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">71</text>
-<text x="237.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Mapper + visuals + safety</text>
-<circle cx="404.0" cy="171.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
-<text x="404.0" y="159.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">81</text>
-<text x="404.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Spawner + envelope + textures</text>
-<circle cx="571.0" cy="156.0" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
-<text x="571.0" y="144.0" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">84</text>
-<text x="571.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Unique PBR + renderer</text>
-<circle cx="738.0" cy="124.5" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
-<text x="738.0" y="112.5" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">90</text>
-<text x="738.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Recovery A + replay matrix</text>
-<circle cx="905.0" cy="108.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
-<text x="905.0" y="96.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">93</text>
-<text x="905.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">RTF cap + B3 stop audit</text>
+<circle cx="174.4" cy="224.2" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="174.4" y="212.2" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">71</text>
+<text x="174.4" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Mapper + visuals + safety</text>
+<circle cx="278.8" cy="171.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="278.8" y="159.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">81</text>
+<text x="278.8" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Spawner + envelope + textures</text>
+<circle cx="383.1" cy="156.0" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="383.1" y="144.0" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">84</text>
+<text x="383.1" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Unique PBR + renderer</text>
+<circle cx="487.5" cy="124.5" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="487.5" y="112.5" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">90</text>
+<text x="487.5" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Recovery A + replay matrix</text>
+<circle cx="591.9" cy="108.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="591.9" y="96.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">93</text>
+<text x="591.9" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">RTF cap + B3 stop audit</text>
+<circle cx="696.2" cy="-27.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="696.2" y="-39.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">119</text>
+<text x="696.2" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Pose-graph core + adapter</text>
+<circle cx="800.6" cy="-101.2" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="800.6" y="-113.2" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">133</text>
+<text x="800.6" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Mission coverage + localization fixes</text>
+<circle cx="905.0" cy="-132.8" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
+<text x="905.0" y="-144.8" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#1f2937" text-anchor="middle" font-weight="700">139</text>
+<text x="905.0" y="306.0" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#6b7280" text-anchor="middle" font-weight="normal">Final mapper + mission acceptance fixes</text>
 <text x="18" y="177.0" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle" transform="rotate(-90 18 177.0)">tests passing</text>
 </svg>
