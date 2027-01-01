@@ -58,7 +58,7 @@ Latest evidence (`docs/acceptance-recovery-b3-report.md`, TEST-0065–TEST-0079)
 
 ## 3. Task 0 — Approval and documentation (before code)
 
-**Status:** this plan is proposed. The executor must not change code until the user approves it.
+**Status:** approval gate satisfied on 2026-12-26; this historical task section was completed before implementation proceeded.
 
 After approval:
 

@@ -1,9 +1,11 @@
 # Sensor Mount Placement Fix Plan
 
 **Date:** 2026-12-28
-**Status:** Ready for the GPU runtime agent to implement.
-**Base:** `origin/build/foundation` at `0e06b7a` (pull/rebase onto latest first)
+**Status:** COMPLETED — flush-on-deck trial degraded cuVSLAM tracking (TEST-0093), so the planned fallback was implemented: real Clearpath posts (camera 0.20 m, LiDAR 0.25 m) with zero sensor offsets, verified in TEST-0092/0094 and included in the final 3/3 acceptance pass (`docs/acceptance/attempt23/`, TEST-0150–0152).
+**Base:** `origin/build/foundation` at `0e06b7a` (historical starting point; final implementation is in `v0.1.0` at `6db9147`)
 **Scope:** fix the floating camera and 2D LiDAR sensor visuals in Gazebo. **Do not change LiDAR range, rate, beams, or planner `sensor_range_m`.**
+
+**Outcome:** The approved fallback in §2 ("Rejected alternatives") became the production fix. `robot.yaml` adds two pinned Clearpath single-post mounts (`post_0` height 0.20 m on `front_0_mount`, `post_1` height 0.25 m on `default_mount`); both sensors sit at `xyz: [0,0,0]` on their post tops. The final extrinsics match the pre-fix validated robot while the sensors are visibly supported; `test_robot_mounts.py` guards the configuration. See `docs/design.md` for the exact frame heights and final acceptance results.
 
 ## 1. Problem
 
@@ -93,7 +95,7 @@ Keep parents, sensor models, frequencies, and all LiDAR range/beam settings unch
 Lowering the camera by 0.20 m and the LiDAR plane by 0.25 m changes extrinsics and camera view. Old diagnostic bags were recorded with the old mount heights, so they no longer exactly represent production sensor geometry.
 
 1. Confirm `pose_graph_enabled` production config unchanged (tuneC + async SLAM baseline as currently pinned by pose-graph Task 4).
-2. Run the pending **live non-headless diagnostic seed 11** (RTF 0.15, envelope + cluster-only retirement, pose graph enabled, sequential/dedicated job) with the corrected mounts:
+2. Run the **live non-headless diagnostic seed 11** (RTF 0.15, envelope + cluster-only retirement, pose graph enabled, sequential/dedicated job) with the corrected mounts:
    - camera startup keyframe gate passes and localization `TRACKING` is sustained;
    - no new tracking-loss cascade caused by low camera view;
    - record pose-graph diagnostics (accepted/rejected SLAM observations, map correction limiter, ATE).

@@ -1,10 +1,22 @@
 # NaviSimu — Warehouse Exploration with Clearpath and cuVSLAM
 
-A wheeled Clearpath robot starts at the centre of a simulated warehouse with no map, explores every reachable area using only its sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
+A wheeled Clearpath J100 robot starts at the centre of a simulated warehouse with no map, explores the reachable interior using only onboard sensors, and stops with a finished 2D occupancy map and cuVSLAM visual map saved.
 
-**Status (branch `build/foundation`):** NaviSimu implements the full warehouse exploration stack: Gazebo Harmonic + Clearpath J100 sensor overlay with approved post mounts, cuVSLAM 17.0.1 RGB-D-only localization + single planar pose-graph smoother, custom LiDAR occupancy mapper (no grid warping; obstacle-persistent), frontier/mission planner with frontier-proximity viewpoint ranking, obstacle-halo sealing, bounded cleanup, stall watchdog and cluster-only retirement, Nav2 RotationShim+DWB control and collision safety chain, offline evaluator, and final map/replay rendering. **Verified on this cluster:** **139** unit/config tests pass; `failure.md` records every failure and fix through **TEST-0153**. **Pose-graph plan Task 4 replay gates passed** (old-bag held-out ATE 0.121 m; new-bag baseline 0.208 m vs tuneC pose graph 0.119 m, limiter and zero frame loss; final config in `cuvslam.yaml`/adapter defaults). **Sensor mount plan (`docs/plan-sensor-mounts.md`) implemented** with real Clearpath posts (camera 0.20 m, LiDAR 0.25 m; zero sensor offsets). **Task 5 live acceptance PASSED 3/3 sequential non-headless seeds** (`accept-gui-final1`, TEST-0150–0152; archived `docs/acceptance/attempt23/`): seed 11 coverage **0.999894**, ATE **0.116582 m**, 0 collisions, FINISHED, 0 losses; seed 22 coverage **0.999961**, ATE **0.1062 m**, 0 collisions, FINISHED, 0 losses; seed 33 coverage **0.960668**, ATE **0.098196 m**, 0 collisions, FINISHED, 0 losses; all maps/artifacts OK. Batch stdout ended `ACCEPTANCE PASS (3/3 seeds)`. Final held-out oldbag full replay with the final config PASSED (`runs/replay-matrix/oldbag-final-full`, REPLAY_OK, **ATE 0.2341 m ≤0.25**, tracking **0.9999**, 207 accepted / 1,668 rejected SLAM, 3 raw map jumps, 0 wheel, limiter respected, wall 10,630 s). **Tagged annotated `v0.1.0`.** Earlier attempts 20–22 failed on localization ATE/coverage/map warping and are kept in `failure.md` and `docs/acceptance/attempt20–22/`.
+**Status: `v0.1.0` — acceptance PASSED 3/3 sequential non-headless seeds** (2027-01-01, attempt 23). 139 unit/config tests pass. `failure.md` records every failure, fix, and retest through **TEST-0153**.
 
-**Plan status — `docs/plan-localization-pose-graph.md` (APPROVED 2026-12-26, implemented):** Tasks 0–4 complete (replay gates TEST-0086–0088; production retunes σ_vo .15/.04, σ_gyro 1e-5, σ_slam .20/.05, graph gate 0.50 m/0.10 rad, DR guard 0.25 m/0.03 rad + 20-node 0.08 m/0.05 rad, TEST-0118–0123); Task 5 complete with ACCEPTANCE PASS 3/3 (TEST-0150–0152). Live-diagnostic follow-up fixes: TEST-0140 (obstacle persistence), TEST-0142 (halo/speckle sealing), TEST-0145 (bounded cleanup), TEST-0146 (no grid warping — fixed map frame), TEST-0148 (frontier-proximity viewpoint ranking). Final held-out oldbag full replay PASSED (TEST-0153); annotated `v0.1.0` tagged.
+## Final acceptance — attempt 23
+
+| Seed | Terminal | Coverage (≥95%) | ATE RMSE (≤0.25 m) | Collisions | Tracking losses | Sim time | Path | Test |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| 11 | FINISHED | **99.9894%** | **0.1166 m** | 0 | 0 | 812.4 s | 301.0 m | TEST-0150 |
+| 22 | FINISHED | **99.9961%** | **0.1062 m** | 0 | 0 | 1150.2 s | 440.5 m | TEST-0151 |
+| 33 | FINISHED | **96.0668%** | **0.0982 m** | 0 | 0 | 1371.3 s | 496.7 m | TEST-0152 |
+
+All seeds saved both maps and produced `map.png` + `replay.mp4`; batch output ended `ACCEPTANCE PASS (3/3 seeds)`. Full outputs are archived in [`docs/acceptance/attempt23/`](docs/acceptance/attempt23/README.md).
+
+**Held-out replay check** (TEST-0153): the old 44 GiB bag replayed with final settings passed — ATE **0.2341 m**, tracking fraction **0.9999**, limiter respected, false SLAM candidates rejected.
+
+**Tag:** annotated `v0.1.0` at `6db9147`.
 
 ## Progress graphs
 
@@ -14,340 +26,159 @@ A wheeled Clearpath robot starts at the centre of a simulated warehouse with no 
 
 ![Unit and config test suite growth](docs/progress/tests.svg)
 
-Archived live acceptance attempts 20–23 are plotted (earlier aborted debug attempts are recorded in `failure.md`). Final position (attempt 23, TEST-0150–0152): **3/3 seeds passing**, coverage **96.07–99.99%** (gate ≥95%), ATE **0.098–0.117 m** (gate ≤0.25 m), 0 collisions, **139** unit/config tests passing. Graphs are regenerated with `python scripts/plot_progress.py` from `docs/progress/attempts.csv` and `docs/progress/tests.csv`.
+Only archived acceptance attempts 20–23 are plotted; all aborted diagnostics remain in `failure.md`. Regenerate after new runs with `python scripts/plot_progress.py` using `docs/progress/attempts.csv` and `docs/progress/tests.csv`.
+
+## How it works
+
+1. **Sensors and simulation:** Gazebo Harmonic + `clearpath_gz` render the warehouse and J100. The bring-up overlay adds a 10 Hz, 360°, 720-beam, 25 m GPU LiDAR, 100 Hz IMU, and contact sensors; a RealSense D435 provides 640×480 RGB-D at 30 Hz (decimated to 15 Hz into cuVSLAM for headroom). Real Clearpath posts (0.20 m camera, 0.25 m LiDAR) carry the sensors with zero sensor offsets on the post tops.
+2. **Localization:** RGB-D-only cuVSLAM supplies raw visual odometry and origin-aligned SLAM pose candidates to a **single planar pose-graph smoother** inside `cuvslam_adapter` (the only TF owner). The graph fuses visual odometry, wheel odometry, gyro yaw, and gated SLAM observations; rejects inconsistent SLAM jumps; and rate-limits `map → odom` corrections. `map → odom → base_link` is never published by a second node.
+3. **Mapping:** A custom 5 cm log-odds occupancy map integrates LiDAR scans at the live `map → scan` pose in the fixed `map` frame (the grid is never warped), keeps obstacle hits persistent, seals obstacle halos/speckle from frontier selection, and clips cells outside the known warehouse envelope (`x ∈ [-15.1, 15.1]`, `y ∈ [-25.0, 25.2]` m). Interior layout is never supplied to the robot.
+4. **Exploration:** A frontier planner scores safe reachable viewpoints (`info gain − 0.20 × path − 0.50 × clearance shortfall`; gain from a 72-ray, 12 m virtual 360° scan, uncapped); candidates prioritise getting closer to the frontier. Normal goals need clusters ≥3 cells and ≥0.5 m² gain; viewpoints need clearance (preferred +0.25 m buffer), line of sight to a cluster, and no 1 m failure blacklist hit. Unproductive/invalid goals retire only that frontier cluster; no radial dead zones.
+5. **Mission:** The state machine runs `EXPLORE → EXECUTE_GOAL → CLEANUP → SAVE` with goal hysteresis (margin 1.25, 3 confirmations), 75 s timeout, 25 s stall watchdog, and a bounded one-pass cleanup (≥3 cells, ≥1.5 m²). It ends `FINISHED` when no reachable unretired frontier/cleanup goal remains; 1800 s sim cap ends as `INCOMPLETE`; unrecovered localization loss ends `FAILED_SAFE`.
+6. **Driving and safety:** Nav2 (Smac 2D + RotationShim/DWB) drives through `twist_mux` (recovery priority 10, navigation 1) and `nav2_collision_monitor`; only the collision monitor publishes `/cmd_vel` (`geometry_msgs/TwistStamped`, matching Clearpath's platform mux). Velocity limits: 0.5 m/s, 0.8 rad/s.
+7. **Evaluation:** The separate offline evaluator compares saved outputs with the reference map/ground truth: `FINISHED`, coverage ≥95% of reachable free space (physical footprint radius 0.31 m), ATE ≤0.25 m, 0 collisions, both maps loadable, `map.png` and `replay.mp4` present. The robot never reads the reference map or ground truth.
+
+In simplified form:
+
+```text
+sensors → cuVSLAM + pose-graph smoother → map→odom→base_link
+                      │                         │
+                      └──── LiDAR mapper → /map ┘
+                                      │
+                        frontier planner + mission FSM
+                                      │ NavigateToPose
+                                      ▼
+                         Nav2 → twist_mux → collision monitor → /cmd_vel
+```
 
 ## Start here
 
-1. **`rules.md`** — project boundaries, localization rule, architecture constraints, coding and release rules.
-2. **`approach.md`** — the whole approach in plain language.
-3. **`docs/design.md`** — agreed design: components, topics, algorithm, numbers, failure handling, and acceptance gates. §3.3 records the bring-up amendments verified against the pinned upstream sources (stamped command chain, sensor overlay, reference map).
-4. **`docs/plan.md`** — the eight ordered implementation tasks with tests.
-5. **`failure.md`** — permanent log of every test pass, failure, blocker, and retest.
-
-## The approach in one paragraph
-
-cuVSLAM says where the robot is and owns the map-to-robot coordinate chain. A custom mapper turns 2D LiDAR scans into a grid of free, blocked, and unknown cells. A custom frontier planner finds the edge between known and unknown space, scores reachable viewpoints by how much new area they could reveal minus travel cost and tightness, and sends the best one to Nav2. Nav2 drives there through a `twist_mux` and collision-monitor safety chain. When no reachable frontier remains after one cleanup pass, the mission saves both maps and stops. A separate offline evaluator compares the run with ground truth; the robot never sees ground truth.
-
-## Runtime environment (this deployment)
-
-- **Cluster:** login node `jiit-master` (Rocky Linux 8.8, 32 CPU cores in this cgroup, no GPU; Mesa software OpenGL on VNC display `:16.0`) and GPU node `jiit-gpu01` (8×A100, driver 525.147.05, CUDA 12.3, reached only through PBS `gpu` batch jobs). Neither is a native Ubuntu 24.04 host; this is the documented runtime deviation in `failure.md` and `docs/design.md` §3.3.
-- **ROS 2 Jazzy, Gazebo Harmonic, Nav2:** project-local RoboStack/pixi environment (`.pixi/`, pinned by `pixi.toml`/`pixi.lock`), Python 3.12. `clearpath_generator_gz`, `clearpath_gz`, `clearpath_control`, `clearpath_description`, `clearpath_platform_description`, `clearpath_sensors_description` and the three NaviSimu packages are built from source at the pinned revisions so the generated URDF frames match the overlay. Build with `pixi run build` then `pixi run build-bringup`; tests with `pixi run test` or `colcon test --python-testing pytest`.
-- **cuVSLAM 17.0.1:** the public `cu12` wheel requires glibc ≥ 2.39 while the cluster is glibc 2.28, so the wheel (`cuvslam-17.0.1+cu12-cp312-abi3-manylinux_2_39_x86_64.whl`), CUDA 12 libraries from the NVIDIA `cu12` wheels and an Ubuntu 24.04 base rootfs (with Ubuntu 24.04 Mesa packages) are kept under `runs/` (git-ignored) and run on `jiit-gpu01` inside Bubblewrap with the host NVIDIA driver libraries mounted. Inside that rootfs ROS DDS uses `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` (FastDDS best-effort large-image and transient-local URDF delivery were unreliable there). The cuVSLAM wheel and Python API target release v17.0.1 (source pinned to tag `v17.0.1`, commit `51631ba3…`); v18.0.0 had no public wheel.
-- **Rendering:** **Project policy (2026-12-24): all new Gazebo simulations are non-headless** (`headless:=false`, real Gazebo GUI forwarded over SSH X11 from the login-node display `:16.0`; see `scripts/cluster/run_acceptance_gui.sh`). Software rendering uses Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`; `/dev/dri` hidden inside the chroot so Mesa uses software EGL, not the A100 DRM nodes). Headless launch flags remain only for legacy diagnostics. Measured sim speed is ~0.26× real time on the 32-core login node and slower in 1-CPU GPU PBS jobs.
-
-## Local checks (no ROS/Gazebo needed)
-
-```bash
-pixi run python -m pytest -q             # 93 tests: explorer core, bringup configs/overlay, evaluator metrics/recorder/replay
-pixi run python -m compileall -q navsimu_ws/src scripts
-python -m compileall -q navsimu_ws/src scripts
-python -c "import yaml, pathlib; [yaml.safe_load(p.read_text()) for p in pathlib.Path('navsimu_ws/src/navsimu_bringup/config').glob('*.yaml')]; print('yaml OK')"
-```
-
-On Windows the same commands work in a repo-local `.venv`
-(`python -m venv .venv; .\.venv\Scripts\python -m pip install numpy scipy pyyaml pytest`).
-`pytest.ini` sets the test paths and `pythonpath` for the two ament_python packages.
-
-These checks cover pure logic, YAML structure, and the xacro overlay script only. They do not execute ROS 2, Gazebo, cuVSLAM, Nav2, launch files, or plugins.
+- [`approach.md`](approach.md) — the complete approach and final status in plain language.
+- [`flowchart.md`](flowchart.md) — system, mission, localization, and acceptance flowcharts.
+- [`docs/design.md`](docs/design.md) — authoritative interfaces, parameters, and gates.
+- [`docs/plan-localization-pose-graph.md`](docs/plan-localization-pose-graph.md) — implemented localization recovery plan.
+- [`docs/plan-sensor-mounts.md`](docs/plan-sensor-mounts.md) — implemented sensor-mount fix plan.
+- [`docs/acceptance/attempt23/README.md`](docs/acceptance/attempt23/README.md) — final acceptance summary and artifacts.
+- [`failure.md`](failure.md) — append-only test record (TEST-0001 … TEST-0153).
+- [`CHANGELOG.md`](CHANGELOG.md) — consolidated fix history.
+- [`rules.md`](rules.md) — project boundaries, architecture, and release rules.
 
 ## Repository layout
 
 ```text
-rules.md, approach.md, failure.md, README.md
-navsimu.repos, navsimu.lock.repos   pinned external repositories (vcs format, exact SHAs)
+README.md, approach.md, flowchart.md, rules.md, failure.md, CHANGELOG.md
 docs/
-  design.md                 agreed design (+ §3.3 bring-up amendments)
-  plan.md                   implementation plan
+  design.md, plan.md, plan-localization-pose-graph.md, plan-sensor-mounts.md
+  acceptance/attempt20..23/       archived acceptance runs and outputs
+  progress/                       progress CSV data + SVG charts
 navsimu_ws/src/
-  navsimu_bringup/          launch, robot.yaml, overlay script, Nav2/safety configs, contract check, tests
-  navsimu_explorer/         cuVSLAM adapter, mapper, frontier planner, mission node, core tests
-  navsimu_eval/             ground-truth recorder, evaluator, pose relay, reference warehouse map, tests
-  external/                 pinned third-party repos (git-ignored, read-only, never edited)
-scripts/                    acceptance harness
-clearpath_setup/            repo-local Clearpath generated files (git-ignored)
-runs/                       run outputs, test evidence (git-ignored)
+  navsimu_bringup/                launch, robot.yaml, post mounts, overlay, Nav2/safety config, tests
+  navsimu_explorer/               cuVSLAM adapter, pose graph, occupancy mapper, frontier planner, mission
+  navsimu_eval/                   reference map, offline evaluator, ground-truth recorder, replay helpers
+  external/                       pinned third-party repos (git-ignored, read-only)
+scripts/
+  run_acceptance.py, render_replay.py, coverage_diff.py, plot_progress.py
+  cluster/                        Pixi/Bubblewrap/PBS/GPU-GUI wrappers and replay tools
+runs/                             local run outputs, bags, replay logs (git-ignored)
 ```
 
-## Setting up the runtime environment
+## Runtime environment
 
-Use a workspace path **without spaces** (upstream Clearpath's description launch builds a shell
-command from the setup path).
+- **Cluster used for verification:** login node `jiit-master` (Rocky Linux 8.8, X display `:16.0`) and GPU node `jiit-gpu01` (8×A100, driver 525, CUDA 12.3). This is a documented deviation from the native Ubuntu 24.04 design target.
+- **ROS/Gazebo/Nav2:** project-local RoboStack/Pixi environment (`.pixi/`, `pixi.toml`/`pixi.lock`, Python 3.12) with ROS 2 Jazzy, Gazebo Harmonic, Nav2, `twist_mux`, and pinned Clearpath packages.
+- **cuVSLAM:** `cuvslam 17.0.1+cu12` wheel inside an Ubuntu 24.04 Bubblewrap rootfs (`runs/ubuntu2404`, `runs/wheels/…`, git-ignored) with host NVIDIA libraries mounted.
+- **Gazebo:** non-headless, RTF capped at **0.15** for stable frame delivery (`scripts/cluster/run_acceptance_gui.sh`); software Mesa rendering is used inside the rootfs.
 
-### This cluster: RoboStack/pixi (ROS 2 Jazzy + Gazebo + Nav2)
+## Build and test
 
 ```bash
-# Project-local env (pixi comes from ~/.pixi/bin/pixi): Python 3.12, ROS 2 Jazzy,
-# ros_gz, Nav2, twist_mux, collision monitor, ClearPath packages, pytest 8.
 pixi install
-# Overlay the pinned data-only Clearpath packages + NaviSimu packages, then bringup tests
 pixi run build
 pixi run build-bringup
 source install/setup.bash
+
+# 139 unit/config tests (run in the Linux Pixi environment; Gazebo not needed)
+pixi run test
+pixi run python -m compileall -q navsimu_ws/src scripts
 ```
 
-Pinned external repositories are already imported read-only under `navsimu_ws/src/external`
-(git-ignored; `navsimu.repos`, exact revisions in `navsimu.lock.repos`). Never edit them.
+On Windows, the full suite (ROS-dependent adapter tests and POSIX process-group test) is not supported. A repo-local `.venv` (`numpy scipy pyyaml pytest`) can run the pure-logic subset:
+`.\.venv\Scripts\python.exe -m pytest -q --ignore=navsimu_ws/src/navsimu_explorer/test/test_adapter_queue.py -k "not test_terminate_process_group_kills_orphaned_child"`.
 
-**cuVSLAM on the GPU node.** On `jiit-gpu01` the cuVSLAM wheel is imported inside an Ubuntu 24.04
-rootfs (Bubblewrap) because the wheel needs glibc ≥ 2.39. The runtime artifacts under `runs/`
-(`ubuntu-base-24.04.5` rootfs + Mesa, unpacked `cuvslam-17.0.1+cu12…whl`, NVIDIA `cu12` library
-wheels) are git-ignored and prepared by the tracked setup script on the login node (needs network):
+Prepare the GPU-node runtime once (login node, network):
 
 ```bash
-bash scripts/cluster/setup_runtime.sh     # fills runs/ubuntu2404, runs/wheels/{cuvslam_site,cuda_site}
+bash scripts/cluster/setup_runtime.sh
 ```
 
-Reusable cluster wrappers live in `scripts/cluster/`: `bwrap_exec.sh` runs a command inside the
-Ubuntu rootfs on the GPU node (mounting the host NVIDIA driver libs, CUDA 12 wheels, project tree,
-and `cyclonedds.xml`), and PBS submission scripts use it for Phase 0, smokes, and acceptance:
+## Run and reproduce
 
 ```bash
-# From the repository root; outputs land under runs/phase0/, runs/smoke/, runs/acceptance-<tag>/
-qsub -v RUN_TAG=live-gpu-1 scripts/cluster/run_phase0_gpu.pbs
-qsub -v RUN_TAG=smoke1,TIME_LIMIT=180 scripts/cluster/run_smoke_gpu.pbs
-# Non-headless acceptance (required): SEEDS="11 22 33" RUN_TAG=accept1 scripts/cluster/run_acceptance_gui.sh
-# Legacy headless PBS wrapper (diagnostics only): qsub -v RUN_TAG=accept1 scripts/cluster/run_acceptance_gpu.pbs
-```
+# Simulation + contract check (non-headless; DISPLAY set)
+ros2 launch navsimu_bringup sim.launch.py headless:=false seed:=11
+ros2 run navsimu_bringup check_contract.py
 
-The GPU-node chroot sets `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `CYCLONEDDS_URI` to
-`cyclonedds.xml` (`MaxAutoParticipantIndex=200`), and `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`.
-`bwrap_exec.sh` uses `scripts/cluster/cyclonedds.xml` (override with `NAVSIMU_CYCLONEDDS_XML`)
-and supports `NAVSIMU_RUNTIME_DIR`/`NAVSIMU_UBUNTU_ROOT`/`NAVSIMU_WHEEL_SITE`/`NAVSIMU_CUDA_SITE`
-overrides if the runtime artifacts live elsewhere.
-If the GPU node has fewer free CPUs than a PBS script requests, override the select on `qsub`,
-e.g. `qsub -l select=1:ncpus=3:ngpus=1:mem=16gb ...` (or edit the script's `#PBS -l` line).
-See `failure.md` TEST-0008/0010/0012 for the Phase 0 GPU smoke, recorded-bag replay and live
-evidence; debug scripts and logs stay under `runs/gpu-run/` and `runs/phase0/` (git-ignored).
-
-### Alternative: native Ubuntu 24.04 host (design target)
-
-```bash
-# 1. System prerequisites (OS-level only): ROS 2 Jazzy, ros-jazzy-ros-gz, Nav2, twist_mux,
-#    topic_tools, CUDA Toolkit 12 for the GPU, then the pinned PyCuVSLAM 17.0.1 wheel:
-#    https://github.com/nvidia-isaac/cuVSLAM/releases/tag/v17.0.1
-pip install cuvslam-17.0.1+cu12-cp312-abi3-manylinux_2_39_x86_64.whl \
-    nvidia-cublas-cu12 nvidia-cusolver-cu12 nvidia-cusparse-cu12 nvidia-nvjitlink-cu12
-python3 -c "import cuvslam; print(cuvslam.get_version())"
-
-# 2. External repositories (read-only inputs, pinned):
-vcs import navsimu_ws/src/external < navsimu.repos
-vcs export --exact navsimu_ws/src/external > navsimu.lock.repos   # confirm SHAs match the committed lock file
-
-# 3. Dependencies, build, environment (run from the repository root):
-rosdep install --from-paths navsimu_ws/src --ignore-src -r -y
-colcon build --base-paths navsimu_ws/src --symlink-install
-source navsimu_ws/install/setup.bash
-```
-
-`navsimu_ws/src/external` is git-ignored. Never edit files inside it; overlays live in
-`navsimu_bringup` (`config/robot.yaml`, `scripts/attach_overlay.py`).
-
-## Running on the Ubuntu runtime host
-
-### Task 1 — simulation bring-up and sensor contract
-
-```bash
-# terminal 1
-ros2 launch navsimu_bringup sim.launch.py headless:=true seed:=11
-# terminal 2
-ros2 run navsimu_bringup check_contract.py           # waits up to 60 s; PASS lines, exit 0
-```
-
-`sim.launch.py` stages `config/robot.yaml` into `clearpath_setup/`, runs the pinned Clearpath
-generators, appends the sensor overlay (`attach_overlay.py`: 10 Hz 360° 720-beam LiDAR, 100 Hz IMU,
-contact sensors on the final SDF collision links — lumped chassis/camera/LiDAR on `base_link` plus
-the four wheel links), appends `libgz-sim-contact-system.so` after the other plugins in a
-repo-local copy of the warehouse world SDF, starts `gz sim --seed <seed>` and spawns the robot. It
-then bridges/relays the canonical topics: `/navsimu/camera/{rgb,depth,info}`, `/navsimu/imu`,
-`/navsimu/scan`, `/navsimu/wheel_odom`. Teleoperate with `ros2 topic pub` on `/cmd_vel` using
-`geometry_msgs/msg/TwistStamped` (or Gazebo's teleop GUI in non-headless mode).
-
-Evaluation recording check (separate terminal, never part of `sim.launch.py`):
-
-```bash
-ros2 launch navsimu_bringup eval_recording.launch.py
-ros2 topic echo /navsimu/ground_truth/pose --once       # robot base_link pose in world
-# raw wheel/body contacts (includes resting wheel-ground contacts): /navsimu/contacts_raw
-# drive into a wall: ros2 topic echo /navsimu/contacts --once   # obstacle contacts only
-```
-
-Wheel contact sensors report continuous contact with `ground_plane`; `eval_recording.launch.py`
-runs `navsimu_eval contacts_filter` to drop ground-plane pairs, so `/navsimu/contacts` and
-`collisions.csv` contain obstacle contacts only. The canonical camera/LiDAR/IMU bridges publish
-reliable QoS; the cuVSLAM adapter and contract checker subscribe reliably (best-effort sensor QoS
-dropped large image frames on the 1-CPU GPU-node chroot, see `failure.md` TEST-0009/0010). The
-camera overlay keeps the pinned 30 Hz RGB-D rate; the adapter buffers RGB and depth and pairs
-exact stamps (`depth_sync_tolerance_s: 0.01` sim s), processes frames from a 50 Hz timer after the
-IMU stream covers the frame stamp, forces startup keyframes only in cuVSLAM Odometry until
-`get_last_gravity()` succeeds at rest, and withholds `/navsimu/localization/status == TRACKING`
-until then so the mission/Nav2 do not move during IMU gravity/bias initialization.
-
-### Task 2 — cuVSLAM Phase 0 gate (must pass before trusting later phases)
-
-```bash
-ros2 launch navsimu_bringup localization.launch.py map_save_dir:=runs/phase0
-ros2 topic echo /navsimu/localization/status --once     # TRACKING
-ros2 run tf2_ros tf2_echo map base_link                 # finite, updating
-# teleoperate one loop out and back; call the save service:
-ros2 service call /navsimu/localization/save_map std_srvs/srv/Trigger "{}"
-# expect success: true and a non-empty runs/phase0/cuvslam_map/
-rviz2 -d "$(ros2 pkg prefix navsimu_bringup)/share/navsimu_bringup/rviz/phase0.rviz"
-```
-
-Log the result in `failure.md`. A failing Phase 0 gate blocks mapper/planner validation; the
-documented fallback is the Isaac ROS 4.5 RGB-D wrapper behind the same topics/TF, never a second
-localization source.
-
-### Mapping, navigation, and the full mission
-
-```bash
-ros2 launch navsimu_bringup mapping.launch.py           # /map at 2 Hz (transient-local)
-ros2 launch navsimu_bringup navigation.launch.py        # Nav2 + twist_mux + collision monitor
-# Run from an X session (DISPLAY set): simulations are non-headless per project policy
+# Full mission (writes map.pgm/yaml, cuvslam_map/, trajectory.csv, summary.json)
 ros2 launch navsimu_bringup full_mission.launch.py headless:=false seed:=11 \
-    run_dir:=runs/smoke-1 time_limit_s:=45.0 record_eval:=true
-```
+  run_dir:=runs/smoke-1 time_limit_s:=1800.0 record_eval:=true
 
-`full_mission.launch.py` starts sim, localization, mapping, navigation, exploration and (with
-`record_eval:=true`) eval recording + `ground_truth_recorder`. Outputs under `run_dir`:
-`map.pgm`, `map.yaml`, `cuvslam_map/`, `trajectory.csv`, `summary.json` (written atomically last),
-and with recording: `ground_truth.csv`, `collisions.csv`.
-
-### Evaluation and acceptance
-
-```bash
+# Offline evaluation
 ros2 run navsimu_eval evaluate runs/smoke-1 \
-    --reference navsimu_ws/src/navsimu_eval/reference/warehouse.yaml --robot-radius 0.31
-# writes runs/smoke-1/report.json; exit 0 only when every hard gate passes
-
-python3 scripts/run_acceptance.py --seeds 11 22 33 --out-root runs
+  --reference navsimu_ws/src/navsimu_eval/reference/warehouse.yaml --robot-radius 0.31
 ```
 
-The reference map is `navsimu_ws/src/navsimu_eval/reference/warehouse.{pgm,yaml}` (unchanged
-`clearpath_nav2_demos` `jazzy` `maps/warehouse.*`, pinned commit in `reference/README.md`; spawn
-`(0, 0, 0)` is free with 1.31 m clearance). The robot stack never reads it.
-
-## Safety chain and command types
-
-Upstream Clearpath's platform `twist_mux` has `use_stamped: true`, so `/cmd_vel` and every
-internal command topic use `geometry_msgs/TwistStamped` (see `docs/design.md` §3.3):
-
-```text
-Nav2 controller/behavior -> /navsimu/cmd_vel_nav ─┐
-mission recovery         -> /navsimu/cmd_vel_recovery ─┤ twist_mux (recovery 10 / nav 1)
-                                                       └-> /navsimu/cmd_vel_mux
-                                                          -> nav2_collision_monitor -> /cmd_vel (robot)
-```
-
-Only `nav2_collision_monitor` publishes `/cmd_vel`. Nav2 velocity limits are 0.5 m/s and
-0.8 rad/s; the collision monitor stops inside the ±0.45 m stop zone and slows inside ±0.65 m
-using `/navsimu/scan`. `navigation.launch.py` starts Nav2 (`planner_server`, `controller_server`,
-`behavior_server`, `bt_navigator`), `collision_monitor`, `twist_mux`, and
-`lifecycle_manager_navigation`.
-
-## Outputs and evaluator gates
-
-Each run directory contains `map.pgm`/`map.yaml` (trinary PGM, `resolution: 0.05`,
-`free_thresh: 0.25`, `occupied_thresh: 0.65`), `cuvslam_map/`, `trajectory.csv`
-(`t_sim,x,y,yaw` of cuVSLAM `slam_pose`), `summary.json`, plus evaluation-only
-`ground_truth.csv` and `collisions.csv` (created with headers at recorder startup; header-only
-means zero contacts).
-
-Evaluator gates (all must pass): `termination` (`FINISHED`), `maps_saved` (map files loadable,
-non-empty `cuvslam_map/`, summary agrees), `collisions` (sum `n_contacts` == 0, file present),
-`coverage` (>= 0.95 of reference free space reachable by the physical 0.31 m footprint radius from `(0,0)`),
-`localization` (ATE RMSE <= 0.25 m).
-
-## Non-headless Gazebo GUI (required for simulations)
-
-**Project policy (2026-12-24): new Gazebo simulations run non-headless only.** The full stack is shown in a
-real Gazebo GUI on the login-node X display (`:16.0` xrdp/VNC) via SSH X11 forwarding from the GPU node:
+Sequential non-headless acceptance on the cluster (from login-node X session):
 
 ```bash
-# from the login node X session (DISPLAY=:16.0)
-scripts/cluster/run_gui_gpu.sh 11 88 900.0
-```
-
-This copies the SSH Xauthority cookie into `/tmp`, runs `full_mission.launch.py headless:=false` inside the
-Ubuntu 24.04 Bubblewrap runtime on a chosen GPU, and opens the `Gazebo Sim` window on the current X display.
-The SSH process must stay alive for X11 forwarding; closing it ends the GUI session. `scripts/run_acceptance.py`
-now defaults to `headless:=false` and refuses to start without `DISPLAY`; `--headless` exists only as an
-explicit legacy diagnostic escape hatch and is not used for acceptance.
-
-### Acceptance execution (recovery rules, non-headless)
-
-Run **one** seed at a time (never three concurrent seeds on the shared node). The GUI wrapper launches
-`run_acceptance.py` over `ssh -Y` on the GPU node, runs the seeds sequentially in one process, evaluates and
-renders each seed, and enforces the `map.png`/`replay.mp4` deliverables:
-
-```bash
-# from the login node X session (DISPLAY=:16.0)
 SEEDS="11 22 33" RUN_TAG=accept-final TIME_LIMIT=1800 TIMEOUT_S=40000 \
-  scripts/cluster/run_acceptance_gui.sh
+  DISPLAY=:16.0 scripts/cluster/run_acceptance_gui.sh
 ```
 
-The legacy `scripts/cluster/run_acceptance_gpu.pbs` batch path is headless and blocked by the default
-non-headless policy (it will only work if `EXTRA_ARGS=--headless` is explicitly supplied for a diagnostic).
-
-For a diagnostic seed with an MCAP sensor bag (evaluation-only), add `EXTRA_ARGS=--record-bag`; bags are
-stored under `<run_dir>/bags/sensors` and are git-ignored. Long-bag replay A/B uses
-`scripts/cluster/replay_phase0.py --skip-save-map --start-offset 54 --adapter-param KEY:=VALUE` (e.g.
-`slam_planar_constraints:=true`), writes `error_timeseries.csv`, and parses adapter `vo_jumps`/`map_jumps`
-and frame-drop counters into `stats.json`. The replay harness starts adapter/bag in their own process
-groups so shutdown cannot orphan GPU nodes on the shared A100 node.
-
-**Playback rate deviation (TEST-0071/0072):** rate 1.0 full-bag replay is invalid on the shared A100
-node because the adapter sustains only ~4.2–5.0 frame-pairs/s wall vs 5.66 delivered by the recorded bag
-(12–25% frame loss, tracking divergence). The matrix therefore uses common rate **0.5** (2.83 pairs/s,
-zero-loss validation: 0.0105 m ATE over a 300 s prefix). The job
-`scripts/cluster/run_replay_matrix_r05_gpu.pbs` runs full-bag baseline, planar-constraint, slam-sync,
-no-async-SBA and no-motion-model candidates in two 3-worker waves (~14 h total; 3 CPUs, distinct GPUs),
-plus diagnostic-only runs on a 5000 s recorded prefix (~950 s sim, 41/45 map jumps): `use_slam=false`
-at rate 0.5 and baseline at rate 0.25 as the slower-playback latency control. Log the deviation in
-`failure.md` and `CHANGELOG.md`.
-
-## Run outputs and replay visualization
-
-Every acceptance run directory contains:
-
-- `map.pgm`, `map.yaml` — final trinary occupancy map.
-- `map.png` — rendered final map with robot trajectory, start/final pose, goal viewpoints and metrics.
-- `replay.mp4` — H.264 replay animation of the robot moving along its trajectory over the final map.
-- `cuvslam_map/` — native cuVSLAM saved map.
-- `trajectory.csv`, `summary.json`, `report.json`, `ground_truth.csv`, `collisions.csv`.
-
-Render or re-render the map and replay for any run with:
+Useful diagnostics:
 
 ```bash
-pixi run python scripts/render_replay.py <run_dir> --out-dir <out_dir>
+# Exact missed reachable areas vs reference
+python3 scripts/coverage_diff.py <run_dir> \
+  --reference navsimu_ws/src/navsimu_eval/reference/warehouse.yaml --robot-radius 0.31
+
+# Record one diagnostic sensor bag (MCAP) for offline replay
+python3 scripts/run_acceptance.py --record-bag --seeds 11 --out-root runs
+
+# Replay a recorded bag through the real cuVSLAM adapter
+python scripts/cluster/replay_phase0.py --bag <bag_dir> --out-dir runs/replay-case \
+  --rate 0.5 --skip-save-map --start-offset 54 \
+  --adapter-param pose_graph_enabled:=true
 ```
 
-`scripts/run_acceptance.py` runs the renderer automatically after evaluation and marks a seed failed
-if `map.png` or `replay.mp4` is missing. Final accepted outputs are copied to
-`docs/acceptance/v0.1.0/`.
+Pinned external repositories are read-only under `navsimu_ws/src/external`; revisions are recorded in `navsimu.repos` / `navsimu.lock.repos`. Never edit them; overlays and fixes live in the three `navsimu_*` packages.
+
+## Outputs and acceptance gates
+
+Each run directory contains `map.pgm` / `map.yaml` (5 cm trinary map), `cuvslam_map/`, `trajectory.csv`, `summary.json`, and evaluation-only `ground_truth.csv` + `collisions.csv`. Evaluation renders `report.json`, `map.png`, and `replay.mp4`.
+
+Hard gates (all required per seed):
+
+| Gate | Requirement |
+|---|---|
+| Termination | `FINISHED` (not timeout/crash) |
+| Coverage | ≥95% of reference reachable free space (physical footprint radius 0.31 m) |
+| Localization | ATE RMSE ≤0.25 m in the start-anchored map frame |
+| Collisions | 0 obstacle contacts |
+| Maps | 2D occupancy map and cuVSLAM map loadable |
+| Artifacts | `map.png` and `replay.mp4` present |
+
+Final archived runs: `docs/acceptance/attempt20/` (baseline), `attempt21/` and `attempt22/` (failed recovery attempts), `attempt23/` (**PASS, v0.1.0**).
 
 ## Known limitations
 
-- Static warehouse assumption (shelves/people do not move); live LiDAR still stops the robot.
-- Rigid grid shift on cuVSLAM corrections (no submap re-rendering yet).
-- Greedy one-step frontier planner with simple cleanup pass; no next-best-view tours.
-- 1800 s simulated-time cap (`INCOMPLETE`), localization-loss recovery window 60 simulated s
-  (`FAILED_SAFE`).
-- No NaVILA/VLA or legged policy in the runtime loop; only the slow-planner / fast-controller split.
-- Provisional robot model is the J100 fallback until the supplied robot repository arrives;
-  the camera mount and overlay sensor rates were verified on this cluster's RoboStack runtime
-  (TEST-0007).
-- Cluster runtime is not native Ubuntu 24.04 on the login node: ROS 2 Jazzy/Gazebo/Nav2 come from
-  the project-local RoboStack/pixi env and cuVSLAM runs in an Ubuntu 24.04 rootfs on PBS GPU jobs
-  (documented in `failure.md`). Gazebo uses software rendering; expected throughput is well below
-  real time and PBS GPU jobs are limited to 1 CPU by current node load.
-- The cuVSLAM 17.0.1 wheel warns that the 525-series driver reports CUDA 12.0 while cuVSLAM asks
-  for 12.6; GPU warm-up, tracking, and map saving complete normally (TEST-0008/0010).
-- Runtime items still pending after TEST-0010: live Phase 0 gate with the adapter, mapper node,
-  Nav2/safety-chain runtime behaviour, mission node, and the three acceptance runs.
+- Static environment: shelves and people do not move during a run; live LiDAR/Nav2 still reacts to unmapped obstacles.
+- Localization is planar 2D `(x, y, yaw)` on the warehouse floor; no 3D elevation estimation.
+- Greedy frontier planner with bounded one-pass cleanup; no next-best-view tour planning.
+- Acceptance runs require non-headless Gazebo at RTF 0.15 on the cluster; headless/pixi paths are legacy diagnostics.
+- Robot model is the documented J100 fallback until a supplied robot repository replaces `config/robot.yaml`.
+- Deferred: submap re-rendering, dynamic-obstacle decay, semantic mapping, real-robot deployment, VLA/NaVILA runtime.
 
-## Release and tagging
+## Release
 
-Release tags use `v<major>.<minor>.<bugfix>`. Do **not** tag `v0.1.0` until all three warehouse
-acceptance runs pass and are recorded in `failure.md`; then write `docs/acceptance-v0.1.0.md` and
-tag the release commit. Bug-fix releases increment the third number only.
+- **`v0.1.0`** — annotated tag on `6db9147`; 3/3 sequential acceptance seeds passed, held-out replay passed, 139 tests pass.
+- Tag format: `v<major>.<minor>.<bugfix>` (bug-fix releases increment the third number only).
