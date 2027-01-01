@@ -1,0 +1,118 @@
+{
+  "adapter_map_jumps": 3,
+  "adapter_max_map_speed": 2.85,
+  "adapter_max_vo_speed": 0.55,
+  "adapter_params": [
+    "pose_graph_enabled:=true"
+  ],
+  "adapter_pose_jump_warnings": 0,
+  "adapter_raw_map_jump_warnings": 3,
+  "adapter_raw_map_jumps": 3,
+  "adapter_raw_max_map_speed": 2.85,
+  "adapter_rc": 0,
+  "adapter_vo_jumps": 0,
+  "adapter_wheel_invalid": 0,
+  "adapter_wheel_late": 0,
+  "adapter_wheel_rx": 0,
+  "ate_rmse_m_raw": 0.2341,
+  "bag_rc": 0,
+  "clock_first_sim": 2004.951,
+  "error_timeseries": "/home/jiit_992401210050/Desktop/Simulation_project/runs/replay-matrix/oldbag-final-full/error_timeseries.csv",
+  "final_xy_error_m": 0.2695,
+  "first_pose": [
+    17.82,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "first_tracking_index": 4,
+  "fraction_tracking_after_first_tracking": 0.9999,
+  "last_pose": [
+    2004.816,
+    -10.4162,
+    -11.5786,
+    0.0,
+    -1.5754
+  ],
+  "map_files": [],
+  "map_odom_timeseries": "/home/jiit_992401210050/Desktop/Simulation_project/runs/replay-matrix/oldbag-final-full/map_odom_timeseries.csv",
+  "max_map_odom_step_xy_m": 0.0099,
+  "max_map_odom_step_yaw_rad": 0.002611,
+  "max_xy_error_m": 0.2885,
+  "n_gt": 94660,
+  "n_poses": 30088,
+  "n_status": 38881,
+  "n_status_after_first_tracking": 38877,
+  "play_cmd": [
+    "ros2",
+    "bag",
+    "play",
+    "runs/acceptance-accept-rec-bag-s11/runs/acceptance-20261224T150005Z-seed11/bags/sensors",
+    "--rate",
+    "1.0",
+    "--exclude-topics",
+    "/cmd_vel",
+    "--start-offset",
+    "54.0"
+  ],
+  "pose_graph_accepted_slam": 207,
+  "pose_graph_cost": 3.4899,
+  "pose_graph_iters": 1,
+  "pose_graph_nodes": 1877,
+  "pose_graph_opt_ms": 19.53,
+  "pose_graph_pending_xy": 0.0,
+  "pose_graph_pending_yaw": 0.0,
+  "pose_graph_rejected_slam": 1668,
+  "pose_graph_residual": 0.0293,
+  "pose_graph_untrusted": false,
+  "save_map": {
+    "called": false,
+    "message": "skipped (--skip-save-map)",
+    "success": null
+  },
+  "slam_gate_xy_rejected_logged": 79,
+  "slam_gate_yaw_rejected_logged": 0,
+  "slam_observations_accepted_logged": 207,
+  "slam_observations_rejected_logged": 1673,
+  "slam_pending_limit_rejected_logged": 0,
+  "slam_pending_timeout_rejected_logged": 0,
+  "status_counts": {
+    "INITIALIZING": 4,
+    "LOST": 2,
+    "TRACKING": 38875
+  },
+  "status_counts_after_first_tracking": {
+    "LOST": 2,
+    "TRACKING": 38875
+  },
+  "tf": {
+    "base_link->camera_0_color_optical_frame": {
+      "x": 0.1306,
+      "y": 0.0325,
+      "z": 0.3965
+    },
+    "base_link->imu_0_link": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    "map->base_link": {
+      "x": -10.4162,
+      "y": -11.5786,
+      "z": -0.0
+    },
+    "map->odom": {
+      "x": 0.1626,
+      "y": -0.172,
+      "z": -0.3594
+    },
+    "odom->base_link": {
+      "x": -9.9293,
+      "y": -11.9768,
+      "z": 0.3391
+    }
+  },
+  "wall_elapsed_s": 10629.9,
+  "yaw_final_error_rad": -0.0015
+}
