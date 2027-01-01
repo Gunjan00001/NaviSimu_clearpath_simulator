@@ -1,0 +1,50 @@
+{
+  "blacklisted_viewpoints": [
+    [
+      9.05,
+      -14.95
+    ],
+    [
+      13.55,
+      10.45
+    ],
+    [
+      6.05,
+      -23.05
+    ],
+    [
+      -1.95,
+      -22.55
+    ],
+    [
+      6.05,
+      -24.05
+    ],
+    [
+      7.55,
+      -5.05
+    ],
+    [
+      -1.45,
+      19.95
+    ]
+  ],
+  "exit_reason": "FINISHED",
+  "known_free_area_m2": 1331.543,
+  "maps_saved": {
+    "cuvslam": true,
+    "cuvslam_error": null,
+    "occupancy": true,
+    "occupancy_error": null
+  },
+  "path_length_m": 440.498,
+  "sim_duration_s": 1150.2,
+  "terminal_state": "FINISHED",
+  "tracking_losses": 0,
+  "warehouse_bounds_m": {
+    "x_max": 15.1,
+    "x_min": -15.1,
+    "y_max": 25.2,
+    "y_min": -25.0
+  }
+}

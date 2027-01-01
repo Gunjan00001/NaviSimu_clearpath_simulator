@@ -1,0 +1,5 @@
+Native cuVSLAM map directory is retained in the local run directory (too large for GitHub): /home/jiit_992401210050/Desktop/Simulation_project/runs/acceptance-accept-gui-final1/runs/acceptance-20270101T004940Z-seed11/cuvslam_map
+Files:
+data.mdb 295075840 bytes
+SHA256:
+fc39f1e30e8c65e8c51660ba9842a8b541f5db7f789d7b7c6f64121a239fef87  runs/acceptance-accept-gui-final1/runs/acceptance-20270101T004940Z-seed11/cuvslam_map/data.mdb
