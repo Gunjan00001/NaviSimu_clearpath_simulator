@@ -7,7 +7,7 @@ A wheeled Clearpath J100 robot starts at the centre of a simulated warehouse wit
 ## Final acceptance — attempt 23
 
 | Seed | Terminal | Coverage (≥95%) | ATE RMSE (≤0.25 m) | Collisions | Tracking losses | Sim time | Path | Test |
-|---|---|---|---:|---:|---:|---:|---:|---:|---|
+|---|---|---:|---:|---:|---:|---:|---:|---|
 | 11 | FINISHED | **99.9894%** | **0.1166 m** | 0 | 0 | 812.4 s | 301.0 m | TEST-0150 |
 | 22 | FINISHED | **99.9961%** | **0.1062 m** | 0 | 0 | 1150.2 s | 440.5 m | TEST-0151 |
 | 33 | FINISHED | **96.0668%** | **0.0982 m** | 0 | 0 | 1371.3 s | 496.7 m | TEST-0152 |
